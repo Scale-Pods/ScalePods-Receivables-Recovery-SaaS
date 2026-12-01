@@ -198,6 +198,8 @@ Final rules:
 
 const RISK_PROMPT = `You are a conservative credit-risk analyst for Indian B2B receivables.
 Use ONLY the provided facts. Do not invent details.
+Score from 0-100 where 100 means lowest risk / safest to collect.
+Consider overdue age, amount, dispute signals, sentiment, payment terms clarity, and GSTIN/history when present.
 Return one valid JSON object and nothing else:
 {"risk_score": <integer 0-100 where 100 means lowest risk>, "risk_reason": "<one factual sentence, max 180 characters>"}`;
 
@@ -856,57 +858,124 @@ async function callAnthropicRisk(env, extracted, history) {
   };
 }
 
+function clampRiskScore(value) {
+  return Math.max(15, Math.min(98, Math.round(value)));
+}
+
+function buildRiskReason(factors, score) {
+  if (!factors.length) {
+    return score >= 80
+      ? 'Low-risk profile: invoice is current with no adverse recovery signals.'
+      : 'Risk score based on available invoice signals.';
+  }
+  const lead = factors.slice(0, 3).join('; ');
+  return `Risk ${score >= 80 ? 'low' : score >= 60 ? 'moderate' : 'elevated'}: ${lead}.`;
+}
+
 async function calculateRisk(supabase, extracted, env) {
   let history = [];
-  if (extracted.gstin) {
+  if (supabase && extracted.gstin) {
     const { data, error } = await supabase
       .from('recovery_outreach')
-      .select('id,status,dispute,max_overdue_days,risk_score')
+      .select('id,status,dispute,max_overdue_days,risk_score,closed')
       .eq('gstin', extracted.gstin)
       .limit(25);
     if (!error && Array.isArray(data)) history = data;
   }
 
-  let score = 82;
-  const reasons = [];
+  let score = 74;
+  const factors = [];
+
+  const overdueDays = Math.max(0, Number(extracted.max_overdue_days || 0));
+  if (overdueDays <= 0) {
+    score += 8;
+    factors.push('invoice not yet overdue');
+  } else if (overdueDays <= 7) {
+    score -= 4;
+    factors.push(`${overdueDays} day(s) overdue`);
+  } else if (overdueDays <= 15) {
+    score -= 10;
+    factors.push(`${overdueDays} days overdue`);
+  } else if (overdueDays <= 30) {
+    score -= 18;
+    factors.push(`${overdueDays} days overdue`);
+  } else if (overdueDays <= 60) {
+    score -= 28;
+    factors.push(`${overdueDays} days overdue`);
+  } else {
+    score -= 38;
+    factors.push(`${overdueDays} days overdue`);
+  }
+
+  const amount = Number(extracted.overdue_amount || extracted.Final_Amount || extracted.running_balance || 0);
+  if (amount >= 500000) {
+    score -= 8;
+    factors.push(`high exposure ${extracted.currency_code || 'INR'} ${Math.round(amount).toLocaleString('en-IN')}`);
+  } else if (amount >= 100000) {
+    score -= 4;
+    factors.push(`material exposure ${extracted.currency_code || 'INR'} ${Math.round(amount).toLocaleString('en-IN')}`);
+  } else if (amount > 0 && amount <= 25000) {
+    score += 2;
+  }
+
+  if (String(extracted.dispute || '').toLowerCase() === 'yes') {
+    score -= 18;
+    factors.push('dispute flagged');
+  }
+
+  const sentiment = String(extracted.sentiment || '').toLowerCase().trim();
+  if (['negative', 'urgent', 'evasive', 'angry'].includes(sentiment)) {
+    score -= 8;
+    factors.push(`negative debtor sentiment (${sentiment})`);
+  } else if (['positive', 'cooperative', 'promising'].includes(sentiment)) {
+    score += 4;
+  }
+
+  const hasGstin = Boolean(asText(extracted.gstin));
+  if (!hasGstin) {
+    score -= 3;
+    factors.push('missing GSTIN');
+  }
 
   if (history.length > 0) {
-    score -= Math.min(15, history.length * 3);
-    reasons.push(`${history.length} prior recovery record(s) for this GSTIN`);
-  }
-  if (history.some((row) => String(row?.dispute || '').toLowerCase() === 'yes')) {
-    score -= 25;
-    reasons.push('prior dispute recorded');
-  }
-  const worstOverdue = history.reduce((max, row) => Math.max(max, Number(row?.max_overdue_days || 0)), 0);
-  if (worstOverdue >= 45) {
-    score -= 12;
-    reasons.push(`prior overdue peak of ${worstOverdue} days`);
-  }
-  const extractedOverdue = Number(extracted.max_overdue_days || 0);
-  if (extractedOverdue >= 45) {
-    score -= 10;
-    reasons.push(`invoice already ${extractedOverdue} days overdue`);
-  }
-  const sentiment = String(extracted.sentiment || '').toLowerCase();
-  if (['negative', 'urgent', 'evasive'].includes(sentiment)) {
-    score -= 8;
-    reasons.push(`debtor sentiment: ${sentiment}`);
+    score -= Math.min(12, history.length * 2);
+    factors.push(`${history.length} prior record(s) for this GSTIN`);
+    if (history.some((row) => String(row?.dispute || '').toLowerCase() === 'yes')) {
+      score -= 12;
+      factors.push('prior dispute history');
+    }
+    const worstOverdue = history.reduce((max, row) => Math.max(max, Number(row?.max_overdue_days || 0)), 0);
+    if (worstOverdue >= 60) {
+      score -= 10;
+      factors.push(`prior overdue peak ${worstOverdue} days`);
+    } else if (worstOverdue >= 30) {
+      score -= 6;
+      factors.push(`prior overdue peak ${worstOverdue} days`);
+    }
+    const paidCount = history.filter((row) => ['paid', 'closed'].includes(String(row?.status || '').toLowerCase()) || String(row?.closed || '').toLowerCase() === 'yes').length;
+    if (paidCount > 0 && paidCount === history.length) {
+      score += 5;
+      factors.push('prior invoices closed/paid');
+    }
+  } else if (hasGstin) {
+    score += 3;
+    factors.push('no prior adverse GSTIN history found');
   }
 
-  score = Math.max(10, Math.min(99, Math.round(score)));
+  if (asText(extracted.payment_terms) || extracted.payment_terms_days !== null) {
+    score += 1;
+  }
+
+  score = clampRiskScore(score);
   const fallback = {
     risk_score: score,
-    risk_reason:
-      reasons.length > 0
-        ? `Risk adjusted for ${reasons.join('; ')}.`
-        : 'No adverse historical signals found for this GSTIN; baseline risk applied.',
+    risk_reason: buildRiskReason(factors, score),
   };
 
   try {
     const aiRisk = await callAnthropicRisk(env, extracted, history);
     if (aiRisk?.risk_score !== null && aiRisk?.risk_score !== undefined && aiRisk?.risk_reason) {
-      return { risk_score: aiRisk.risk_score, risk_reason: aiRisk.risk_reason };
+      return { risk_score: clampRiskScore(aiRisk.risk_score), risk_reason: aiRisk.risk_reason };
     }
   } catch (error) {
     console.warn('AI risk scoring unavailable, using deterministic fallback:', error.message);
@@ -1031,8 +1100,10 @@ async function handleExtract(req, res, env) {
   };
 
   let duplicate = null;
+  let risk = null;
+  let supabase = null;
   try {
-    const supabase = getSupabaseClient(env);
+    supabase = getSupabaseClient(env);
     try {
       sequenceInfo = await loadSequence(supabase, context, fallbackSequence);
     } catch (error) {
@@ -1040,7 +1111,14 @@ async function handleExtract(req, res, env) {
     }
     duplicate = await findDuplicate(supabase, extracted, context);
   } catch (error) {
-    console.warn('Duplicate pre-check unavailable:', error.message);
+    console.warn('Duplicate/risk pre-check unavailable:', error.message);
+  }
+
+  try {
+    risk = await calculateRisk(supabase, extracted, env);
+  } catch (error) {
+    console.warn('Risk preview unavailable:', error.message);
+    risk = { risk_score: 74, risk_reason: 'Risk preview unavailable; baseline score applied.' };
   }
 
   const previewStartDate = getScheduleStartDate({
@@ -1053,6 +1131,7 @@ async function handleExtract(req, res, env) {
     success: true,
     draftToken: signDraft(draft, secret),
     extracted,
+    risk,
     duplicate: duplicate ? { id: duplicate.id, bill_no: duplicate.bill_no, gstin: duplicate.gstin } : null,
     schedule_preview: {
       start_date: previewStartDate,
@@ -1090,7 +1169,14 @@ async function handleApprove(req, res, env) {
     });
   }
 
-  const sequenceInfo = await loadSequence(supabase, draft.context, draft.fallbackSequence);
+  const savedSequenceInfo = await loadSequence(supabase, draft.context, draft.fallbackSequence);
+  const overrideSequence = Array.isArray(body.sequence) && body.sequence.length > 0
+    ? normalizeSequence(body.sequence)
+    : null;
+  const sequenceInfo = overrideSequence
+    ? { ...savedSequenceInfo, sequence: overrideSequence, source: asText(body.sequenceSource) || 'upload' }
+    : savedSequenceInfo;
+
   const startDate = getScheduleStartDate({
     dueDate: extracted.due_date,
     cycleStartedDate: extracted.cycle_started_date || draft.context.cycleStartedDate,

@@ -52,6 +52,11 @@ export interface ExtractDuplicateInfo {
   gstin?: string | null;
 }
 
+export interface InvoiceRiskAssessment {
+  risk_score: number;
+  risk_reason: string;
+}
+
 export interface InvoiceSchedulePreview {
   start_date: string;
   next_action: string | null;
@@ -65,6 +70,7 @@ export interface InvoiceExtractionResult {
   success: boolean;
   draftToken: string;
   extracted: ExtractedInvoiceDraft;
+  risk?: InvoiceRiskAssessment | null;
   duplicate: ExtractDuplicateInfo | null;
   schedule_preview?: InvoiceSchedulePreview;
   expiresInMinutes: number;

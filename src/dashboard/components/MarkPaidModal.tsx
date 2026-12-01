@@ -5,7 +5,7 @@ import {
   PAYMENT_TYPE_OPTIONS,
   PaymentType,
 } from '../types/dashboard';
-import { formatINR } from '../utils/formatters';
+import { formatMoney } from '../utils/formatters';
 
 interface MarkPaidModalProps {
   invoice: Invoice | null;
@@ -57,7 +57,7 @@ export const MarkPaidModal: React.FC<MarkPaidModalProps> = ({
           Confirm settlement for{' '}
           <strong className="text-zinc-900 dark:text-white">#{invoice.invoiceNumber}</strong>{' '}
           ({invoice.customerCompany}) of{' '}
-          <strong className="text-zinc-900 dark:text-white">{formatINR(invoice.amount)}</strong>.
+          <strong className="text-zinc-900 dark:text-white">{formatMoney(invoice.amount, invoice.currency)}</strong>.
           The invoice will leave its ageing bucket.
         </p>
 

@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { Invoice } from '../types/dashboard';
-import { formatINR } from '../utils/formatters';
+import { formatMoney } from '../utils/formatters';
 
 interface CustomerPortalModalProps {
   invoice: Invoice | null;
@@ -111,7 +111,7 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
             <div className="text-[11px] text-zinc-500 dark:text-zinc-400 font-mono">{invoice.daysOverdue}d overdue</div>
           </div>
           <div className="text-right">
-            <div className="text-base font-bold font-mono text-zinc-900 dark:text-white">{formatINR(invoice.amount)}</div>
+            <div className="text-base font-bold font-mono text-zinc-900 dark:text-white">{formatMoney(invoice.amount, invoice.currency)}</div>
           </div>
         </div>
 
@@ -206,7 +206,7 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
                 <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#0D0E16] p-3 text-xs space-y-1.5 font-mono">
                   <div className="flex justify-between text-zinc-500 dark:text-zinc-400">
                     <span>Principal Amount</span>
-                    <span className="text-zinc-900 dark:text-white">{formatINR(invoice.amount)}</span>
+                    <span className="text-zinc-900 dark:text-white">{formatMoney(invoice.amount, invoice.currency)}</span>
                   </div>
                   <div className="flex justify-between text-zinc-500 dark:text-zinc-400">
                     <span>Convenience Fee</span>
@@ -214,7 +214,7 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
                   </div>
                   <div className="pt-1.5 border-t border-zinc-200 dark:border-zinc-800 flex justify-between font-bold text-zinc-900 dark:text-white">
                     <span>Total Due</span>
-                    <span className="text-purple-600 dark:text-purple-300">{formatINR(invoice.amount)}</span>
+                    <span className="text-purple-600 dark:text-purple-300">{formatMoney(invoice.amount, invoice.currency)}</span>
                   </div>
                 </div>
 
@@ -224,7 +224,7 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
                   className="w-full py-2.5 rounded-xl font-bold text-xs text-white bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-600 hover:opacity-95 shadow-md shadow-purple-600/30 transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <CreditCard className="w-3.5 h-3.5" />
-                  <span>{isProcessingPayment ? 'Processing via Razorpay...' : `Pay ${formatINR(invoice.amount)}`}</span>
+                  <span>{isProcessingPayment ? 'Processing via Razorpay...' : `Pay ${formatMoney(invoice.amount, invoice.currency)}`}</span>
                 </button>
               </div>
             )}
@@ -235,7 +235,7 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
                 <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#0D0E16] p-3.5 space-y-3">
                   <div className="flex justify-between text-xs text-zinc-700 dark:text-zinc-300">
                     <span>Amount today:</span>
-                    <span className="font-mono font-bold text-purple-600 dark:text-purple-300">{formatINR(partAmount)}</span>
+                    <span className="font-mono font-bold text-purple-600 dark:text-purple-300">{formatMoney(partAmount, invoice.currency)}</span>
                   </div>
                   <input
                     type="range"
@@ -248,7 +248,7 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
                   />
                   <div className="flex justify-between text-[10px] text-zinc-500 font-mono">
                     <span>₹1,000 min</span>
-                    <span>Remaining: {formatINR(invoice.amount - partAmount)}</span>
+                    <span>Remaining: {formatMoney(invoice.amount - partAmount, invoice.currency)}</span>
                   </div>
                 </div>
 
@@ -258,7 +258,7 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
                   className="w-full py-2.5 rounded-xl font-bold text-xs text-white bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-600 hover:opacity-95 shadow-md shadow-purple-600/30 transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <CreditCard className="w-3.5 h-3.5" />
-                  <span>{isProcessingPayment ? 'Processing...' : `Pay ${formatINR(partAmount)}`}</span>
+                  <span>{isProcessingPayment ? 'Processing...' : `Pay ${formatMoney(partAmount, invoice.currency)}`}</span>
                 </button>
               </div>
             )}

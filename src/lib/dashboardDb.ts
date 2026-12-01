@@ -15,6 +15,7 @@ import {
 } from '../dashboard/types/dashboard';
 import { normalizeRecoverySequence } from './recoverySchedule';
 import { collectStepDeliveries } from './outreachFields.mjs';
+import { getCurrencyCode, getCurrencySymbol } from './currency';
 
 // --------------------------------------------------------------------------
 // Consolidated Recovery Outreach Table
@@ -137,6 +138,7 @@ export function recoveryRowToInvoice(row: any): Invoice {
   const partyName = row.party_name || 'Valued Debtor';
   const customerEmail = row.email || '';
   const customerPhone = row.phone || '';
+  const currency = getCurrencySymbol(row.currency ?? row.currency_code ?? '₹', '₹');
 
   // 1. Calculate Days Overdue & Due Date
   let daysOverdue = 0;
@@ -295,7 +297,7 @@ export function recoveryRowToInvoice(row: any): Invoice {
       timestamp: row.transaction_date,
       type: 'invoice_due',
       title: 'Invoice Issued',
-      description: `Bill #${invoiceNumber} for ₹${amount.toLocaleString('en-IN')} issued to ${partyName}`,
+      description: `Bill #${invoiceNumber} for ${currency}${amount.toLocaleString('en-IN')} issued to ${partyName}`,
     });
   }
   if (latestSentAt) {
@@ -343,7 +345,7 @@ export function recoveryRowToInvoice(row: any): Invoice {
       timestamp: row.Payment_Date || new Date().toISOString(),
       type: 'payment_verified',
       title: 'Payment Recorded',
-      description: `Received Final Amount ₹${Number(row.Final_Amount || amount).toLocaleString('en-IN')}`,
+      description: `Received Final Amount ${currency}${Number(row.Final_Amount || amount).toLocaleString('en-IN')}`,
     });
   }
 
@@ -364,7 +366,7 @@ export function recoveryRowToInvoice(row: any): Invoice {
     customerPhone,
     customerCompany: partyName,
     amount,
-    currency: '₹',
+    currency,
     dueDate: dueDate || new Date().toISOString().split('T')[0],
     daysOverdue,
     bucket,
@@ -403,6 +405,8 @@ export function invoiceToRecoveryRow(
     phone: inv.customerPhone,
     bill_no: inv.invoiceNumber,
     voucher_no: extraProps.voucher_no || `VCH-${inv.invoiceNumber}`,
+    currency: getCurrencySymbol(inv.currency, '₹'),
+    currency_code: getCurrencyCode(inv.currency),
     overdue_amount: String(inv.amount),
     running_balance: String(inv.amount),
     debit: String(inv.amount),
@@ -447,7 +451,7 @@ export function recoveryRowsToCustomers(invoices: Invoice[]): Record<string, Cus
         cadence: inv.cadence,
         isLockedByOwner: false,
         lastUpdatedAfterPayment: 'Recently',
-        whyExplanation: inv.riskReason || `${inv.customerCompany} has ₹${inv.amount.toLocaleString('en-IN')} in active recovery.`,
+        whyExplanation: inv.riskReason || `${inv.customerCompany} has ${getCurrencySymbol(inv.currency)}${inv.amount.toLocaleString('en-IN')} in active recovery.`,
         historyFactors: {
           latePaymentsCount: inv.daysOverdue > 0 ? 1 : 0,
           avgDaysLate: inv.daysOverdue,

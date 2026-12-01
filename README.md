@@ -139,6 +139,35 @@ VITE_SUPABASE_ANON_KEY=your-anon-key-here
 To set up the cloud database tables, run the provided SQL schema in your Supabase SQL Editor:
 - [`supabase_schema.sql`](./supabase_schema.sql)
 
+#### Password reset email
+The login modal now includes **Forgot password?**. It calls `/api/forgot-password`, stores only a
+hashed one-time token in `public.password_reset_tokens`, and emails a 30-minute reset link to the
+customer. Configure one delivery method in `.env`:
+
+```env
+APP_URL=http://localhost:5174
+PASSWORD_RESET_SECRET=a-long-random-value
+PASSWORD_RESET_WEBHOOK_URL=https://your-webhook.example.com/password-reset
+# or: RESEND_API_KEY=... + EMAIL_FROM=Recovr <no-reply@yourdomain.com>
+```
+
+With no provider configured, local development returns a `devResetUrl` in the API response and the
+modal shows a shortcut link for testing. Production never exposes this shortcut.
+
+#### Google sign-in / sign-up
+Enable Google in **Supabase → Authentication → Providers → Google** and add the callback URL to both
+Supabase redirect URLs and the Google OAuth client's authorized redirect URIs:
+
+```
+http://localhost:5174/auth/google/callback
+https://your-production-domain.com/auth/google/callback
+```
+
+The browser starts OAuth with `supabase.auth.signInWithOAuth`, then `/auth/google/callback` resolves
+the verified Google identity against the custom `Credentials` table. Existing accounts sign in
+directly; new corporate Google accounts are created there with an unusable random password. This is
+a separate route from `/auth/callback/google`, which remains the Gmail mailbox-connection callback.
+
 ### 4. Run Development Server
 ```bash
 npm run dev
@@ -196,7 +225,7 @@ recovr-landing-page/
 │   │   │   └── ...
 │   │   ├── data/               # Default mock datasets and simulation records
 │   │   ├── types/              # TypeScript interfaces for invoices, customers, & plans
-│   │   └── utils/              # INR currency formatters and helper utilities
+│   │   └── utils/              # Currency-aware formatters and helper utilities
 │   │       └── peakStats.ts    # Due-date series + open/closed/payment insight derivation
 │   └── lib/
 │       ├── dashboardDb.ts      # Dual-mode database persistence (Cloud + Local)

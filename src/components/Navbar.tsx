@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Menu, X, ArrowRight, LogOut, Sparkles, Building2, LayoutDashboard, Sun, Moon } from 'lucide-react';
+import { Menu, X, ArrowRight, LogOut, Sparkles, Building2, LayoutDashboard, Sun, Moon, UserRound } from 'lucide-react';
 import { navigationLinks } from '../data/landingData';
 import { UserAccount } from '../types/auth';
 
@@ -9,6 +9,7 @@ interface NavbarProps {
   onSignOut: () => void;
   onOpenUpgrade: () => void;
   onSwitchToDashboard?: () => void;
+  onOpenAccount?: () => void;
   isDark?: boolean;
   onToggleTheme?: () => void;
 }
@@ -19,6 +20,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onSignOut,
   onOpenUpgrade,
   onSwitchToDashboard,
+  onOpenAccount,
   isDark = true,
   onToggleTheme,
 }) => {
@@ -106,9 +108,13 @@ export const Navbar: React.FC<NavbarProps> = ({
             /* Logged-In User Profile Pill */
             <div className="flex items-center gap-2.5">
               
-              {/* Account Capsule */}
-              <div 
-                className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-zinc-900/80 border border-slate-200 dark:border-zinc-800 hover:border-purple-500/40 transition-all shadow-sm"
+              {/* Account Capsule - opens the account details page */}
+              <button
+                type="button"
+                onClick={onOpenAccount || onSwitchToDashboard}
+                title="View account details"
+                aria-label="View account details"
+                className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-zinc-900/80 border border-slate-200 dark:border-zinc-800 hover:border-purple-500/40 transition-all shadow-sm cursor-pointer"
               >
                 {/* Company Logo Image or Initials Avatar */}
                 {currentUser.companyLogo ? (
@@ -137,7 +143,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </span>
                   </div>
                 </div>
-              </div>
+              </button>
 
               {/* Go To Dashboard Button */}
               {onSwitchToDashboard && (
@@ -273,6 +279,17 @@ export const Navbar: React.FC<NavbarProps> = ({
                     {currentUser.name} {currentUser.email ? `• ${currentUser.email}` : ''}
                   </div>
                 </div>
+
+                <button
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    (onOpenAccount || onSwitchToDashboard)?.();
+                  }}
+                  className="w-full py-3 rounded-xl text-sm font-semibold text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-500/10 border border-purple-200 dark:border-purple-500/30 text-center flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <UserRound className="w-4 h-4" />
+                  <span>My Account Details</span>
+                </button>
 
                 {onSwitchToDashboard && (
                   <button

@@ -9,6 +9,58 @@ const DRAFT_TTL_MS = 30 * 60 * 1000;
 const MAX_FILE_BYTES = 3 * 1024 * 1024;
 const DRAFT_VERSION = 1;
 
+const CURRENCIES = [
+  { code: 'INR', symbol: '₹', aliases: ['inr', 'rs', 'rs.', 'rupee', 'rupees', '₹'] },
+  { code: 'USD', symbol: '$', aliases: ['usd', 'us$', '$', 'dollar', 'dollars'] },
+  { code: 'EUR', symbol: '€', aliases: ['eur', '€', 'euro', 'euros'] },
+  { code: 'GBP', symbol: '£', aliases: ['gbp', '£', 'pound', 'pounds'] },
+  { code: 'AED', symbol: 'د.إ', aliases: ['aed', 'د.إ', 'dirham', 'dirhams'] },
+  { code: 'SAR', symbol: '﷼', aliases: ['sar', '﷼', 'riyal', 'riyals'] },
+  { code: 'SGD', symbol: 'S$', aliases: ['sgd', 's$', 'singapore dollar', 'singapore dollars'] },
+  { code: 'AUD', symbol: 'A$', aliases: ['aud', 'a$', 'australian dollar', 'australian dollars'] },
+  { code: 'CAD', symbol: 'C$', aliases: ['cad', 'c$', 'canadian dollar', 'canadian dollars'] },
+  { code: 'JPY', symbol: '¥', aliases: ['jpy', '¥', 'yen'] },
+  { code: 'CNY', symbol: 'CN¥', aliases: ['cny', 'cn¥', 'rmb', 'yuan'] },
+  { code: 'CHF', symbol: 'Fr', aliases: ['chf', 'fr', 'swiss franc', 'swiss francs'] },
+  { code: 'HKD', symbol: 'HK$', aliases: ['hkd', 'hk$', 'hong kong dollar'] },
+  { code: 'MYR', symbol: 'RM', aliases: ['myr', 'rm', 'ringgit'] },
+];
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function currencyAliasMatches(text, alias) {
+  // Symbols such as ₹, € or د.إ are matched literally; ASCII codes are matched
+  // as whole words so "Rs" does not match inside another word.
+  if (!/^[\x00-\x7F]+$/.test(alias)) return text.includes(alias);
+  return new RegExp(`(^|[^A-Z0-9])${escapeRegExp(alias)}(?=$|[^A-Z0-9]|[0-9])`, 'i').test(text);
+}
+
+/** Accepts an ISO code, symbol, label, or an object containing any of them. */
+export function normalizeCurrency(value, fallback = null) {
+  if (value === null || value === undefined) return fallback ? normalizeCurrency(fallback) : null;
+
+  if (typeof value === 'object') {
+    return normalizeCurrency(
+      value.code ?? value.currency_code ?? value.currencyCode ?? value.iso ?? value.symbol ?? value.name ?? value.currency,
+      fallback
+    );
+  }
+
+  const text = String(value).trim();
+  if (!text) return fallback ? normalizeCurrency(fallback) : null;
+
+  const upper = text.toUpperCase();
+  const exact = CURRENCIES.find((currency) => currency.code === upper || currency.symbol === text);
+  if (exact) return exact;
+
+  for (const currency of CURRENCIES) {
+    if (currency.aliases.some((alias) => currencyAliasMatches(text, alias))) return currency;
+  }
+  return fallback ? normalizeCurrency(fallback) : null;
+}
+
 const EXTRACTION_PROMPT = `# SYSTEM PROMPT: INVOICE DATA EXTRACTION AGENT
 
 You are an advanced Invoice Information Extraction AI for an Accounts Receivable and Payment Recovery Management System.
@@ -60,6 +112,7 @@ Rules:
 Extract:
 
 - Final_Amount: Final invoice amount payable, including applicable taxes and charges.
+- currency: Currency of all monetary amounts as an ISO 4217 code (for example INR, USD, EUR, GBP, AED). If only a symbol is printed, infer the code from that symbol. If the document does not show any currency, return null.
 - overdue_amount: Outstanding amount only if explicitly mentioned.
 - running_balance: Remaining unpaid balance, if explicitly available.
 - debit: Debit amount, if explicitly mentioned.
@@ -116,6 +169,7 @@ Return ONE valid JSON object with this exact shape and nothing else:
   "payment_terms": string | null,
   "payment_terms_days": number | null,
   "Final_Amount": number | null,
+  "currency": string | null,
   "overdue_amount": number | null,
   "running_balance": number | null,
   "debit": number | null,
@@ -137,6 +191,7 @@ Return ONE valid JSON object with this exact shape and nothing else:
 Final rules:
 - Dates must be YYYY-MM-DD.
 - Amounts must be plain numbers without currency symbols or commas.
+- Never assume INR. Detect the currency from the printed code or symbol next to the final amount and return it in "currency".
 - Use null for every field that is not explicitly present in the document.
 - "party_name" is the buyer/debtor company, never the seller/issuer.
 - "gstin" is the buyer's GSTIN, never the seller's GSTIN.`;
@@ -374,7 +429,9 @@ function asText(value) {
 function asNumber(value) {
   if (value === undefined || value === null || value === '') return null;
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  const cleaned = String(value).replace(/[₹$,\s]/g, '');
+  const cleaned = String(value)
+    .replace(/^(?:inr|usd|eur|gbp|aed|sar|sgd|aud|cad|jpy|cny|chf|hkd|myr|rs\.?|rm)\s*/i, '')
+    .replace(/[₹$€£¥,\s]/g, '');
   const num = Number.parseFloat(cleaned);
   return Number.isFinite(num) ? num : null;
 }
@@ -492,6 +549,22 @@ export function normalizeExtracted(raw, context = {}) {
     : termsBasedDueDate
       ? 'payment_terms'
       : null;
+  // The model is asked for an ISO code, but accept symbols/labels too. Check
+  // each candidate in order instead of relying on ?? so a numeric amount never
+  // hides a currency printed in the summary text.
+  const currencyCandidates = [
+    source.currency_code,
+    source.currencyCode,
+    source.currency,
+    source.currency_symbol,
+    source.currencySymbol,
+    source.currencyName,
+    source.Final_Amount,
+    source.final_amount,
+    source.overdue_amount,
+    source.summary,
+  ];
+  const currency = currencyCandidates.map((candidate) => normalizeCurrency(candidate)).find(Boolean) || null;
 
   return {
     party_name: asText(source.party_name ?? source.customerCompany ?? source.company_name ?? source.customer_name),
@@ -509,6 +582,8 @@ export function normalizeExtracted(raw, context = {}) {
       source.payment_terms ?? source.paymentTerms ?? source.credit_terms ?? source.credit_period ?? source.terms
     ),
     payment_terms_days: termsDays,
+    currency: currency?.symbol ?? null,
+    currency_code: currency?.code ?? null,
     overdue_amount: amount,
     running_balance: asNumber(source.running_balance ?? amount),
     debit: asNumber(source.debit ?? amount),
@@ -829,6 +904,8 @@ export function buildRecoveryRow({
     voucher_no: extracted.voucher_no || null,
     transaction_date: extracted.transaction_date || null,
     oldest_due_date: extracted.oldest_due_date || extracted.transaction_date || null,
+    currency: extracted.currency || '₹',
+    currency_code: extracted.currency_code || 'INR',
     overdue_amount: String(amount),
     running_balance: String(Number(extracted.running_balance ?? amount)),
     debit: String(Number(extracted.debit ?? amount)),

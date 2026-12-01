@@ -20,6 +20,10 @@ export interface ExtractedInvoiceDraft {
   due_date_source?: 'due_date' | 'payment_terms' | null;
   payment_terms?: string | null;
   payment_terms_days?: number | null;
+  /** Display symbol detected from the invoice (for example ₹, $, €). */
+  currency?: string | null;
+  /** ISO 4217 code detected from the invoice (for example INR, USD, EUR). */
+  currency_code?: string | null;
   overdue_amount: number | null;
   running_balance: number | null;
   debit: number | null;

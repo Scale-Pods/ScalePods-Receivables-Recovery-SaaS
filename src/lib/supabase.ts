@@ -37,6 +37,67 @@ export const supabase = isSupabaseConfigured
     })
   : null;
 
+/** Redirect URI that must be allowlisted in both Supabase and Google Cloud. */
+export function getGoogleAuthRedirectUrl(): string {
+  return `${window.location.origin}/auth/google/callback`;
+}
+
+/**
+ * Starts Google sign-in/up through Supabase Auth. The Supabase session is only
+ * used to verify the Google identity; the app session still comes from the
+ * custom Credentials table via completeGoogleSignIn().
+ */
+export async function startGoogleSignIn(): Promise<{ error: string | null }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { error: 'Google sign-in requires Supabase to be configured.' };
+  }
+
+  const { error } = await supabase.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo: getGoogleAuthRedirectUrl(),
+      queryParams: { prompt: 'select_account' },
+    },
+  });
+
+  return { error: error?.message || null };
+}
+
+/**
+ * Completes the Google callback: verifies the Supabase session, then either
+ * signs in an existing Credentials row or creates one for a new Google user.
+ */
+export async function completeGoogleSignIn(): Promise<{
+  account: UserAccount | null;
+  error: string | null;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { account: null, error: 'Google sign-in requires Supabase to be configured.' };
+  }
+
+  try {
+    const { data, error } = await supabase.auth.getSession();
+    if (error) {
+      return { account: null, error: error.message || 'Unable to verify the Google sign-in.' };
+    }
+
+    const googleUser = data.session?.user;
+    const email = String(googleUser?.email || '').trim().toLowerCase();
+    if (!googleUser || !email) {
+      return { account: null, error: 'Google did not return an email address. Please try again.' };
+    }
+
+    const metadata = googleUser.user_metadata || {};
+    return signInWithGoogleUser({
+      email,
+      fullName: String(metadata.full_name || metadata.name || ''),
+      avatarUrl: String(metadata.avatar_url || metadata.picture || ''),
+    });
+  } catch (err: any) {
+    return { account: null, error: err?.message || 'Unable to complete Google sign-in.' };
+  }
+}
+
 /**
  * SIGN UP USER:
  * Inserts a new record into the "Credentials" table:
@@ -382,6 +443,144 @@ export async function signInUser(params: {
   }
 }
 
+function generateUnusablePassword(): string {
+  const bytes = new Uint8Array(32);
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function companyNameFromEmail(email: string): string {
+  const domainPart = email.split('@')[1]?.split('.')[0] || 'My Enterprise';
+  const words = domainPart
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1));
+  return words.join(' ') || 'My Enterprise';
+}
+
+function defaultGoogleLogo(fullName: string): string {
+  const initial = (fullName.trim().charAt(0) || 'R').toUpperCase().replace(/[<>&"']/g, '');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" rx="28" fill="#7c3aed"/><text x="64" y="80" font-size="56" text-anchor="middle" fill="#ffffff" font-family="Arial,sans-serif">${initial}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+function accountFromGoogleCredentialRow(row: any, fallbackEmail: string): UserAccount {
+  const rawRole = (row.Role ?? row.role)
+    ? String(row.Role ?? row.role).trim().toLowerCase()
+    : null;
+  const assignedRole: UserRole = rawRole === 'developer' ? 'developer' : rawRole === 'owner' ? 'owner' : 'client';
+  const customerUid = (row.customer_uid ?? row.uid)
+    ? String(row.customer_uid ?? row.uid)
+    : String(row.id);
+  const domain = row.domain || String(row.Email || row.email || fallbackEmail).split('@')[1] || '';
+
+  return {
+    id: String(row.id),
+    customer_uid: customerUid,
+    uid: customerUid,
+    email: row.Email || row.email || fallbackEmail,
+    connected_email: row.connected_email || undefined,
+    name: row.Name || row.name || fallbackEmail.split('@')[0],
+    companyName: row.companyName || row.company_name || companyNameFromEmail(fallbackEmail),
+    companyLogo: row.companyLogo || row.company_logo || undefined,
+    planTier: ((row.Tier ?? row.tier)?.toLowerCase() || 'free') as PlanTierType,
+    billingCycle: row.billingCycle || 'monthly',
+    role: assignedRole,
+    isOwner: assignedRole === 'owner',
+    domain,
+    createdAt: row.created_at || new Date().toISOString(),
+  };
+}
+
+/**
+ * Resolves a verified Google identity against the custom Credentials table.
+ * Existing accounts sign in directly; new Google users are created with an
+ * unusable random password and can still use email/password reset later.
+ */
+export async function signInWithGoogleUser(params: {
+  email: string;
+  fullName?: string;
+  avatarUrl?: string;
+}): Promise<{ account: UserAccount | null; error: string | null }> {
+  const normalizedEmail = params.email.trim().toLowerCase();
+  const fullName = String(params.fullName || '').trim() || normalizedEmail.split('@')[0];
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+    return { account: null, error: 'Google did not return a valid email address.' };
+  }
+
+  const newAccountParams = {
+    email: normalizedEmail,
+    password: generateUnusablePassword(),
+    fullName,
+    companyName: companyNameFromEmail(normalizedEmail),
+    companyLogo: params.avatarUrl || defaultGoogleLogo(fullName),
+    role: 'client' as UserRole,
+  };
+
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const row = await readCredentialsRow([[
+        { column: 'Email', operator: 'ilike', value: normalizedEmail },
+        { column: 'email', operator: 'ilike', value: normalizedEmail },
+      ]]);
+
+      if (row) {
+        const account = accountFromGoogleCredentialRow(row, normalizedEmail);
+        localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(account));
+        return { account, error: null };
+      }
+
+      const emailValidation = validateWorkEmail(normalizedEmail);
+      if (!emailValidation.isValid) {
+        return {
+          account: null,
+          error: emailValidation.error || 'Google sign-up requires a corporate work email.',
+        };
+      }
+
+      return signUpUser(newAccountParams);
+    } catch (err: any) {
+      return { account: null, error: err?.message || 'Unable to sign in with Google.' };
+    }
+  }
+
+  // Local dev fallback keeps the same lookup/create behaviour without Supabase.
+  try {
+    const usersDbRaw = localStorage.getItem(STORAGE_KEY_USERS_DB) || '[]';
+    const usersDb = JSON.parse(usersDbRaw);
+    const existing = usersDb.find(
+      (user: any) => String(user.email || '').toLowerCase() === normalizedEmail
+    );
+
+    if (existing) {
+      const account: UserAccount = {
+        id: existing.id,
+        customer_uid: existing.customer_uid || existing.uid || existing.id,
+        uid: existing.uid || existing.customer_uid || existing.id,
+        email: existing.email,
+        name: existing.name,
+        companyName: existing.companyName,
+        companyLogo: existing.companyLogo,
+        planTier: existing.planTier || 'free',
+        billingCycle: existing.billingCycle || 'monthly',
+        role: existing.role || 'client',
+        createdAt: existing.createdAt || new Date().toISOString(),
+      };
+      localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(account));
+      return { account, error: null };
+    }
+
+    return signUpUser(newAccountParams);
+  } catch (err: any) {
+    return { account: null, error: err?.message || 'Local Google sign-in failed.' };
+  }
+}
+
 /**
  * SIGN OUT:
  * Clears Supabase session and localStorage.
@@ -445,20 +644,45 @@ async function readCredentialsRow(lookups: CredentialFilter[][]): Promise<any | 
   return null;
 }
 
+export interface RemoteAccountState {
+  tier: PlanTierType | null;
+  uid: string | null;
+  name: string | null;
+  companyName: string | null;
+  companyLogo: string | null;
+  connectedEmail: string | null;
+  planExpiresAt: string | null;
+}
+
 export async function fetchRemoteAccountState(
   user: Pick<UserAccount, 'email' | 'customer_uid' | 'uid' | 'id'>
-): Promise<{ tier: PlanTierType | null; uid: string | null } | null> {
+): Promise<RemoteAccountState | null> {
   if (!isSupabaseConfigured || !supabase) return null;
 
   const planTiers: PlanTierType[] = ['free', 'basic', 'growth', 'enterprise'];
 
-  const normalize = (row: any) => {
+  const normalize = (row: any): RemoteAccountState => {
     const rawTier = row?.Tier ?? row?.tier ?? row?.plan_tier ?? '';
     const tierValue = String(rawTier).trim().toLowerCase() as PlanTierType;
     const rawUid = row?.customer_uid ?? row?.uid ?? row?.id;
+    const text = (value: unknown) =>
+      value === undefined || value === null || String(value).trim() === ''
+        ? null
+        : String(value);
     return {
       tier: planTiers.includes(tierValue) ? tierValue : null,
       uid: rawUid !== undefined && rawUid !== null ? String(rawUid) : null,
+      name: text(row?.Name ?? row?.name),
+      companyName: text(row?.companyName ?? row?.company_name),
+      companyLogo: text(row?.companyLogo ?? row?.company_logo),
+      connectedEmail: text(row?.connected_email ?? row?.ConnectedEmail),
+      planExpiresAt: text(
+        row?.plan_expires_at ??
+        row?.PlanExpiresAt ??
+        row?.planExpiry ??
+        row?.PlanExpiry ??
+        row?.expires_at
+      ),
     };
   };
 
@@ -504,7 +728,8 @@ export async function updatePlanTierInSupabase(
   newTier: PlanTierType,
   cycle: 'monthly' | 'annual',
   userEmail?: string,
-  customerUid?: string
+  customerUid?: string,
+  planExpiresAt?: string
 ): Promise<void> {
   if (isSupabaseConfigured && supabase) {
     try {
@@ -598,9 +823,119 @@ export async function updatePlanTierInSupabase(
       const parsed: UserAccount = JSON.parse(stored);
       parsed.planTier = newTier;
       parsed.billingCycle = cycle;
+      if (planExpiresAt) parsed.planExpiresAt = planExpiresAt;
       localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(parsed));
     } catch (e) {
       console.warn('Failed to update local storage user tier:', e);
     }
   }
+}
+
+/**
+ * UPDATE ACCOUNT PROFILE:
+ * Persists the editable account fields (name, company name and logo) in the
+ * authoritative Credentials table and mirrors them into the local session.
+ * Work email is intentionally not editable here: it is the account identity
+ * used for sign-in and for scoping all recovery records.
+ */
+export async function updateUserProfileInSupabase(
+  user: UserAccount,
+  patch: { name: string; companyName: string; companyLogo?: string | null }
+): Promise<{ account: UserAccount; error: string | null }> {
+  const cleanEmail = (user.email || '').trim().toLowerCase();
+  const name = patch.name.trim();
+  const companyName = patch.companyName.trim();
+  const logo = patch.companyLogo ?? '';
+
+  if (!name || !companyName) {
+    return { account: user, error: 'Name and company name are required.' };
+  }
+
+  if (isSupabaseConfigured && supabase) {
+    // Different deployments use different capitalisation for these columns.
+    // Try a full payload first, then progressively simpler variants.
+    const payloads = [
+      { Name: name, companyName, companyLogo: logo },
+      { name, company_name: companyName, company_logo: logo },
+      { Name: name, companyName },
+      { name, company_name: companyName },
+    ];
+
+    const filters: Array<{ column: string; operator: 'eq' | 'ilike'; value: string | number }> = [];
+    if (cleanEmail) filters.push({ column: 'Email', operator: 'ilike', value: cleanEmail });
+    if (cleanEmail) filters.push({ column: 'email', operator: 'ilike', value: cleanEmail });
+
+    const uid = user.customer_uid || user.uid || '';
+    if (uid && uid !== 'local_user') {
+      filters.push({ column: 'uid', operator: 'eq', value: uid });
+      filters.push({ column: 'customer_uid', operator: 'eq', value: uid });
+    }
+    const numericId = Number(user.id);
+    if (!Number.isNaN(numericId) && numericId > 0) {
+      filters.push({ column: 'id', operator: 'eq', value: numericId });
+    }
+
+    let saved = false;
+    for (const filter of filters) {
+      for (const payload of payloads) {
+        try {
+          let query = supabase.from('Credentials').update(payload);
+          query = filter.operator === 'ilike'
+            ? query.ilike(filter.column, String(filter.value))
+            : query.eq(filter.column, filter.value);
+          const { error } = await query;
+          if (!error) {
+            saved = true;
+            break;
+          }
+        } catch {
+          // Try the next column spelling / identifier.
+        }
+      }
+      if (saved) break;
+    }
+
+    if (!saved) {
+      return {
+        account: user,
+        error: 'Could not save profile details to the server. Please try again.',
+      };
+    }
+  }
+
+  const updated: UserAccount = {
+    ...user,
+    name,
+    companyName,
+    companyLogo: logo || undefined,
+  };
+
+  try {
+    localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(updated));
+    const usersDbRaw = localStorage.getItem(STORAGE_KEY_USERS_DB);
+    if (usersDbRaw) {
+      const usersDb: any[] = JSON.parse(usersDbRaw);
+      let changed = false;
+      const next = usersDb.map((entry) => {
+        if (
+          (entry.email || '').toLowerCase() !== cleanEmail &&
+          entry.id !== user.id
+        ) {
+          return entry;
+        }
+        changed = true;
+        return {
+          ...entry,
+          name,
+          companyName,
+          companyLogo: logo || undefined,
+        };
+      });
+      if (changed) localStorage.setItem(STORAGE_KEY_USERS_DB, JSON.stringify(next));
+    }
+  } catch (err) {
+    console.warn('Failed to cache updated profile locally:', err);
+  }
+
+  return { account: updated, error: null };
 }

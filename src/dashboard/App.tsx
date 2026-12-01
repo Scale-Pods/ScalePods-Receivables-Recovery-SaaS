@@ -53,7 +53,9 @@ import { MarkPaidModal } from './components/MarkPaidModal';
 import { Sun, Moon, LogOut } from 'lucide-react';
 import { CustomerRiskModal } from './components/CustomerRiskModal';
 import { NotificationToast, ToastMessage } from './components/NotificationToast';
-import { formatINR } from './utils/formatters';
+import { formatMoney } from './utils/formatters';
+import { getCurrencySymbol } from '../lib/currency';
+import { AccountProfileView } from './components/AccountProfileView';
 import { UserAccount } from '../types/auth';
 import { type InvoiceApprovalResult } from '../lib/invoiceWorkflow';
 import { buildQuotaMap, fetchPlanLimits, type DynamicPlanQuota } from '../lib/planLimits';
@@ -61,6 +63,7 @@ import { TAB_ROUTES, tabFromPath } from './routes';
 
 export interface DashboardViewProps {
   currentUser?: UserAccount | null;
+  onUserUpdated?: (account: UserAccount) => void;
   onSignOut?: () => void;
   onSwitchToLanding?: () => void;
   onOpenUpgrade?: () => void;
@@ -70,6 +73,7 @@ export interface DashboardViewProps {
 
 export function DashboardView({
   currentUser,
+  onUserUpdated,
   onSignOut,
   onSwitchToLanding,
   onOpenUpgrade,
@@ -440,7 +444,7 @@ export function DashboardView({
                 timestamp: 'Just now',
                 type: 'payment_verified',
                 title: 'Payment Received — Leaves Bucket',
-                description: `Payment of ${formatINR(inv.amount)} received via ${paymentType}. Invoice leaves ${inv.bucket.toUpperCase()} bucket.${note ? ` Note: ${note}` : ''}`,
+                description: `Payment of ${formatMoney(inv.amount, inv.currency)} received via ${paymentType}. Invoice leaves ${inv.bucket.toUpperCase()} bucket.${note ? ` Note: ${note}` : ''}`,
               },
               ...inv.timeline,
             ],
@@ -460,7 +464,7 @@ export function DashboardView({
         updatedCust = {
           ...cust,
           totalPaidLifetime: cust.totalPaidLifetime + invoice.amount,
-          lastUpdatedAfterPayment: `Payment of ${formatINR(invoice.amount)} received. Retained locked tier.`,
+          lastUpdatedAfterPayment: `Payment of ${formatMoney(invoice.amount, invoice.currency)} received. Retained locked tier.`,
         };
       } else {
         const newScore = Math.min(100, cust.riskScore + 6);
@@ -472,7 +476,7 @@ export function DashboardView({
           riskTier: newTier,
           cadence: newCadence,
           totalPaidLifetime: cust.totalPaidLifetime + invoice.amount,
-          lastUpdatedAfterPayment: `Updated after ${formatINR(invoice.amount)} payment (+6 pts for payment clearance).`,
+          lastUpdatedAfterPayment: `Updated after ${formatMoney(invoice.amount, invoice.currency)} payment (+6 pts for payment clearance).`,
         };
       }
       return {
@@ -514,7 +518,7 @@ export function DashboardView({
     triggerConfetti();
     addToast(
       'success',
-      `Payment Recorded: ${formatINR(invoice.amount)}`,
+      `Payment Recorded: ${formatMoney(invoice.amount, invoice.currency)}`,
       `${paymentType} saved to ledger. #${invoice.invoiceNumber} archived to Settled. Bank UTR: ${paymentRecord.bankReference}`
     );
   };
@@ -997,7 +1001,7 @@ export function DashboardView({
       customerPhone: newInv.customerPhone || '+91 98200 12345',
       customerCompany: newInv.customerCompany || 'New Client Pvt Ltd',
       amount: newInv.amount || 50000,
-      currency: newInv.currency || '₹',
+      currency: getCurrencySymbol(newInv.currency, '₹'),
       dueDate: newInv.dueDate || new Date().toISOString().split('T')[0],
       daysOverdue: newInv.daysOverdue || 5,
       bucket: newInv.bucket || 'early',
@@ -1104,7 +1108,10 @@ export function DashboardView({
       customerPhone: row.phone || extracted?.phone || '',
       customerCompany: row.party_name || extracted?.party_name || 'Unspecified Client',
       amount,
-      currency: '₹',
+      currency: getCurrencySymbol(
+        row.currency ?? row.currency_code ?? extracted?.currency ?? extracted?.currency_code,
+        '₹'
+      ),
       dueDate,
       daysOverdue,
       bucket,
@@ -1179,9 +1186,13 @@ export function DashboardView({
       completeMarkPaid(
         invoice,
         portalPaymentType,
-        `Full payment of ${formatINR(amountPaid)} received via Razorpay (${method}).`
+        `Full payment of ${formatMoney(amountPaid, invoice.currency)} received via Razorpay (${method}).`
       );
-      addToast('success', 'Full Payment Cleared via Razorpay', `${formatINR(amountPaid)} confirmed via ${method}. Outstanding: ₹0.`);
+      addToast(
+        'success',
+        'Full Payment Cleared via Razorpay',
+        `${formatMoney(amountPaid, invoice.currency)} confirmed via ${method}. Outstanding: ${getCurrencySymbol(invoice.currency)}0.`
+      );
     } else {
       const newBalance = invoice.amount - amountPaid;
       let updatedInv: Invoice = { ...invoice };
@@ -1196,8 +1207,8 @@ export function DashboardView({
                   id: `tl-${Date.now()}`,
                   timestamp: 'Just now',
                   type: 'payment_verified',
-                  title: `Part Payment Received (${formatINR(amountPaid)})`,
-                  description: `Customer paid ${formatINR(amountPaid)} via Razorpay (${method}). Outreach paused for 3 days; remaining balance: ${formatINR(newBalance)}.`,
+                  title: `Part Payment Received (${formatMoney(amountPaid, invoice.currency)})`,
+                  description: `Customer paid ${formatMoney(amountPaid, invoice.currency)} via Razorpay (${method}). Outreach paused for 3 days; remaining balance: ${formatMoney(newBalance, invoice.currency)}.`,
                 },
                 ...inv.timeline,
               ],
@@ -1216,7 +1227,7 @@ export function DashboardView({
         customerCompany: invoice.customerCompany,
         amount: amountPaid,
         paymentMethod: method.toLowerCase().includes('upi') ? 'UPI' : 'Bank Transfer',
-        paymentNote: `Part payment of ${formatINR(amountPaid)} received via Razorpay (${method}).`,
+        paymentNote: `Part payment of ${formatMoney(amountPaid, invoice.currency)} received via Razorpay (${method}).`,
         bankReference: `RZP-${Date.now().toString().slice(-8)}`,
         status: 'verified',
         settledAt: new Date().toISOString(),
@@ -1227,7 +1238,7 @@ export function DashboardView({
       saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
       recordPaymentInDb(userId, partPayment, updatedInv, undefined, planTier, currentUser?.email);
 
-      addToast('info', 'Part Payment Recorded', `${formatINR(amountPaid)} recorded in database. Remaining balance: ${formatINR(newBalance)}.`);
+      addToast('info', 'Part Payment Recorded', `${formatMoney(amountPaid, invoice.currency)} recorded in database. Remaining balance: ${formatMoney(newBalance, invoice.currency)}.`);
     }
   };
 
@@ -1385,6 +1396,7 @@ export function DashboardView({
             setIsCustomerPortalOpen(true);
           }}
           onOpenPlanSettings={() => setIsPlanSettingsOpen(true)}
+          onOpenAccount={() => navigateToTab('account')}
           onSwitchToLanding={onSwitchToLanding}
           onSignOut={onSignOut}
           onOpenUpgrade={onOpenUpgrade}
@@ -1504,6 +1516,15 @@ export function DashboardView({
                 onUpgradePrompt={handleUpgradePrompt}
               />
             </div>
+          )}
+
+          {/* VIEW 7: SIGNED-IN USER PROFILE & ACCOUNT DETAILS */}
+          {activeTab === 'account' && (
+            <AccountProfileView
+              user={currentUser || null}
+              onSaved={(account) => onUserUpdated?.(account)}
+              onToast={addToast}
+            />
           )}
 
           {/* VIEW 6: FORECAST, STAGES & CHANNELS */}

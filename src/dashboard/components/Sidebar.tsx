@@ -21,7 +21,8 @@ export type ActiveTab =
   | 'ledger' 
   | 'intake' 
   | 'sequence' 
-  | 'forecast';
+  | 'forecast'
+  | 'account';
 
 interface SidebarProps {
   activeTab: ActiveTab;

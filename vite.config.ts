@@ -1,10 +1,13 @@
 import path from 'node:path'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import react from '@vitejs/plugin-react'
 import { defineConfig, loadEnv, type Plugin } from 'vite'
 import { createInvoiceWorkflowHandler } from './server/invoiceWorkflow.js'
 import planLimitsHandler from './api/plan-limits.js'
 import aiChatHandler from './api/ai-chat.js'
 import chatImageHandler from './api/chat-image.js'
+import forgotPasswordHandler from './api/forgot-password.js'
+import resetPasswordHandler from './api/reset-password.js'
 
 function googleTokenExchangePlugin(env: Record<string, string>): Plugin {
   return {
@@ -134,6 +137,33 @@ function planLimitsPlugin(env: Record<string, string>): Plugin {
   }
 }
 
+function passwordResetPlugin(env: Record<string, string>): Plugin {
+  const routes = [
+    ['/api/forgot-password', forgotPasswordHandler],
+    ['/api/reset-password', resetPasswordHandler],
+  ] as const
+
+  const attach = (middlewares: {
+    use: (route: string, fn: (req: IncomingMessage, res: ServerResponse) => void) => void
+  }) => {
+    for (const [route, handler] of routes) {
+      middlewares.use(route, async (req, res) => {
+        await handler(req, res, env)
+      })
+    }
+  }
+
+  return {
+    name: 'password-reset-dev-middleware',
+    configureServer(server) {
+      attach(server.middlewares)
+    },
+    configurePreviewServer(server) {
+      attach(server.middlewares)
+    },
+  }
+}
+
 function aiChatPlugin(env: Record<string, string>): Plugin {
   return {
     name: 'ai-chat-dev-middleware',
@@ -184,7 +214,7 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
 
   return {
-    plugins: [react(), googleTokenExchangePlugin(env), planLimitsPlugin(env), aiChatPlugin(env), chatImagePlugin(), invoiceWorkflowPlugin(env)],
+    plugins: [react(), googleTokenExchangePlugin(env), planLimitsPlugin(env), passwordResetPlugin(env), aiChatPlugin(env), chatImagePlugin(), invoiceWorkflowPlugin(env)],
     resolve: {
       alias: [
         // Keep generated/copied UI primitives at the requested root-level /components/ui path.

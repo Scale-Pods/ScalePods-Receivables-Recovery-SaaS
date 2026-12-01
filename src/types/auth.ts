@@ -12,6 +12,7 @@ export interface UserAccount {
   companyLogo?: string; // Base64 image data URL
   planTier: PlanTierType;
   billingCycle: 'monthly' | 'annual';
+  planExpiresAt?: string;
   role?: UserRole;
   isOwner?: boolean;
   domain?: string;

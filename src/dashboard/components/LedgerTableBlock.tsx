@@ -19,7 +19,7 @@ import {
   PaymentRecord
 } from '../types/dashboard';
 import { InfoHint } from '@/components/ui/info-hint';
-import { formatINR } from '../utils/formatters';
+import { formatMoney } from '../utils/formatters';
 import { CompanyAvatar } from './CompanyAvatar';
 import { CustomerRiskExplainerModal } from './CustomerRiskExplainerModal';
 import WhatsAppLogo from '../../components/WhatsAppLogo';
@@ -444,7 +444,7 @@ export const LedgerTableBlock: React.FC<LedgerTableBlockProps> = ({
                       {/* Amount - Clean neutral tabular without INR label */}
                       <td className="py-3.5 px-4 text-right">
                         <span className="font-mono font-bold text-sm sm:text-base text-zinc-900 dark:text-white tabular-nums">
-                          {formatINR(inv.amount)}
+                          {formatMoney(inv.amount, inv.currency)}
                         </span>
                       </td>
 

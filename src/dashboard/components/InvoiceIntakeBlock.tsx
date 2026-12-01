@@ -30,6 +30,13 @@ import {
   type InvoiceExtractionResult,
 } from '../../lib/invoiceWorkflow';
 import { MAX_RAW_UPLOAD_BYTES, prepareInvoiceUpload } from '../../lib/invoiceFileUpload';
+import {
+  CURRENCY_OPTIONS,
+  detectCurrencyFromText,
+  getCurrencyCode,
+  getCurrencyInfo,
+  getCurrencySymbol,
+} from '../../lib/currency';
 import WhatsAppLogo from '../../components/WhatsAppLogo';
 import { QuotaUsage } from '../utils/quota';
 import {
@@ -88,6 +95,7 @@ interface ParsedInvoicePreview {
   customerPhone: string | null;
   amount: number | null;
   currency: string;
+  currencyCode?: string | null;
   issueDate: string | null;
   dueDate: string | null;
   dueDateSource?: 'due_date' | 'payment_terms' | null;
@@ -462,8 +470,8 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     // 5. Extract Amount (Nullable - strictly from document total patterns, never fabricated)
     let amount: number | null = null;
     const amountRegexes = [
-      /(?:grand\s*total|total\s*amount|amount\s*due|total\s*payable|net\s*amount|balance\s*due|invoice\s*amount|total)\s*[:=]?\s*(?:₹|Rs\.?|INR|\$)?\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)/i,
-      /(?:₹|Rs\.?|\$)\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]{3,8}(?:\.[0-9]{1,2})?)/i,
+      /(?:grand\s*total|total\s*amount|amount\s*due|total\s*payable|net\s*amount|balance\s*due|invoice\s*amount|total)\s*[:=]?\s*(?:₹|Rs\.?|INR|USD|EUR|GBP|AED|SAR|S\$|A\$|C\$|HK\$|RM|€|£|¥|\$)?\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)/i,
+      /(?:₹|Rs\.?|INR|USD|EUR|GBP|AED|SAR|S\$|A\$|C\$|HK\$|RM|€|£|¥|\$)\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]{3,8}(?:\.[0-9]{1,2})?)/i,
     ];
     for (const rx of amountRegexes) {
       const m = rawText.match(rx);
@@ -496,6 +504,8 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     }
 
     const gstin = rawText.match(/\b\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]\b/i)?.[0] || null;
+    const detectedCurrency =
+      detectCurrencyFromText(rawText) || detectCurrencyFromText(cleanBaseName);
 
     const bucket: 'early' | '15+' | '30+' | '60+' = 
       daysOverdue >= 60 ? '60+' : 
@@ -518,7 +528,8 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       customerEmail,
       customerPhone,
       amount,
-      currency: '₹',
+      currency: detectedCurrency?.symbol || '₹',
+      currencyCode: detectedCurrency?.code || 'INR',
       issueDate: null,
       dueDate,
       daysOverdue,
@@ -634,6 +645,8 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     gstin: preview.gstin,
     bill_no: preview.invoiceNumber,
     voucher_no: preview.voucherNo,
+    currency: preview.currency,
+    currency_code: preview.currencyCode || getCurrencyCode(preview.currency),
     overdue_amount: preview.amount,
     running_balance: preview.amount,
     debit: preview.amount,
@@ -662,7 +675,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       customerEmail: preview.customerEmail || '',
       customerPhone: preview.customerPhone || '',
       amount: preview.amount ?? 0,
-      currency: '₹',
+      currency: getCurrencySymbol(preview.currency, '₹'),
       dueDate: preview.dueDate || new Date().toISOString().split('T')[0],
       daysOverdue: preview.daysOverdue,
       bucket: preview.bucket,
@@ -726,6 +739,9 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     result: InvoiceExtractionResult
   ): ParsedInvoicePreview => {
     const extracted = result.extracted;
+    const detectedCurrency =
+      getCurrencyInfo(extracted.currency_code || extracted.currency) ||
+      detectCurrencyFromText(extracted.summary || '');
     const daysOverdue = extracted.due_date
       ? Math.max(0, Math.floor((Date.now() - new Date(`${extracted.due_date}T00:00:00Z`).getTime()) / (1000 * 60 * 60 * 24)))
       : Number(extracted.max_overdue_days || 0);
@@ -745,7 +761,8 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       customerEmail: extracted.customer_email || extracted.email || item.email || null,
       customerPhone: extracted.phone || item.phone || null,
       amount: extracted.overdue_amount,
-      currency: '₹',
+      currency: detectedCurrency?.symbol || getCurrencySymbol(extracted.currency, '₹'),
+      currencyCode: detectedCurrency?.code || getCurrencyCode(extracted.currency, 'INR'),
       issueDate: extracted.transaction_date,
       dueDate: extracted.due_date,
       dueDateSource: extracted.due_date_source,
@@ -891,6 +908,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   const [manualEmail, setManualEmail] = useState('');
   const [manualPhone, setManualPhone] = useState('');
   const [manualAmount, setManualAmount] = useState<number>(50000);
+  const [manualCurrency, setManualCurrency] = useState('INR');
   const [manualDueDate, setManualDueDate] = useState('2024-10-15');
 
   const getManualBucket = (dueDateStr: string): 'early' | '15+' | '30+' | '60+' => {
@@ -924,7 +942,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       customerEmail: manualEmail || 'ap@' + manualCompany.toLowerCase().replace(/[^a-z]/g, '') + '.in',
       customerPhone: manualPhone || '+91 98000 00000',
       amount: Number(manualAmount),
-      currency: '₹',
+      currency: getCurrencySymbol(manualCurrency, '₹'),
       dueDate: manualDueDate,
       daysOverdue: Math.max(1, Math.floor((Date.now() - new Date(manualDueDate).getTime()) / (1000 * 60 * 60 * 24))),
       bucket: bucket,
@@ -938,6 +956,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     setManualEmail('');
     setManualPhone('');
     setManualAmount(50000);
+    setManualCurrency('INR');
   };
 
   const renderExtractField = (config: {
@@ -1471,6 +1490,31 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                         missing: !scannedResult.customerPhone,
                         inputRef: phoneFieldRef,
                       })}
+                      <label className="intake-field">
+                        <span className="intake-field-label">Currency</span>
+                        <span className="intake-field-control">
+                          <select
+                            aria-label="Invoice currency"
+                            className="w-full h-6 min-w-0 bg-transparent border-0 outline-none text-[11px] font-semibold text-zinc-900 dark:text-white"
+                            value={scannedResult.currencyCode || getCurrencyCode(scannedResult.currency)}
+                            onChange={(e) => {
+                              const info = getCurrencyInfo(e.target.value);
+                              if (!info) return;
+                              setScannedResult((prev) => ({
+                                ...prev,
+                                currency: info.symbol,
+                                currencyCode: info.code,
+                              }));
+                            }}
+                          >
+                            {CURRENCY_OPTIONS.map((currency) => (
+                              <option key={currency.code} value={currency.code}>
+                                {currency.label}
+                              </option>
+                            ))}
+                          </select>
+                        </span>
+                      </label>
                       {renderExtractField({
                         label: 'Amount',
                         value: scannedResult.amount,
@@ -1478,7 +1522,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                         onChange: (e) => setScannedResult({ ...scannedResult, amount: e.target.value ? Number(e.target.value) : null }),
                         type: 'number',
                         mono: true,
-                        prefix: '₹',
+                        prefix: getCurrencySymbol(scannedResult.currency, '₹'),
                       })}
                       <div
                         ref={dueDatePickerRef}
@@ -1824,7 +1868,22 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
               </div>
 
               <div>
-                <label className="block text-zinc-700 dark:text-zinc-300 font-mono mb-1">Amount (₹)</label>
+                <label className="block text-zinc-700 dark:text-zinc-300 font-mono mb-1">Currency</label>
+                <select
+                  value={manualCurrency}
+                  onChange={(e) => setManualCurrency(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white focus:outline-none focus:border-zinc-400 dark:focus:border-zinc-600 font-mono"
+                >
+                  {CURRENCY_OPTIONS.map((currency) => (
+                    <option key={currency.code} value={currency.code}>
+                      {currency.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-zinc-700 dark:text-zinc-300 font-mono mb-1">Amount ({getCurrencySymbol(manualCurrency)})</label>
                 <input
                   type="number"
                   min="1"

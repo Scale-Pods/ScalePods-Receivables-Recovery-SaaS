@@ -21,7 +21,7 @@ import {
   PlanTier,
   OutreachFlow
 } from '../types/dashboard';
-import { formatINR } from '../utils/formatters';
+import { formatMoney } from '../utils/formatters';
 import { CompanyAvatar } from './CompanyAvatar';
 import { InvoiceOutreachFlow } from './InvoiceOutreachFlow';
 import { readStoredSequence } from '../../lib/invoiceWorkflow';
@@ -200,7 +200,7 @@ export const TimelineDrawer: React.FC<TimelineDrawerProps> = ({
               <div>
                 <span className="text-[11px] font-mono uppercase font-semibold text-zinc-500 dark:text-zinc-400">Amount Due</span>
                 <div className="text-2xl font-bold font-mono text-zinc-900 dark:text-white tabular-nums">
-                  {formatINR(invoice.amount)}
+                  {formatMoney(invoice.amount, invoice.currency)}
                 </div>
                 <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
                   Due {invoice.dueDate} • <strong className="text-rose-600 dark:text-rose-400 font-semibold">{invoice.daysOverdue} days overdue</strong>
@@ -261,10 +261,10 @@ export const TimelineDrawer: React.FC<TimelineDrawerProps> = ({
                     type="button"
                     onClick={() => onApproveSettlement(invoice)}
                     className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-600 text-white hover:bg-amber-500 flex items-center gap-1.5 shadow-xs cursor-pointer"
-                    title={`Approve discounted settlement offer: ${formatINR(invoice.settlementOffer.discountedAmount)}`}
+                    title={`Approve discounted settlement offer: ${formatMoney(invoice.settlementOffer.discountedAmount, invoice.currency)}`}
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Approve Settlement ({formatINR(invoice.settlementOffer.discountedAmount)})</span>
+                    <span>Approve Settlement ({formatMoney(invoice.settlementOffer.discountedAmount, invoice.currency)})</span>
                   </button>
                 ) : (
                   <button
@@ -350,7 +350,7 @@ export const TimelineDrawer: React.FC<TimelineDrawerProps> = ({
                 </div>
 
                 <div className="text-zinc-500 text-xs font-mono mb-2">
-                  Ref: {invoice.proofFile.bankReference} • {formatINR(invoice.proofFile.amountReported)} INR
+                  Ref: {invoice.proofFile.bankReference} • {formatMoney(invoice.proofFile.amountReported, invoice.currency)}
                 </div>
 
                 <button

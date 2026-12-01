@@ -9,6 +9,7 @@ export const TAB_ROUTES: Record<ActiveTab, string> = {
   intake: '/intake',
   sequence: '/sequence',
   forecast: '/forecast',
+  account: '/account',
 };
 
 export const ROUTE_TABS: Record<string, ActiveTab> = {
@@ -18,6 +19,7 @@ export const ROUTE_TABS: Record<string, ActiveTab> = {
   '/intake': 'intake',
   '/sequence': 'sequence',
   '/forecast': 'forecast',
+  '/account': 'account',
 };
 
 const normalizePath = (path: string) => {

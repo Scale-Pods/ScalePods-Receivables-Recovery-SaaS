@@ -3,6 +3,8 @@
  * Sends lead & plan purchase activity to the designated n8n automation webhook.
  */
 
+import { getCurrencySymbol } from './currency';
+
 export interface PlanWebhookPayload {
   name: string;
   email: string;
@@ -140,6 +142,8 @@ export interface InvoiceExtractionWebhookPayload {
   customerEmail: string | null;
   customerPhone: string | null;
   amount: number | null;
+  currency?: string | null;
+  currencyCode?: string | null;
   dueDate: string | null;
   daysOverdue?: number;
   bucket?: string;
@@ -376,7 +380,7 @@ export async function sendInvoiceExtractionWebhook(data: InvoiceExtractionWebhoo
     customerEmail: data.customerEmail,
     customerPhone: data.customerPhone,
     amount: data.amount,
-    currency: '₹',
+    currency: getCurrencySymbol(data.currency ?? data.currencyCode, '₹'),
     dueDate: data.dueDate,
     daysOverdue: data.daysOverdue ?? 0,
     bucket: data.bucket || 'early',

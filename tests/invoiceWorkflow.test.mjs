@@ -7,6 +7,7 @@ import {
   findDuplicateStrict,
   generateSchedule,
   getScheduleStartDate,
+  normalizeCurrency,
   normalizeDate,
   normalizeExtracted,
   normalizePreparedBlocks,
@@ -18,6 +19,43 @@ test('normalizeDate handles ISO and Indian date formats', () => {
   assert.equal(normalizeDate('2024-06-12'), '2024-06-12');
   assert.equal(normalizeDate('12/06/2024'), '2024-06-12');
   assert.equal(normalizeDate('12-06-24'), '2024-06-12');
+});
+
+test('normalizeCurrency accepts codes and symbols without assuming INR', () => {
+  assert.deepEqual(normalizeCurrency('USD')?.code, 'USD');
+  assert.equal(normalizeCurrency('USD')?.symbol, '$');
+  assert.equal(normalizeCurrency('€')?.code, 'EUR');
+  assert.equal(normalizeCurrency({ currency_code: 'AED', symbol: 'د.إ' })?.code, 'AED');
+  assert.equal(normalizeCurrency('$1,200')?.code, 'USD');
+  assert.equal(normalizeCurrency('unknown'), null);
+});
+
+test('normalizeExtracted keeps the currency detected on the invoice', () => {
+  const extracted = normalizeExtracted({
+    currency: 'USD',
+    Final_Amount: 1200,
+    summary: 'Invoice total $1,200',
+  });
+
+  assert.equal(extracted.currency, '$');
+  assert.equal(extracted.currency_code, 'USD');
+  assert.equal(extracted.overdue_amount, 1200);
+});
+
+test('normalizeExtracted falls back to the summary when currency is missing', () => {
+  const extracted = normalizeExtracted({
+    Final_Amount: 500,
+    summary: 'Grand total €500 payable within 30 days',
+  });
+
+  assert.equal(extracted.currency, '€');
+  assert.equal(extracted.currency_code, 'EUR');
+});
+
+test('normalizeExtracted leaves currency null when the document has no currency', () => {
+  const extracted = normalizeExtracted({ Final_Amount: 500, summary: 'Grand total 500' });
+  assert.equal(extracted.currency, null);
+  assert.equal(extracted.currency_code, null);
 });
 
 test('parsePaymentTermsDays reads common credit terms', () => {

@@ -14,13 +14,29 @@ import {
   Loader2
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
-import { UserAccount, PlanTierType, STORAGE_KEY_ROLE } from '../types/auth';
-import { signUpUser, signInUser, isSupabaseConfigured } from '../lib/supabase';
+import { UserAccount, STORAGE_KEY_ROLE } from '../types/auth';
+import {
+  signUpUser,
+  signInUser,
+  startGoogleSignIn,
+} from '../lib/supabase';
+import { requestPasswordReset } from '../lib/passwordReset';
 import { validateWorkEmail } from '../lib/workEmailValidator';
+
+type AuthMode = 'signup' | 'signin' | 'forgot';
+
+const GoogleIcon: React.FC = () => (
+  <svg viewBox="0 0 48 48" className="w-4 h-4" aria-hidden="true">
+    <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+    <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+    <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+    <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+  </svg>
+);
 
 interface AuthModalProps {
   isOpen: boolean;
-  initialMode?: 'signup' | 'signin';
+  initialMode?: AuthMode;
   onClose: () => void;
   onSuccess: (user: UserAccount) => void;
 }
@@ -31,7 +47,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onClose,
   onSuccess,
 }) => {
-  const [mode, setMode] = useState<'signup' | 'signin'>(initialMode);
+  const [mode, setMode] = useState<AuthMode>(initialMode);
   const [showPassword, setShowPassword] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -42,7 +58,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [companyName, setCompanyName] = useState('');
   const [companyLogo, setCompanyLogo] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
+  const [devResetUrl, setDevResetUrl] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isGoogleStarting, setIsGoogleStarting] = useState(false);
 
   // Live Work Email Validation feedback (for sign up mode)
   const workEmailFeedback = React.useMemo(() => {
@@ -54,6 +73,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   React.useEffect(() => {
     setMode(initialMode);
     setErrorMsg('');
+    setSuccessMsg('');
+    setDevResetUrl('');
   }, [initialMode, isOpen]);
 
   if (!isOpen) return null;
@@ -85,10 +106,51 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
+  const handleForgotPassword = async () => {
+    setErrorMsg('');
+    setSuccessMsg('');
+    setDevResetUrl('');
+
+    if (!email.trim()) {
+      setErrorMsg('Enter the email address for your account.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    const result = await requestPasswordReset(email.trim());
+    setIsSubmitting(false);
+
+    if (!result.success) {
+      setErrorMsg(result.message || 'Unable to send the reset link. Please try again.');
+      return;
+    }
+
+    setSuccessMsg(result.message);
+    setDevResetUrl(result.devResetUrl || '');
+  };
+
+  const handleGoogleSignIn = async () => {
+    setErrorMsg('');
+    setIsGoogleStarting(true);
+    const { error } = await startGoogleSignIn();
+
+    if (error) {
+      setErrorMsg(error);
+      setIsGoogleStarting(false);
+    }
+    // On success the browser redirects, so no state cleanup is needed.
+  };
+
   // Submit Handler using Supabase Auth (with bcrypt password encryption)
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
+    setSuccessMsg('');
+
+    if (mode === 'forgot') {
+      await handleForgotPassword();
+      return;
+    }
 
     if (mode === 'signup') {
       if (!name.trim() || !email.trim() || !password || !companyName.trim()) {
@@ -198,41 +260,66 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             />
           </div>
           <h2 className="text-xl font-bold text-white tracking-tight">
-            {mode === 'signup' ? 'Create Account' : 'Log In'}
+            {mode === 'signup' ? 'Create Account' : mode === 'forgot' ? 'Reset Password' : 'Log In'}
           </h2>
+          {mode === 'forgot' && (
+            <p className="mt-1 text-xs text-zinc-400">
+              Enter your account email and we'll send you a secure link to create a new password.
+            </p>
+          )}
         </div>
 
         {/* Tab Switcher: Create Account vs Log In */}
-        <div className="grid grid-cols-2 p-1 rounded-xl bg-zinc-900/80 border border-zinc-800 mb-5 text-xs font-semibold">
-          <button
-            type="button"
-            onClick={() => { setMode('signup'); setErrorMsg(''); }}
-            className={`py-2 rounded-lg transition-all cursor-pointer ${
-              mode === 'signup'
-                ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-md shadow-purple-600/30'
-                : 'text-zinc-400 hover:text-white'
-            }`}
-          >
-            Create Account
-          </button>
-          <button
-            type="button"
-            onClick={() => { setMode('signin'); setErrorMsg(''); }}
-            className={`py-2 rounded-lg transition-all cursor-pointer ${
-              mode === 'signin'
-                ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-md shadow-purple-600/30'
-                : 'text-zinc-400 hover:text-white'
-            }`}
-          >
-            Log In
-          </button>
-        </div>
+        {mode !== 'forgot' && (
+          <div className="grid grid-cols-2 p-1 rounded-xl bg-zinc-900/80 border border-zinc-800 mb-5 text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => { setMode('signup'); setErrorMsg(''); setSuccessMsg(''); }}
+              className={`py-2 rounded-lg transition-all cursor-pointer ${
+                mode === 'signup'
+                  ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-md shadow-purple-600/30'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              Create Account
+            </button>
+            <button
+              type="button"
+              onClick={() => { setMode('signin'); setErrorMsg(''); setSuccessMsg(''); }}
+              className={`py-2 rounded-lg transition-all cursor-pointer ${
+                mode === 'signin'
+                  ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-md shadow-purple-600/30'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              Log In
+            </button>
+          </div>
+        )}
 
         {/* Error Notification */}
         {errorMsg && (
           <div className="mb-4 p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
             <span className="w-1.5 h-1.5 rounded-full bg-rose-400 shrink-0" />
             <span>{errorMsg}</span>
+          </div>
+        )}
+
+        {/* Success Notification */}
+        {successMsg && (
+          <div className="mb-4 p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs">
+            <div className="flex items-center gap-2 font-semibold">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{successMsg}</span>
+            </div>
+            {devResetUrl && (
+              <a
+                href={devResetUrl}
+                className="mt-2 block text-purple-300 hover:text-purple-200 underline underline-offset-2 break-all"
+              >
+                Dev shortcut: open reset link
+              </a>
+            )}
           </div>
         )}
 
@@ -329,7 +416,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           {/* Work Email */}
           <div>
             <label className="block text-xs font-semibold text-zinc-300 mb-1">
-              Work Email <span className="text-purple-400">*</span>
+              {mode === 'forgot' ? 'Account Email' : 'Work Email'} <span className="text-purple-400">*</span>
             </label>
             <div className="relative">
               <Mail className="w-4 h-4 text-zinc-500 absolute left-3 top-3 pointer-events-none" />
@@ -366,29 +453,42 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </div>
 
           {/* Password */}
-          <div>
-            <label className="block text-xs font-semibold text-zinc-300 mb-1">
-              Password <span className="text-purple-400">*</span>
-            </label>
-            <div className="relative">
-              <Lock className="w-4 h-4 text-zinc-500 absolute left-3 top-3 pointer-events-none" />
-              <input
-                type={showPassword ? 'text' : 'password'}
-                required
-                placeholder="••••••••••••"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full pl-9 pr-10 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-all"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword(!showPassword)}
-                className="absolute right-3 top-2.5 text-zinc-500 hover:text-zinc-300 cursor-pointer"
-              >
-                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
+          {mode !== 'forgot' && (
+            <div>
+              <label className="block text-xs font-semibold text-zinc-300 mb-1">
+                Password <span className="text-purple-400">*</span>
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-zinc-500 absolute left-3 top-3 pointer-events-none" />
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  placeholder="••••••••••••"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full pl-9 pr-10 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-all"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  className="absolute right-3 top-2.5 text-zinc-500 hover:text-zinc-300 cursor-pointer"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              {mode === 'signin' && (
+                <div className="mt-1.5 text-right">
+                  <button
+                    type="button"
+                    onClick={() => { setMode('forgot'); setErrorMsg(''); setSuccessMsg(''); }}
+                    className="text-[11px] text-purple-400 hover:text-purple-300 font-semibold cursor-pointer underline underline-offset-2"
+                  >
+                    Forgot password?
+                  </button>
+                </div>
+              )}
             </div>
-          </div>
+          )}
 
           {/* Default Free Tier Reminder Badge */}
           {mode === 'signup' && (
@@ -410,25 +510,44 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             {isSubmitting ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin text-white" />
-                <span>{mode === 'signup' ? 'Creating Account...' : 'Logging In...'}</span>
+                <span>
+                  {mode === 'forgot'
+                    ? 'Sending Link...'
+                    : mode === 'signup'
+                    ? 'Creating Account...'
+                    : 'Logging In...'}
+                </span>
               </>
             ) : (
               <span>
-                {mode === 'signup' 
-                  ? 'Create Account' 
+                {mode === 'forgot'
+                  ? 'Send Reset Link'
+                  : mode === 'signup'
+                  ? 'Create Account'
                   : 'Log In'}
               </span>
             )}
           </button>
 
-          {/* Quick Switch Link between Create Account & Log In */}
+          {/* Quick Switch Link between Create Account, Log In & Forgot Password */}
           <div className="pt-2 text-center text-xs text-zinc-400">
-            {mode === 'signup' ? (
+            {mode === 'forgot' ? (
+              <span>
+                Remembered your password?{' '}
+                <button
+                  type="button"
+                  onClick={() => { setMode('signin'); setErrorMsg(''); setSuccessMsg(''); }}
+                  className="text-purple-400 hover:text-purple-300 font-semibold cursor-pointer underline underline-offset-2 ml-1"
+                >
+                  Back to Log In
+                </button>
+              </span>
+            ) : mode === 'signup' ? (
               <span>
                 Already have an account?{' '}
                 <button
                   type="button"
-                  onClick={() => { setMode('signin'); setErrorMsg(''); }}
+                  onClick={() => { setMode('signin'); setErrorMsg(''); setSuccessMsg(''); }}
                   className="text-purple-400 hover:text-purple-300 font-semibold cursor-pointer underline underline-offset-2 ml-1"
                 >
                   Log In
@@ -439,7 +558,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 Don't have an account?{' '}
                 <button
                   type="button"
-                  onClick={() => { setMode('signup'); setErrorMsg(''); }}
+                  onClick={() => { setMode('signup'); setErrorMsg(''); setSuccessMsg(''); }}
                   className="text-purple-400 hover:text-purple-300 font-semibold cursor-pointer underline underline-offset-2 ml-1"
                 >
                   Create Account
@@ -449,6 +568,30 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </div>
 
         </form>
+
+        {/* Google sign-in/up shares the same Credentials account model. */}
+        {mode !== 'forgot' && (
+          <>
+            <div className="my-4 flex items-center gap-3 text-[10px] uppercase tracking-widest text-zinc-600">
+              <span className="h-px flex-1 bg-zinc-800" />
+              <span>or continue with</span>
+              <span className="h-px flex-1 bg-zinc-800" />
+            </div>
+            <button
+              type="button"
+              onClick={handleGoogleSignIn}
+              disabled={isGoogleStarting}
+              className="w-full py-2.5 rounded-xl border border-zinc-700 bg-zinc-900/70 text-xs font-semibold text-white hover:border-purple-500/60 hover:bg-zinc-900 transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60"
+            >
+              {isGoogleStarting ? (
+                <Loader2 className="w-4 h-4 animate-spin text-purple-400" />
+              ) : (
+                <GoogleIcon />
+              )}
+              {mode === 'signup' ? 'Sign up with Google' : 'Sign in with Google'}
+            </button>
+          </>
+        )}
 
       </div>
     </div>

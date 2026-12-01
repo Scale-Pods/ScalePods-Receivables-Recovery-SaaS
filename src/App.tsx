@@ -19,7 +19,10 @@ import {
   isSupabaseConfigured,
 } from './lib/supabase';
 import { OAuthCallbackHandler } from './components/OAuthCallbackHandler';
+import { GoogleAuthCallbackHandler } from './components/GoogleAuthCallbackHandler';
+import { ResetPasswordPage } from './components/ResetPasswordPage';
 import { AIChatWidget } from '@/components/ui/ai-chat-widget';
+import { nextPlanExpiry } from './lib/planExpiry';
 
 export function App() {
   // Theme state shared across Landing Page and Dashboard
@@ -42,13 +45,15 @@ export function App() {
     }
   }, [isDark]);
 
-  // Navigation View: 'landing' (marketing site) | 'dashboard' (Recovery SaaS core system) | 'oauth-callback'
-  const [activeView, setActiveView] = useState<'landing' | 'dashboard' | 'oauth-callback'>('landing');
+  // Navigation View: 'landing' (marketing site) | 'dashboard' (Recovery SaaS core system) | OAuth/reset handlers
+  const [activeView, setActiveView] = useState<
+    'landing' | 'dashboard' | 'oauth-callback' | 'google-auth-callback' | 'reset-password'
+  >('landing');
 
   // Auth state
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
-  const [authModalMode, setAuthModalMode] = useState<'signup' | 'signin'>('signup');
+  const [authModalMode, setAuthModalMode] = useState<'signup' | 'signin' | 'forgot'>('signup');
 
   // Tier Purchase state
   const [isPurchaseModalOpen, setIsPurchaseModalOpen] = useState(false);
@@ -65,32 +70,37 @@ export function App() {
       if (!stored) return;
       const cached: UserAccount = JSON.parse(stored);
       const remote = await fetchRemoteAccountState(cached);
-      if (!remote || (!remote.tier && !remote.uid)) return;
+      if (!remote) return;
 
-      const needsTier = Boolean(remote.tier && cached.planTier !== remote.tier);
-      const needsUid = Boolean(remote.uid && (!cached.customer_uid || !cached.uid));
-      if (needsTier || needsUid) {
-        const updated: UserAccount = {
-          ...cached,
-          ...(needsTier && remote.tier ? { planTier: remote.tier } : {}),
-          ...(needsUid && remote.uid ? { customer_uid: remote.uid, uid: remote.uid } : {}),
-        };
+      const mergeRemote = (account: UserAccount): UserAccount => ({
+        ...account,
+        ...(remote.tier && account.planTier !== remote.tier ? { planTier: remote.tier } : {}),
+        ...(remote.uid && (!account.customer_uid || !account.uid)
+          ? { customer_uid: remote.uid, uid: remote.uid }
+          : {}),
+        ...(remote.name && account.name !== remote.name ? { name: remote.name } : {}),
+        ...(remote.companyName && account.companyName !== remote.companyName
+          ? { companyName: remote.companyName }
+          : {}),
+        ...(remote.companyLogo && account.companyLogo !== remote.companyLogo
+          ? { companyLogo: remote.companyLogo }
+          : {}),
+        ...(remote.connectedEmail && account.connected_email !== remote.connectedEmail
+          ? { connected_email: remote.connectedEmail }
+          : {}),
+        ...(remote.planExpiresAt && account.planExpiresAt !== remote.planExpiresAt
+          ? { planExpiresAt: remote.planExpiresAt }
+          : {}),
+      });
+
+      const updated = mergeRemote(cached);
+      if (JSON.stringify(updated) !== JSON.stringify(cached)) {
         try {
           localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(updated));
         } catch {}
       }
 
-      setCurrentUser((prev) => {
-        if (!prev) return cached;
-        const tierChanged = Boolean(remote.tier && prev.planTier !== remote.tier);
-        const uidChanged = Boolean(remote.uid && (!prev.customer_uid || !prev.uid));
-        if (!tierChanged && !uidChanged) return prev;
-        return {
-          ...prev,
-          ...(tierChanged && remote.tier ? { planTier: remote.tier } : {}),
-          ...(uidChanged && remote.uid ? { customer_uid: remote.uid, uid: remote.uid } : {}),
-        };
-      });
+      setCurrentUser((prev) => (prev ? mergeRemote(prev) : updated));
     } catch (err) {
       console.warn('Failed to sync account from Supabase:', err);
     }
@@ -136,8 +146,16 @@ export function App() {
       const path = window.location.pathname.toLowerCase();
       const hash = window.location.hash.toLowerCase();
 
-      if (path.startsWith('/auth/callback')) {
+      // Check the Google login callback first. The older /auth/callback/google
+      // route is reserved for Gmail mailbox connection and must keep working.
+      if (path.startsWith('/auth/google/callback')) {
+        setActiveView('google-auth-callback');
+        setIsPurchaseModalOpen(false);
+      } else if (path.startsWith('/auth/callback')) {
         setActiveView('oauth-callback');
+        setIsPurchaseModalOpen(false);
+      } else if (path === '/reset-password') {
+        setActiveView('reset-password');
         setIsPurchaseModalOpen(false);
       } else if (path === '/upgrade' || hash === '#upgrade') {
         setIsPurchaseModalOpen(true);
@@ -162,7 +180,7 @@ export function App() {
   }, []);
 
   // Auth Handlers
-  const handleOpenAuth = (mode: 'signup' | 'signin' = 'signup') => {
+  const handleOpenAuth = (mode: 'signup' | 'signin' | 'forgot' = 'signup') => {
     setAuthModalMode(mode);
     setIsAuthModalOpen(true);
   };
@@ -182,6 +200,15 @@ export function App() {
     setActiveView('dashboard');
     if (!isDashboardPath(window.location.pathname) && window.location.pathname !== '/upgrade') {
       window.history.pushState({ view: 'dashboard' }, '', '/dashboard');
+    }
+  };
+
+  const handleReturnToLogin = () => {
+    setActiveView('landing');
+    setAuthModalMode('signin');
+    setIsAuthModalOpen(true);
+    if (window.location.pathname !== '/') {
+      window.history.pushState({}, '', '/');
     }
   };
 
@@ -227,16 +254,39 @@ export function App() {
     }
   };
 
+  // Deep link to the signed-in user's account details page.
+  const handleOpenAccount = () => {
+    if (!currentUser) {
+      handleOpenAuth('signin');
+      return;
+    }
+    setActiveView('dashboard');
+    if (window.location.pathname !== '/account') {
+      window.history.pushState({ view: 'dashboard', tab: 'account' }, '', '/account');
+    }
+  };
+
+  const handleUserUpdated = (account: UserAccount) => setCurrentUser(account);
+
   const handleUpgradeSuccess = async (newTier: PlanTierType, cycle: 'monthly' | 'annual') => {
     if (currentUser) {
+      const expiry = nextPlanExpiry(new Date(), cycle);
       const updated: UserAccount = {
         ...currentUser,
         planTier: newTier,
         billingCycle: cycle,
+        planExpiresAt: expiry,
       };
       setCurrentUser(updated);
       const targetUserId = currentUser.customer_uid || currentUser.uid || currentUser.id || '';
-      await updatePlanTierInSupabase(targetUserId, newTier, cycle, currentUser.email, currentUser.customer_uid || currentUser.uid);
+      await updatePlanTierInSupabase(
+        targetUserId,
+        newTier,
+        cycle,
+        currentUser.email,
+        currentUser.customer_uid || currentUser.uid,
+        expiry
+      );
     }
   };
 
@@ -248,7 +298,22 @@ export function App() {
     }
   };
 
-  // OAuth Callback Route (/auth/callback/google)
+  // Google sign-in/sign-up callback (/auth/google/callback)
+  if (activeView === 'google-auth-callback') {
+    return (
+      <GoogleAuthCallbackHandler
+        onComplete={handleAuthSuccess}
+        onCancel={handleReturnToLogin}
+      />
+    );
+  }
+
+  // One-time password reset page (/reset-password?token=...)
+  if (activeView === 'reset-password') {
+    return <ResetPasswordPage onDone={handleReturnToLogin} />;
+  }
+
+  // Gmail mailbox connection callback (/auth/callback/google)
   if (activeView === 'oauth-callback') {
     return (
       <OAuthCallbackHandler
@@ -268,6 +333,7 @@ export function App() {
       <div className="min-h-screen bg-[#F8F9FD] dark:bg-[#07080D] text-zinc-900 dark:text-zinc-100 flex flex-col font-sans transition-colors duration-200 antialiased">
         <DashboardView
           currentUser={currentUser}
+          onUserUpdated={handleUserUpdated}
           onSignOut={handleSignOut}
           onSwitchToLanding={handleSwitchToLanding}
           onOpenUpgrade={handleOpenUpgradeFromNavbar}
@@ -303,6 +369,7 @@ export function App() {
         onSignOut={handleSignOut}
         onOpenUpgrade={handleOpenUpgradeFromNavbar}
         onSwitchToDashboard={handleSwitchToDashboard}
+        onOpenAccount={handleOpenAccount}
         isDark={isDark}
         onToggleTheme={() => setIsDark((prev) => !prev)}
       />

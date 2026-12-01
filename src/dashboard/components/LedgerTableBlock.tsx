@@ -23,6 +23,7 @@ import { formatMoney } from '../utils/formatters';
 import { CompanyAvatar } from './CompanyAvatar';
 import { CustomerRiskExplainerModal } from './CustomerRiskExplainerModal';
 import WhatsAppLogo from '../../components/WhatsAppLogo';
+import { getInvoiceSequenceType, LEDGER_SEQUENCE_LABELS, type LedgerSequenceType } from '../../lib/sequenceType';
 
 interface LedgerTableBlockProps {
   invoices: Invoice[];
@@ -120,6 +121,32 @@ export const LedgerTableBlock: React.FC<LedgerTableBlockProps> = ({
           </span>
         );
     }
+  };
+
+  // Sequence preset badge: Light / Standard / Extreme / Custom
+  const getSequenceBadge = (inv: Invoice) => {
+    const type = getInvoiceSequenceType(inv);
+    if (!type) return <span className="text-xs font-mono text-zinc-400">—</span>;
+
+    const styles: Record<LedgerSequenceType, string> = {
+      light:
+        'text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-500/10 border-violet-200 dark:border-violet-500/20',
+      standard:
+        'text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-500/10 border-indigo-200 dark:border-indigo-500/20',
+      intensive:
+        'text-orange-700 dark:text-orange-300 bg-orange-50 dark:bg-orange-500/10 border-orange-200 dark:border-orange-500/20',
+      custom:
+        'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/20',
+    };
+
+    return (
+      <span
+        className={`inline-flex items-center px-2.5 py-1 rounded-md text-xs font-mono font-semibold border ${styles[type]}`}
+        title={`${LEDGER_SEQUENCE_LABELS[type]} sequence`}
+      >
+        {LEDGER_SEQUENCE_LABELS[type]}
+      </span>
+    );
   };
 
   // Color applied ONLY to Risk Tier badge - showing score
@@ -369,6 +396,7 @@ export const LedgerTableBlock: React.FC<LedgerTableBlockProps> = ({
                 <th className="py-3.5 px-4 font-semibold min-w-[120px]">Due Date</th>
                 <th className="py-3.5 px-4 font-semibold text-right min-w-[130px]">Amount</th>
                 <th className="py-3.5 px-4 font-semibold min-w-[130px]">Ageing Bucket</th>
+                <th className="py-3.5 px-4 font-semibold min-w-[120px]">Sequence</th>
                 <th className="py-3.5 px-4 font-semibold min-w-[140px]">
                   <div className="flex items-center gap-1.5">
                     <span>Risk Tier</span>
@@ -396,7 +424,7 @@ export const LedgerTableBlock: React.FC<LedgerTableBlockProps> = ({
             <tbody className="divide-y divide-slate-200/70 dark:divide-zinc-800/60 text-sm">
               {sorted.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center text-zinc-500 text-sm">
+                  <td colSpan={10} className="py-12 text-center text-zinc-500 text-sm">
                     {viewTab === 'settled'
                       ? 'No settled payments found in this filter.'
                       : 'No active overdue invoices found in this view.'}
@@ -451,6 +479,11 @@ export const LedgerTableBlock: React.FC<LedgerTableBlockProps> = ({
                       {/* Ageing Bucket - Colored badge ONLY */}
                       <td className="py-3.5 px-4">
                         {getBucketBadge(inv.bucket)}
+                      </td>
+
+                      {/* Chosen sequence preset */}
+                      <td className="py-3.5 px-4">
+                        {getSequenceBadge(inv)}
                       </td>
 
                       {/* Risk Tier - Colored badge ONLY */}

@@ -91,6 +91,12 @@ export interface InvoiceApprovalResult {
   next_action_date?: string;
   scheduled_steps?: ScheduledSequenceStep[];
   sequence_source?: string;
+  pre_due_skipped?: number;
+}
+
+export interface InvoiceApprovalOptions {
+  /** Restart post-due outreach on today and discard pre-due reminders. */
+  startFromToday?: boolean;
 }
 
 export type InvoiceDocumentBlock =
@@ -162,9 +168,14 @@ export async function extractInvoiceWithWorkflow(
 
 export async function approveInvoiceDraft(
   draftToken: string,
-  edits: Partial<ExtractedInvoiceDraft>
+  edits: Partial<ExtractedInvoiceDraft>,
+  options: InvoiceApprovalOptions = {}
 ): Promise<InvoiceApprovalResult> {
-  return postJson<InvoiceApprovalResult>('/api/invoice-approve', { draftToken, edits });
+  return postJson<InvoiceApprovalResult>('/api/invoice-approve', {
+    draftToken,
+    edits,
+    startFromToday: options.startFromToday === true,
+  });
 }
 
 export async function saveSequenceToSupabase(request: SequenceSaveRequest): Promise<{ success: boolean; steps: number }> {

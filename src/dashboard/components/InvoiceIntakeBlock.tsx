@@ -43,6 +43,7 @@ import {
   buildRecoverySchedulePreview,
   defaultRecoverySequence,
   formatRecoveryStepBadge,
+  needsStartTodayConfirmation,
   type RecoveryChannel,
 } from '../../lib/recoverySchedule';
 import { InvoiceDocumentViewer } from './InvoiceDocumentViewer';
@@ -113,6 +114,8 @@ interface ParsedInvoicePreview {
   draftToken?: string;
   previewSequence?: unknown[];
   previewSource?: string;
+  /** Undecided until the user answers the due-date warning for this invoice. */
+  startFromToday?: boolean;
 }
 
 export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
@@ -216,6 +219,10 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   const [isScanning, setIsScanning] = useState(false);
   const [isApproving, setIsApproving] = useState(false);
   const [auditActivity, setAuditActivity] = useState<AuditActivity | null>(null);
+  const [pendingDueDateApproval, setPendingDueDateApproval] = useState<{
+    preview: ParsedInvoicePreview;
+    itemId: string;
+  } | null>(null);
 
   // A completed invoice can be reviewed immediately even while the remaining
   // files in the batch are still being extracted.
@@ -311,14 +318,23 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   const previewSequence = scannedResult?.previewSequence?.length
     ? scannedResult.previewSequence
     : (storedCadence?.sequence || defaultRecoverySequence);
+  const dueDateNeedsRestart = Boolean(
+    scannedResult && needsStartTodayConfirmation(scannedResult.dueDate, previewSequence)
+  );
   const recoverySchedule = useMemo(() => {
     if (!scannedResult?.dueDate) return null;
     return buildRecoverySchedulePreview(
       previewSequence,
       scannedResult.dueDate,
-      scannedResult.cycleStartedDate
+      scannedResult.cycleStartedDate,
+      { startFromToday: scannedResult.startFromToday === true }
     );
-  }, [previewSequence, scannedResult?.dueDate, scannedResult?.cycleStartedDate]);
+  }, [
+    previewSequence,
+    scannedResult?.dueDate,
+    scannedResult?.cycleStartedDate,
+    scannedResult?.startFromToday,
+  ]);
 
   const showSchedulePanel = showComparison && Boolean(scannedResult?.dueDate);
 
@@ -712,7 +728,11 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     setUploadError(null);
 
     try {
-      const result = await approveInvoiceDraft(preview.draftToken, buildApprovalEdits(preview));
+      const result = await approveInvoiceDraft(
+        preview.draftToken,
+        buildApprovalEdits(preview),
+        { startFromToday: preview.startFromToday === true }
+      );
 
       if (!result.inserted) {
         setUploadError(result.message || 'Invoice was not added because it already exists.');
@@ -899,7 +919,35 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     const itemId = activeIdRef.current;
     const preview = batchRef.current.find((item) => item.id === itemId)?.preview;
     if (!itemId || !preview) return;
+
+    const sequence = preview.previewSequence?.length
+      ? preview.previewSequence
+      : (storedCadence?.sequence || defaultRecoverySequence);
+    if (
+      needsStartTodayConfirmation(preview.dueDate, sequence) &&
+      preview.startFromToday === undefined
+    ) {
+      setPendingDueDateApproval({ preview, itemId });
+      return;
+    }
     await approvePreview(preview, itemId);
+  };
+
+  const resolveDueDateApproval = async (startFromToday: boolean) => {
+    const pending = pendingDueDateApproval;
+    if (!pending) return;
+    setPendingDueDateApproval(null);
+    const updatedPreview = { ...pending.preview, startFromToday };
+    commitBatch(
+      batchRef.current.map((item) =>
+        item.id === pending.itemId ? { ...item, preview: updatedPreview } : item
+      )
+    );
+    await approvePreview(updatedPreview, pending.itemId);
+  };
+
+  const setDueDateDecision = (startFromToday: boolean) => {
+    setScannedResult((prev) => ({ ...prev, startFromToday }));
   };
 
   // Manual Form States
@@ -1110,7 +1158,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     );
   };
 
-  return (
+  const mainContent = (
     <div className={`intake-shell h-[calc(100vh-70px)] min-h-0 flex flex-col ${activeTab === 'smart_upload' ? 'overflow-hidden' : 'overflow-y-auto'}`}>
       {/* Unified compact toolbar: title + quota + mode switcher */}
       <div className="intake-toolbar">
@@ -1592,7 +1640,12 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                                     key={iso}
                                     className={`intake-calendar-day ${selected ? 'is-selected' : ''} ${iso === todayIso ? 'is-today' : ''}`}
                                     onClick={() => {
-                                      setScannedResult({ ...scannedResult, dueDate: iso, dueDateSource: 'due_date' });
+                                      setScannedResult({
+                                        ...scannedResult,
+                                        dueDate: iso,
+                                        dueDateSource: 'due_date',
+                                        startFromToday: undefined,
+                                      });
                                       setDueDatePickerOpen(false);
                                     }}
                                   >
@@ -1607,7 +1660,11 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                                 type="button"
                                 className="intake-calendar-action"
                                 onClick={() => {
-                                  setScannedResult({ ...scannedResult, dueDate: todayIso });
+                                  setScannedResult({
+                                    ...scannedResult,
+                                    dueDate: todayIso,
+                                    startFromToday: undefined,
+                                  });
                                   setDueDatePickerOpen(false);
                                 }}
                               >
@@ -1617,7 +1674,11 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                                 type="button"
                                 className="intake-calendar-action is-clear"
                                 onClick={() => {
-                                  setScannedResult({ ...scannedResult, dueDate: null });
+                                  setScannedResult({
+                                    ...scannedResult,
+                                    dueDate: null,
+                                    startFromToday: undefined,
+                                  });
                                   setDueDatePickerOpen(false);
                                 }}
                               >
@@ -1731,6 +1792,41 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                               : 'Default sequence'}
                         </span>
                       </div>
+
+                      {dueDateNeedsRestart && (
+                        <div className="mt-2 rounded-lg border border-amber-300 bg-amber-50 p-2.5 dark:border-amber-500/30 dark:bg-amber-500/10">
+                          <div className="flex gap-2">
+                            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-300" />
+                            <div className="min-w-0">
+                              <p className="text-[11px] font-bold text-amber-800 dark:text-amber-200">
+                                Due date is today or already past
+                              </p>
+                              <p className="mt-0.5 text-[10px] leading-relaxed text-amber-700 dark:text-amber-300/80">
+                                This sequence includes pre-due reminders that would fall in the past.
+                                Start from today to skip them and make the first post-due touch today.
+                              </p>
+                            </div>
+                          </div>
+                          <div className="mt-2 flex flex-wrap gap-1.5 pl-5">
+                            <button
+                              type="button"
+                              onClick={() => setDueDateDecision(true)}
+                              disabled={scannedResult?.startFromToday === true}
+                              className="rounded-md bg-amber-600 px-2 py-1 text-[10px] font-bold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                            >
+                              Start from today
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDueDateDecision(false)}
+                              disabled={scannedResult?.startFromToday === false}
+                              className="rounded-md border border-amber-300 bg-white px-2 py-1 text-[10px] font-bold text-amber-700 transition-colors hover:bg-amber-100 disabled:opacity-50 dark:border-amber-500/30 dark:bg-zinc-900 dark:text-amber-200"
+                            >
+                              Keep original dates
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
                       <div className="mt-2 max-h-none overflow-visible pr-1">
                         <div className="relative">
@@ -1987,5 +2083,69 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
         </div>
       )}
     </div>
+  );
+
+  const dueDateModalSequence = pendingDueDateApproval?.preview.previewSequence?.length
+    ? pendingDueDateApproval.preview.previewSequence
+    : (storedCadence?.sequence || defaultRecoverySequence);
+
+  return (
+    <>
+      {mainContent}
+      {pendingDueDateApproval && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-800 dark:bg-zinc-950">
+            <div className="flex items-start gap-3">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-600 dark:bg-amber-500/15 dark:text-amber-300">
+                <AlertCircle className="h-4 w-4" />
+              </span>
+              <div>
+                <h3 className="text-sm font-bold text-zinc-900 dark:text-white">
+                  Due date is today or already past
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                  The saved sequence has{' '}
+                  {formatRecoveryStepBadge(
+                    Math.min(
+                      ...dueDateModalSequence
+                        .map((step: any) => Number(step?.day))
+                        .filter((day: number) => Number.isFinite(day) && day < 0)
+                    )
+                  )}{' '}
+                  outreach. Those dates are in the past for this invoice.
+                </p>
+                <p className="mt-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                  Would you like to skip the pre-due outreach and start the first post-due touch today?
+                </p>
+              </div>
+            </div>
+            <div className="mt-5 flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingDueDateApproval(null)}
+                className="rounded-lg border border-zinc-200 px-3 py-2 text-xs font-semibold text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void resolveDueDateApproval(false)}
+                className="rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-amber-700 hover:bg-amber-50 dark:border-amber-500/30 dark:bg-transparent dark:text-amber-200 dark:hover:bg-amber-500/10"
+              >
+                Keep original dates
+              </button>
+              <button
+                type="button"
+                onClick={() => void resolveDueDateApproval(true)}
+                className="rounded-lg bg-gradient-to-r from-purple-600 to-indigo-600 px-3 py-2 text-xs font-bold text-white shadow-md shadow-purple-600/25 hover:opacity-95"
+              >
+                Start from today
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+    </>
   );
 };

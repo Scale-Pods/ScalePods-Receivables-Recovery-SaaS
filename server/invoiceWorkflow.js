@@ -648,6 +648,40 @@ function normalizeChannel(channel) {
   return null;
 }
 
+export function hasPreDueSteps(sequence) {
+  return normalizeSequence(sequence).some((step) => step.day < 0);
+}
+
+export function dueIsTodayOrPast(dueDate, today = todayInKolkata()) {
+  const due = normalizeDate(dueDate);
+  const reference = normalizeDate(today) || todayInKolkata();
+  return Boolean(due && due <= reference);
+}
+
+export function needsStartTodayConfirmation(dueDate, sequence, today = todayInKolkata()) {
+  return dueIsTodayOrPast(dueDate, today) && hasPreDueSteps(sequence);
+}
+
+/**
+ * For an already-past/today due date, discard the pre-due touches and anchor
+ * the first remaining step on today. Later steps keep their original gaps; the
+ * saved account-wide sequence is never changed.
+ */
+export function buildStartTodaySchedule(sequence, today = todayInKolkata()) {
+  const allSteps = normalizeSequence(sequence);
+  const steps = allSteps.filter((step) => step.day > 0);
+  if (!steps.length) {
+    throw new Error('The selected sequence has no post-due outreach steps to start today.');
+  }
+  const firstDay = Math.min(...steps.map((step) => step.day));
+  const startDate = addDaysToDate(today, -(firstDay - 1));
+  return {
+    ...generateSchedule(steps, startDate),
+    startDate,
+    preDueSkipped: allSteps.length - steps.length,
+  };
+}
+
 export function generateSchedule(sequence, startDate) {
   const steps = normalizeSequence(sequence);
   const counters = { email: 0, whatsapp: 0, voice: 0 };
@@ -1061,9 +1095,25 @@ async function handleApprove(req, res, env) {
     dueDate: extracted.due_date,
     cycleStartedDate: extracted.cycle_started_date || draft.context.cycleStartedDate,
   });
+  let effectiveStartDate = startDate;
+  let schedule = generateSchedule(sequenceInfo.sequence, startDate);
+  let preDueSkipped = 0;
+
+  // The approval option is per invoice. When the user accepts the warning for
+  // a due-today/past invoice, the server regenerates the dates so pre-due
+  // touches are skipped and the first post-due touch lands on today.
+  if (
+    body.startFromToday === true &&
+    dueIsTodayOrPast(extracted.due_date) &&
+    hasPreDueSteps(sequenceInfo.sequence)
+  ) {
+    schedule = buildStartTodaySchedule(sequenceInfo.sequence, todayInKolkata());
+    effectiveStartDate = schedule.startDate;
+    preDueSkipped = schedule.preDueSkipped;
+  }
+
   // Keep the persisted cycle start aligned with the due-date-derived schedule.
-  extracted.cycle_started_date = startDate;
-  const schedule = generateSchedule(sequenceInfo.sequence, startDate);
+  extracted.cycle_started_date = effectiveStartDate;
   const risk = await calculateRisk(supabase, extracted, env);
   const row = buildRecoveryRow({
     extracted,
@@ -1071,7 +1121,7 @@ async function handleApprove(req, res, env) {
     sequenceInfo,
     schedule,
     risk,
-    startDate,
+    startDate: effectiveStartDate,
   });
 
   const { data, error } = await supabase.from('recovery_outreach').insert([row]).select().single();
@@ -1089,11 +1139,12 @@ async function handleApprove(req, res, env) {
     duplicate: false,
     row: data,
     extracted,
-    start_date: startDate,
+    start_date: effectiveStartDate,
     next_action: row.next_action,
     next_action_date: row.next_action_date,
     scheduled_steps: schedule.scheduledSteps,
     sequence_source: sequenceInfo.source,
+    pre_due_skipped: preDueSkipped,
   });
 }
 

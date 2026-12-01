@@ -3,10 +3,14 @@ import assert from 'node:assert/strict';
 import {
   addDaysToDate,
   buildRecoveryRow,
+  buildStartTodaySchedule,
+  dueIsTodayOrPast,
   findDuplicate,
   findDuplicateStrict,
   generateSchedule,
   getScheduleStartDate,
+  hasPreDueSteps,
+  needsStartTodayConfirmation,
   normalizeCurrency,
   normalizeDate,
   normalizeExtracted,
@@ -409,5 +413,65 @@ test('prepared blocks reject unsupported media types and empty input', () => {
   assert.equal(
     normalizePreparedBlocks([{ type: 'image', mediaType: 'application/pdf', data: 'abc' }]),
     null
+  );
+});
+
+const preDueSequence = [
+  { id: 'pre-due-21d-w3-0', day: -21, stage: 'Pre-due', channels: ['email'], headline: '3 weeks before' },
+  { id: 'pre-due-7d-w1-0', day: -7, stage: 'Pre-due', channels: ['whatsapp'], headline: '1 week before' },
+  { id: 'light-1', day: 1, stage: 'Friendly', channels: ['email'], headline: 'Day 1 Reminder' },
+  { id: 'light-4', day: 4, stage: 'Friendly', channels: ['whatsapp'], headline: 'Day 4 Reminder' },
+];
+
+test('past and today due dates with pre-due steps need a start-today confirmation', () => {
+  assert.equal(hasPreDueSteps(preDueSequence), true);
+  assert.equal(dueIsTodayOrPast('2026-12-01', '2026-12-01'), true);
+  assert.equal(dueIsTodayOrPast('2026-11-30', '2026-12-01'), true);
+  assert.equal(dueIsTodayOrPast('2026-12-02', '2026-12-01'), false);
+  assert.equal(needsStartTodayConfirmation('2026-12-01', preDueSequence, '2026-12-01'), true);
+  assert.equal(needsStartTodayConfirmation('2026-12-02', preDueSequence, '2026-12-01'), false);
+  assert.equal(
+    needsStartTodayConfirmation(
+      '2026-12-01',
+      [{ day: 1, channels: ['email'] }],
+      '2026-12-01'
+    ),
+    false
+  );
+});
+
+test('start-today schedule drops pre-due steps and places the first touch on today', () => {
+  const today = '2026-12-01';
+  const schedule = buildStartTodaySchedule(preDueSequence, today);
+
+  assert.equal(schedule.preDueSkipped, 2);
+  assert.deepEqual(
+    schedule.scheduledSteps.map((step) => step.day),
+    [1, 4]
+  );
+  assert.deepEqual(
+    schedule.scheduledSteps.map((step) => step.scheduled_date),
+    [today, '2026-12-04']
+  );
+  assert.equal(schedule.startDate, today);
+  assert.equal(schedule.firstStep.scheduled_date, today);
+  assert.equal(schedule.rowDates.email_1_date, today);
+  assert.equal(schedule.rowDates.wa_1_date, '2026-12-04');
+  assert.ok(
+    Object.values(schedule.rowDates).every((date) => date >= today),
+    'no generated outreach date may be in the past'
+  );
+
+  // The saved sequence is not mutated by the per-invoice override.
+  assert.deepEqual(
+    normalizeSequence(preDueSequence).map((step) => step.day),
+    [-21, -7, 1, 4]
+  );
+});
+
+test('start-today schedule rejects a sequence without post-due steps', () => {
+  assert.throws(
+    () => buildStartTodaySchedule([{ day: -21, channels: ['email'] }], '2026-12-01'),
+    /no post-due outreach steps/
   );
 });

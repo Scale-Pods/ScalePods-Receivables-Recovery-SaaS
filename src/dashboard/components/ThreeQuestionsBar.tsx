@@ -172,7 +172,7 @@ export const ThreeQuestionsBar: React.FC<ThreeQuestionsBarProps> = ({
   const overdueRate = totalOwed > 0 ? Math.round((totalOverdue / totalOwed) * 100) : 0;
   const criticalAccounts = new Set(
     overdueInvoices
-      .filter((invoice) => invoice.bucket === '60+' || invoice.riskScore >= 80)
+      .filter((invoice) => invoice.bucket === '60+' || invoice.riskScore < 55)
       .map((invoice) => invoice.customerCompany || invoice.customerId)
       .filter(Boolean)
   ).size;
@@ -332,10 +332,10 @@ export const ThreeQuestionsBar: React.FC<ThreeQuestionsBarProps> = ({
         </>
       ),
       icon: <Activity className="w-3.5 h-3.5" />,
-      infoText: 'Source: invoice riskScore >= 80 or bucket 60+ in the account ledger. Each customer is counted once, even with multiple invoices.',
+      infoText: 'Source: invoice riskScore < 55 (High Risk) or bucket 60+ in the account ledger. Each customer is counted once, even with multiple invoices.',
       footer: (
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-800 dark:text-amber-400 font-medium">
-          <span>Risk score ≥ 80 or 60+ bucket</span>
+          <span>Risk score &lt; 55 or 60+ bucket</span>
           <span className={amberChip}>Escalation queue</span>
         </div>
       ),

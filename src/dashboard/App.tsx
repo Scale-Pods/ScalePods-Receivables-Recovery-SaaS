@@ -54,11 +54,17 @@ import { Sun, Moon, LogOut } from 'lucide-react';
 import { CustomerRiskModal } from './components/CustomerRiskModal';
 import { NotificationToast, ToastMessage } from './components/NotificationToast';
 import { formatMoney } from './utils/formatters';
-import { getCurrencySymbol } from '../lib/currency';
+import { getCurrencyCode, getCurrencySymbol } from '../lib/currency';
 import { AccountProfileView } from './components/AccountProfileView';
 import { UserAccount } from '../types/auth';
 import { type InvoiceApprovalResult } from '../lib/invoiceWorkflow';
 import { buildQuotaMap, fetchPlanLimits, type DynamicPlanQuota } from '../lib/planLimits';
+import {
+  computeDeterministicRisk,
+  getRiskTierFromScore,
+  recommendSequenceForRiskScore,
+} from '../lib/riskScoring.mjs';
+import { getInvoiceSequenceType } from '../lib/sequenceType';
 import { TAB_ROUTES, tabFromPath } from './routes';
 
 export interface DashboardViewProps {
@@ -992,24 +998,44 @@ export function DashboardView({
 
     const invoiceId = `inv-${Date.now()}`;
     const invNumber = newInv.invoiceNumber || `INV-${Date.now().toString().slice(-4)}`;
+    const resolvedDueDate = newInv.dueDate || new Date().toISOString().split('T')[0];
+    const resolvedAmount = newInv.amount || 50000;
+    const resolvedCurrency = getCurrencySymbol(newInv.currency, '₹');
+    const resolvedEmail = newInv.customerEmail || 'ap@company.in';
+    const resolvedPhone = newInv.customerPhone || '+91 98200 12345';
+    const computedRisk = computeDeterministicRisk({
+      due_date: resolvedDueDate,
+      overdue_amount: resolvedAmount,
+      currency: resolvedCurrency,
+      currency_code: getCurrencyCode(resolvedCurrency),
+      email: resolvedEmail,
+      phone: resolvedPhone,
+    });
+    const resolvedRiskScore = newInv.riskScore ?? computedRisk.risk_score;
+    const resolvedRiskTier: CustomerRiskTier = newInv.riskTier || getRiskTierFromScore(resolvedRiskScore);
+    const resolvedRiskReason = newInv.riskReason || computedRisk.risk_reason;
+    const resolvedCadence: CadenceIntensity =
+      newInv.cadence || recommendSequenceForRiskScore(resolvedRiskScore);
+
     const fullInvoice: Invoice = {
       id: invoiceId,
       invoiceNumber: invNumber,
       customerId: `cust-${Date.now()}`,
       customerName: newInv.customerName || 'Accounts Payable',
-      customerEmail: newInv.customerEmail || 'ap@company.in',
-      customerPhone: newInv.customerPhone || '+91 98200 12345',
+      customerEmail: resolvedEmail,
+      customerPhone: resolvedPhone,
       customerCompany: newInv.customerCompany || 'New Client Pvt Ltd',
-      amount: newInv.amount || 50000,
-      currency: getCurrencySymbol(newInv.currency, '₹'),
-      dueDate: newInv.dueDate || new Date().toISOString().split('T')[0],
-      daysOverdue: newInv.daysOverdue || 5,
+      amount: resolvedAmount,
+      currency: resolvedCurrency,
+      dueDate: resolvedDueDate,
+      daysOverdue: newInv.daysOverdue ?? computedRisk.overdue_days,
       bucket: newInv.bucket || 'early',
       bucketTone: newInv.bucket === '60+' ? 'Urgent Daily Call' : newInv.bucket === '30+' ? 'Firm with Calls' : newInv.bucket === '15+' ? 'Firm' : 'Friendly',
       status: 'active',
-      riskScore: newInv.bucket === '60+' ? 35 : newInv.bucket === '30+' ? 58 : 82,
-      riskTier: newInv.bucket === '60+' ? 'high_risk' : newInv.bucket === '30+' ? 'watch' : 'reliable',
-      cadence: newInv.cadence || 'standard',
+      riskScore: resolvedRiskScore,
+      riskTier: resolvedRiskTier,
+      riskReason: resolvedRiskReason,
+      cadence: resolvedCadence,
       currentStage: newInv.currentStage || 'Friendly',
       escalation: newInv.escalation?.trim() || undefined,
       lastTouch: {
@@ -1096,8 +1122,57 @@ export function DashboardView({
         : stageRaw.includes('firm')
           ? 'Firm'
           : 'Friendly';
-    const riskScore = Number(row.risk_score ?? (bucket === '60+' ? 35 : bucket === '30+' ? 58 : 82));
-    const riskTier: CustomerRiskTier = riskScore < 45 ? 'high_risk' : riskScore < 70 ? 'watch' : 'reliable';
+    const computedRisk = computeDeterministicRisk({
+      due_date: dueDate,
+      max_overdue_days: daysOverdue,
+      overdue_amount: amount,
+      currency: getCurrencySymbol(
+        row.currency ?? row.currency_code ?? extracted?.currency ?? extracted?.currency_code,
+        '₹'
+      ),
+      currency_code: row.currency_code ?? extracted?.currency_code ?? 'INR',
+      gstin: row.gstin ?? extracted?.gstin ?? null,
+      email: row.email ?? extracted?.email ?? null,
+      phone: row.phone ?? extracted?.phone ?? null,
+      dispute: row.dispute ?? extracted?.dispute ?? 'no',
+      sentiment: row.sentiment ?? extracted?.sentiment ?? null,
+      sentiment_score: row.sentiment_score ?? extracted?.sentiment_score ?? null,
+    });
+    const riskScore =
+      row.risk_score !== null && row.risk_score !== undefined && !isNaN(Number(row.risk_score))
+        ? Number(row.risk_score)
+        : computedRisk.risk_score;
+    const riskTier: CustomerRiskTier = getRiskTierFromScore(riskScore);
+    const riskReason: string | undefined = (row.risk_reason || '').trim() || computedRisk.risk_reason;
+
+    const scheduledSteps = Array.isArray(result.scheduled_steps) ? result.scheduled_steps : [];
+    const sequenceSourceRaw = String(result.sequence_source || '').toLowerCase();
+    const outreachSequence = scheduledSteps.length
+      ? {
+          source: (sequenceSourceRaw === 'local'
+            ? 'local'
+            : sequenceSourceRaw === 'fallback'
+              ? 'default'
+              : 'saved') as 'saved' | 'local' | 'default',
+          totalDays: Math.max(...scheduledSteps.map((s) => Number(s.day) || 0), 0) || undefined,
+          steps: scheduledSteps.map((s) => ({
+            id: s.id,
+            day: Number(s.day),
+            stage: s.stage,
+            channels: (s.channels || ['email']) as Invoice['lastTouch']['channel'][],
+            headline: s.headline,
+            scheduledDate: s.scheduled_date,
+            completed: false,
+          })),
+        }
+      : undefined;
+    const detectedSequenceType = getInvoiceSequenceType({ outreachSequence });
+    const resolvedCadence: CadenceIntensity =
+      detectedSequenceType === 'light' ||
+      detectedSequenceType === 'standard' ||
+      detectedSequenceType === 'intensive'
+        ? detectedSequenceType
+        : recommendSequenceForRiskScore(riskScore);
 
     const fullInvoice: Invoice = {
       id: String(row.id || `inv-${Date.now()}`),
@@ -1119,7 +1194,9 @@ export function DashboardView({
       status: 'active',
       riskScore,
       riskTier,
-      cadence: bucket === '60+' || bucket === '30+' ? 'intensive' : bucket === '15+' ? 'standard' : 'light',
+      riskReason,
+      cadence: resolvedCadence,
+      outreachSequence,
       currentStage,
       escalation: String(row.Escalation ?? row.escalation ?? extracted?.Escalation ?? '').trim() || undefined,
       lastTouch: {

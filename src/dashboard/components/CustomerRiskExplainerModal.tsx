@@ -122,7 +122,7 @@ export const CustomerRiskExplainerModal: React.FC<CustomerRiskExplainerModalProp
                     <span className="font-bold font-mono text-emerald-700 dark:text-emerald-400 text-xs">Reliable</span>
                     <span className="text-[10px] font-mono font-semibold px-1.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400">80–100</span>
                   </div>
-                  <div className="text-[11px] font-semibold text-zinc-800 dark:text-zinc-200 font-mono">→ Light Cadence</div>
+                  <div className="text-[11px] font-semibold text-zinc-800 dark:text-zinc-200 font-mono">→ Light Sequence</div>
                   <p className="text-[10px] text-zinc-500 dark:text-zinc-400 leading-tight">Polite statements, longer reminder intervals.</p>
                 </div>
 
@@ -132,8 +132,8 @@ export const CustomerRiskExplainerModal: React.FC<CustomerRiskExplainerModalProp
                     <span className="font-bold font-mono text-amber-700 dark:text-amber-400 text-xs">Watch</span>
                     <span className="text-[10px] font-mono font-semibold px-1.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400">55–79</span>
                   </div>
-                  <div className="text-[11px] font-semibold text-zinc-800 dark:text-zinc-200 font-mono">→ Standard Cadence</div>
-                  <p className="text-[10px] text-zinc-500 dark:text-zinc-400 leading-tight">Default for new customers. Balanced schedule.</p>
+                  <div className="text-[11px] font-semibold text-zinc-800 dark:text-zinc-200 font-mono">→ Moderate Sequence</div>
+                  <p className="text-[10px] text-zinc-500 dark:text-zinc-400 leading-tight">Default for moderate-risk accounts. Balanced schedule.</p>
                 </div>
 
                 {/* High Risk */}
@@ -142,7 +142,7 @@ export const CustomerRiskExplainerModal: React.FC<CustomerRiskExplainerModalProp
                     <span className="font-bold font-mono text-rose-700 dark:text-rose-400 text-xs">High Risk</span>
                     <span className="text-[10px] font-mono font-semibold px-1.5 rounded bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400">&lt; 55</span>
                   </div>
-                  <div className="text-[11px] font-semibold text-zinc-800 dark:text-zinc-200 font-mono">→ Intensive Cadence</div>
+                  <div className="text-[11px] font-semibold text-zinc-800 dark:text-zinc-200 font-mono">→ Extreme Sequence</div>
                   <p className="text-[10px] text-zinc-500 dark:text-zinc-400 leading-tight">Accelerated touches & Voice AI. 2+ overdue route here.</p>
                 </div>
               </div>

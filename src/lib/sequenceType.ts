@@ -1,9 +1,9 @@
 export type LedgerSequenceType = 'light' | 'standard' | 'intensive' | 'custom';
 
-/** Ledger wording: the intensive preset is what users call the "extreme" one. */
+/** Ledger wording: standard is shown as Moderate and intensive as Extreme. */
 export const LEDGER_SEQUENCE_LABELS: Record<LedgerSequenceType, string> = {
   light: 'Light',
-  standard: 'Standard',
+  standard: 'Moderate',
   intensive: 'Extreme',
   custom: 'Custom',
 };

@@ -1,5 +1,12 @@
 import { createClient } from '@supabase/supabase-js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import {
+  clampRiskScore,
+  computeDeterministicRisk,
+  computeOverdueStatus,
+  getRiskTierFromScore,
+  recommendSequenceForRiskScore,
+} from '../src/lib/riskScoring.mjs';
 
 const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-4-6';
 const ANTHROPIC_VERSION = '2023-06-01';
@@ -196,12 +203,13 @@ Final rules:
 - "party_name" is the buyer/debtor company, never the seller/issuer.
 - "gstin" is the buyer's GSTIN, never the seller's GSTIN.`;
 
-const RISK_PROMPT = `You are a conservative credit-risk analyst for Indian B2B receivables.
+const RISK_PROMPT = `You are a conservative credit-risk analyst for B2B receivables.
 Use ONLY the provided facts. Do not invent details.
-Score from 0-100 where 100 means lowest risk / safest to collect.
-Consider overdue age, amount, dispute signals, sentiment, payment terms clarity, and GSTIN/history when present.
+Score from 0-100 where 100 means lowest risk / safest to collect and 0 means highest risk.
+A deterministic_score has already been computed from overdue age, currency-normalized exposure, verification/contact completeness, dispute status, and historical GSTIN records.
+Keep risk_score equal to deterministic_score unless qualitative signals in summary, intent, or sentiment clearly justify an adjustment of at most +-6 points.
 Return one valid JSON object and nothing else:
-{"risk_score": <integer 0-100 where 100 means lowest risk>, "risk_reason": "<one factual sentence, max 180 characters>"}`;
+{"risk_score": <integer 0-100>, "risk_reason": "<one factual sentence citing key drivers, max 180 characters>"}`;
 
 const DEFAULT_SEQUENCE = [
   { day: 1, stage: 'Friendly', channels: ['email'], headline: 'Day 1 Friendly Payment Reminder' },
@@ -599,7 +607,9 @@ export function normalizeExtracted(raw, context = {}) {
     founder_review: asText(source.founder_review) || 'no',
     cycle_started_date: normalizeDate(context.cycleStartedDate ?? source.cycle_started_date),
     oldest_due_date: dueDate || normalizeDate(source.oldest_due_date),
-    max_overdue_days: asNumber(source.max_overdue_days),
+    max_overdue_days:
+      asNumber(source.max_overdue_days) ??
+      (dueDate ? computeOverdueStatus({ due_date: dueDate }, todayInKolkata()).overdueDays : null),
     sentiment: asText(source.sentiment),
     sentiment_score: asNumber(source.sentiment_score),
     intent: asText(source.intent),
@@ -799,22 +809,37 @@ async function loadSequence(supabase, context, fallback) {
   };
 }
 
-async function callAnthropicRisk(env, extracted, history) {
+async function callAnthropicRisk(env, extracted, history, baseline) {
   const apiKey = envValue(env, 'ANTHROPIC_API_KEY') || envValue(env, 'VITE_ANTHROPIC_API_KEY');
   if (!apiKey) return null;
 
   const payload = {
+    today: todayInKolkata(),
     invoice: {
+      party_name: extracted.party_name,
       gstin: extracted.gstin,
-      amount: extracted.overdue_amount,
-      max_overdue_days: extracted.max_overdue_days,
+      has_gstin: Boolean(asText(extracted.gstin)),
+      has_email: Boolean(asText(extracted.email || extracted.customer_email)),
+      has_phone: Boolean(asText(extracted.phone)),
+      transaction_date: extracted.transaction_date,
+      due_date: extracted.due_date,
+      payment_terms: extracted.payment_terms,
+      computed_overdue_days: baseline.overdue_days,
+      days_until_due: baseline.days_until_due,
+      amount: extracted.overdue_amount ?? extracted.Final_Amount ?? extracted.running_balance ?? null,
+      currency_code: extracted.currency_code || 'INR',
+      inr_equivalent_amount: baseline.inr_amount,
       dispute: extracted.dispute,
       sentiment: extracted.sentiment,
       sentiment_score: extracted.sentiment_score,
+      intent: extracted.intent,
       summary: extracted.summary,
     },
+    deterministic_score: baseline.risk_score,
+    deterministic_factors: baseline.factors,
     historical_records: history.map((row) => ({
       status: row?.status || null,
+      closed: row?.closed || null,
       dispute: row?.dispute || null,
       max_overdue_days: row?.max_overdue_days || null,
       risk_score: row?.risk_score || null,
@@ -831,6 +856,7 @@ async function callAnthropicRisk(env, extracted, history) {
     body: JSON.stringify({
       model: envValue(env, 'ANTHROPIC_MODEL') || DEFAULT_ANTHROPIC_MODEL,
       max_tokens: 300,
+      temperature: 0,
       messages: [
         {
           role: 'user',
@@ -858,21 +884,7 @@ async function callAnthropicRisk(env, extracted, history) {
   };
 }
 
-function clampRiskScore(value) {
-  return Math.max(15, Math.min(98, Math.round(value)));
-}
-
-function buildRiskReason(factors, score) {
-  if (!factors.length) {
-    return score >= 80
-      ? 'Low-risk profile: invoice is current with no adverse recovery signals.'
-      : 'Risk score based on available invoice signals.';
-  }
-  const lead = factors.slice(0, 3).join('; ');
-  return `Risk ${score >= 80 ? 'low' : score >= 60 ? 'moderate' : 'elevated'}: ${lead}.`;
-}
-
-async function calculateRisk(supabase, extracted, env) {
+async function calculateRisk(supabase, extracted, env, options = {}) {
   let history = [];
   if (supabase && extracted.gstin) {
     const { data, error } = await supabase
@@ -881,107 +893,62 @@ async function calculateRisk(supabase, extracted, env) {
       .eq('gstin', extracted.gstin)
       .limit(25);
     if (!error && Array.isArray(data)) history = data;
-  }
-
-  let score = 74;
-  const factors = [];
-
-  const overdueDays = Math.max(0, Number(extracted.max_overdue_days || 0));
-  if (overdueDays <= 0) {
-    score += 8;
-    factors.push('invoice not yet overdue');
-  } else if (overdueDays <= 7) {
-    score -= 4;
-    factors.push(`${overdueDays} day(s) overdue`);
-  } else if (overdueDays <= 15) {
-    score -= 10;
-    factors.push(`${overdueDays} days overdue`);
-  } else if (overdueDays <= 30) {
-    score -= 18;
-    factors.push(`${overdueDays} days overdue`);
-  } else if (overdueDays <= 60) {
-    score -= 28;
-    factors.push(`${overdueDays} days overdue`);
-  } else {
-    score -= 38;
-    factors.push(`${overdueDays} days overdue`);
-  }
-
-  const amount = Number(extracted.overdue_amount || extracted.Final_Amount || extracted.running_balance || 0);
-  if (amount >= 500000) {
-    score -= 8;
-    factors.push(`high exposure ${extracted.currency_code || 'INR'} ${Math.round(amount).toLocaleString('en-IN')}`);
-  } else if (amount >= 100000) {
-    score -= 4;
-    factors.push(`material exposure ${extracted.currency_code || 'INR'} ${Math.round(amount).toLocaleString('en-IN')}`);
-  } else if (amount > 0 && amount <= 25000) {
-    score += 2;
-  }
-
-  if (String(extracted.dispute || '').toLowerCase() === 'yes') {
-    score -= 18;
-    factors.push('dispute flagged');
-  }
-
-  const sentiment = String(extracted.sentiment || '').toLowerCase().trim();
-  if (['negative', 'urgent', 'evasive', 'angry'].includes(sentiment)) {
-    score -= 8;
-    factors.push(`negative debtor sentiment (${sentiment})`);
-  } else if (['positive', 'cooperative', 'promising'].includes(sentiment)) {
-    score += 4;
-  }
-
-  const hasGstin = Boolean(asText(extracted.gstin));
-  if (!hasGstin) {
-    score -= 3;
-    factors.push('missing GSTIN');
-  }
-
-  if (history.length > 0) {
-    score -= Math.min(12, history.length * 2);
-    factors.push(`${history.length} prior record(s) for this GSTIN`);
-    if (history.some((row) => String(row?.dispute || '').toLowerCase() === 'yes')) {
-      score -= 12;
-      factors.push('prior dispute history');
+  } else if (supabase && (extracted.email || extracted.customer_email)) {
+    const debtorEmail = String(extracted.email || extracted.customer_email).toLowerCase().trim();
+    if (debtorEmail) {
+      const { data, error } = await supabase
+        .from('recovery_outreach')
+        .select('id,status,dispute,max_overdue_days,risk_score,closed')
+        .ilike('email', debtorEmail)
+        .limit(25);
+      if (!error && Array.isArray(data)) history = data;
     }
-    const worstOverdue = history.reduce((max, row) => Math.max(max, Number(row?.max_overdue_days || 0)), 0);
-    if (worstOverdue >= 60) {
-      score -= 10;
-      factors.push(`prior overdue peak ${worstOverdue} days`);
-    } else if (worstOverdue >= 30) {
-      score -= 6;
-      factors.push(`prior overdue peak ${worstOverdue} days`);
-    }
-    const paidCount = history.filter((row) => ['paid', 'closed'].includes(String(row?.status || '').toLowerCase()) || String(row?.closed || '').toLowerCase() === 'yes').length;
-    if (paidCount > 0 && paidCount === history.length) {
-      score += 5;
-      factors.push('prior invoices closed/paid');
-    }
-  } else if (hasGstin) {
-    score += 3;
-    factors.push('no prior adverse GSTIN history found');
   }
 
-  if (asText(extracted.payment_terms) || extracted.payment_terms_days !== null) {
-    score += 1;
-  }
+  const baseline = computeDeterministicRisk(extracted, history, { today: todayInKolkata() });
 
-  score = clampRiskScore(score);
-  const fallback = {
-    risk_score: score,
-    risk_reason: buildRiskReason(factors, score),
-  };
+  if (options.reuseAiDelta !== undefined && options.reuseAiDelta !== null) {
+    const adjustedScore = clampRiskScore(baseline.risk_score + Number(options.reuseAiDelta || 0));
+    return {
+      risk_score: adjustedScore,
+      risk_tier: getRiskTierFromScore(adjustedScore),
+      recommended_sequence: recommendSequenceForRiskScore(adjustedScore),
+      risk_reason:
+        adjustedScore === baseline.risk_score
+          ? baseline.risk_reason
+          : baseline.risk_reason.replace(/\(\d+\/100\)/, `(${adjustedScore}/100)`),
+      ai_delta: Number(options.reuseAiDelta || 0),
+      baseline_score: baseline.risk_score,
+    };
+  }
 
   try {
-    const aiRisk = await callAnthropicRisk(env, extracted, history);
+    const aiRisk = await callAnthropicRisk(env, extracted, history, baseline);
     if (aiRisk?.risk_score !== null && aiRisk?.risk_score !== undefined && aiRisk?.risk_reason) {
-      return { risk_score: clampRiskScore(aiRisk.risk_score), risk_reason: aiRisk.risk_reason };
+      const boundedScore = clampRiskScore(
+        Math.max(baseline.risk_score - 6, Math.min(baseline.risk_score + 6, aiRisk.risk_score))
+      );
+      return {
+        risk_score: boundedScore,
+        risk_tier: getRiskTierFromScore(boundedScore),
+        recommended_sequence: recommendSequenceForRiskScore(boundedScore),
+        risk_reason: aiRisk.risk_reason,
+        ai_delta: boundedScore - baseline.risk_score,
+        baseline_score: baseline.risk_score,
+      };
     }
   } catch (error) {
     console.warn('AI risk scoring unavailable, using deterministic fallback:', error.message);
   }
 
-  return fallback;
+  return {
+    risk_score: baseline.risk_score,
+    risk_tier: baseline.risk_tier,
+    recommended_sequence: baseline.recommended_sequence,
+    risk_reason: baseline.risk_reason,
+    ai_delta: 0,
+    baseline_score: baseline.risk_score,
+  };
 }
 
 export function buildRecoveryRow({
@@ -1118,8 +1085,18 @@ async function handleExtract(req, res, env) {
     risk = await calculateRisk(supabase, extracted, env);
   } catch (error) {
     console.warn('Risk preview unavailable:', error.message);
-    risk = { risk_score: 74, risk_reason: 'Risk preview unavailable; baseline score applied.' };
+    const fallbackRisk = computeDeterministicRisk(extracted, [], { today: todayInKolkata() });
+    risk = {
+      risk_score: fallbackRisk.risk_score,
+      risk_tier: fallbackRisk.risk_tier,
+      recommended_sequence: fallbackRisk.recommended_sequence,
+      risk_reason: fallbackRisk.risk_reason,
+      ai_delta: 0,
+      baseline_score: fallbackRisk.risk_score,
+    };
   }
+
+  draft.aiRiskDelta = risk.ai_delta ?? 0;
 
   const previewStartDate = getScheduleStartDate({
     dueDate: extracted.due_date,
@@ -1131,7 +1108,12 @@ async function handleExtract(req, res, env) {
     success: true,
     draftToken: signDraft(draft, secret),
     extracted,
-    risk,
+    risk: {
+      risk_score: risk.risk_score,
+      risk_tier: risk.risk_tier,
+      recommended_sequence: risk.recommended_sequence,
+      risk_reason: risk.risk_reason,
+    },
     duplicate: duplicate ? { id: duplicate.id, bill_no: duplicate.bill_no, gstin: duplicate.gstin } : null,
     schedule_preview: {
       start_date: previewStartDate,
@@ -1185,13 +1167,14 @@ async function handleApprove(req, res, env) {
   let schedule = generateSchedule(sequenceInfo.sequence, startDate);
   let preDueSkipped = 0;
 
-  // The approval option is per invoice. When the user accepts the warning for
-  // a due-today/past invoice, the server regenerates the dates so pre-due
-  // touches are skipped and the first post-due touch lands on today.
+  // The approval option is per invoice. When the user chooses to start from today
+  // on a due-today/past invoice, regenerate the dates so any pre-due touches are
+  // skipped and the first post-due touch lands on today — even if they switched
+  // sequences during upload review.
   if (
     body.startFromToday === true &&
     dueIsTodayOrPast(extracted.due_date) &&
-    hasPreDueSteps(sequenceInfo.sequence)
+    sequenceInfo.sequence.some((step) => step.day > 0)
   ) {
     schedule = buildStartTodaySchedule(sequenceInfo.sequence, todayInKolkata());
     effectiveStartDate = schedule.startDate;
@@ -1200,7 +1183,18 @@ async function handleApprove(req, res, env) {
 
   // Keep the persisted cycle start aligned with the due-date-derived schedule.
   extracted.cycle_started_date = effectiveStartDate;
-  const risk = await calculateRisk(supabase, extracted, env);
+  const qualitativeUnchanged =
+    asText(baseExtracted.summary) === asText(extracted.summary) &&
+    asText(baseExtracted.dispute) === asText(extracted.dispute) &&
+    asText(baseExtracted.sentiment) === asText(extracted.sentiment);
+  const risk = await calculateRisk(
+    supabase,
+    extracted,
+    env,
+    qualitativeUnchanged && draft.aiRiskDelta !== undefined
+      ? { reuseAiDelta: draft.aiRiskDelta }
+      : {}
+  );
   const row = buildRecoveryRow({
     extracted,
     context: draft.context,

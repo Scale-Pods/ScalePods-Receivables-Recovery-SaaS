@@ -16,9 +16,14 @@ import {
   Files,
   Calendar,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  Lock,
+  Sliders,
+  Trash2,
+  RotateCcw,
+  Activity
 } from 'lucide-react';
-import { Invoice, PlanTier, CadenceIntensity } from '../types/dashboard';
+import { Invoice, PlanTier, CadenceIntensity, CustomerRiskTier } from '../types/dashboard';
 import { UserAccount, STORAGE_KEY_USER } from '../../types/auth';
 import {
   approveInvoiceDraft,
@@ -37,11 +42,44 @@ import {
   getCurrencyInfo,
   getCurrencySymbol,
 } from '../../lib/currency';
+import { fetchPlanLimits, getPlanRow, type PlanLimitRow } from '../../lib/planLimits';
+import {
+  clampRiskScore,
+  computeDeterministicRisk,
+  computeOverdueStatus,
+  getRiskTierFromScore,
+  recommendSequenceForRiskScore,
+} from '../../lib/riskScoring.mjs';
+import {
+  buildPreDueTemplateSteps,
+  buildSequenceFromTemplateSteps,
+  capabilitiesFromPlanRow,
+  clamp,
+  countSteps,
+  detectSequenceTypeFromSteps,
+  filterStepsForCaps,
+  limitChannelCounts,
+  MAX_TOUCHES_PER_CHANNEL,
+  PRE_DUE_WEEK_OPTIONS,
+  preDueWeeksFromSequence,
+  SEQUENCE_PRESET_SHORT_LABELS,
+  SEQUENCE_PRESETS,
+  stepsFromSequence,
+  totalCount,
+  type SequenceCapabilities,
+  type SequenceChannel,
+  type SequenceDayStep,
+  type SequencePresetId,
+  type SequenceTemplateStep,
+  type SequenceType,
+} from '../../lib/sequencePresets';
+import { CHANNEL_META, ChannelSelect, NumberStepper } from './SequenceStepControls';
 import WhatsAppLogo from '../../components/WhatsAppLogo';
 import { QuotaUsage } from '../utils/quota';
 import {
   buildRecoverySchedulePreview,
   defaultRecoverySequence,
+  dueIsTodayOrPast,
   formatRecoveryStepBadge,
   needsStartTodayConfirmation,
   type RecoveryChannel,
@@ -103,8 +141,21 @@ interface ParsedInvoicePreview {
   paymentTerms?: string | null;
   paymentTermsDays?: number | null;
   daysOverdue: number;
+  daysUntilDue: number;
   bucket: 'early' | '15+' | '30+' | '60+';
-  recommendedSequence: CadenceIntensity;
+  riskScore: number;
+  riskTier: CustomerRiskTier;
+  riskReason: string;
+  riskServerAdjustment: number;
+  recommendedSequence: SequencePresetId;
+  selectedSequenceType: SequenceType;
+  finalizedSequence: SequenceDayStep[];
+  finalizedSequenceType: SequenceType | null;
+  finalizedSource: 'Credentials' | 'local' | 'default';
+  customSteps: SequenceTemplateStep[];
+  preDueWeeks: number;
+  isSequenceCustomized: boolean;
+  isCustomizingSequence: boolean;
   isDuplicate: boolean;
   orderReference?: string | null;
   confidenceScore: number;
@@ -116,6 +167,80 @@ interface ParsedInvoicePreview {
   previewSource?: string;
   /** Undecided until the user answers the due-date warning for this invoice. */
   startFromToday?: boolean;
+}
+
+function normalizeToSequenceDaySteps(rawSteps: unknown[]): SequenceDayStep[] {
+  if (!Array.isArray(rawSteps)) return [];
+  return rawSteps
+    .map((step: any, index: number): SequenceDayStep | null => {
+      const day = Number(step?.day);
+      if (!Number.isFinite(day) || day === 0) return null;
+      const rawChannels = Array.isArray(step?.channels)
+        ? step.channels
+        : step?.channel
+          ? [step.channel]
+          : ['email'];
+      const channels = rawChannels
+        .map((c: unknown): SequenceChannel => {
+          const val = String(c || '').toLowerCase().trim();
+          if (val === 'whatsapp' || val === 'wa') return 'whatsapp';
+          if (val === 'voice' || val === 'call' || val === 'voice_call') return 'voice';
+          return 'email';
+        });
+      return {
+        id: String(step?.id || `step-${index}-${day}`),
+        day: Math.round(day),
+        ...(step?.phase === 'before_due' || day < 0 ? { phase: 'before_due' as const } : {}),
+        stage: String(step?.stage || (day < 0 ? 'Pre-due' : 'Friendly')),
+        channels: channels.length > 0 ? channels : ['email'],
+        tone: (step?.tone || 'Friendly') as SequenceDayStep['tone'],
+        headline: String(step?.headline || `Day ${Math.round(day)} Touch`),
+        copyPreview: String(step?.copyPreview || ''),
+        ...(step?.voiceScript ? { voiceScript: String(step.voiceScript) } : {}),
+        triggerRules: Array.isArray(step?.triggerRules) ? step.triggerRules : [],
+      };
+    })
+    .filter((step): step is SequenceDayStep => Boolean(step))
+    .sort((a, b) => a.day - b.day);
+}
+
+function resolvePreviewSequenceSteps(
+  preview: ParsedInvoicePreview,
+  caps: SequenceCapabilities,
+  tier: PlanTier
+): SequenceDayStep[] {
+  if (preview.selectedSequenceType === 'custom') {
+    if (
+      !preview.isSequenceCustomized &&
+      preview.finalizedSequenceType === 'custom' &&
+      preview.finalizedSequence.length > 0
+    ) {
+      return preview.finalizedSequence;
+    }
+    const preDue = buildPreDueTemplateSteps(preview.preDueWeeks, caps, tier);
+    const postDue = limitChannelCounts(
+      filterStepsForCaps(preview.customSteps, caps).map((step, index) => ({
+        ...step,
+        id: /^custom-/i.test(step.id) ? step.id : `custom-${step.day}-${index}`,
+      }))
+    );
+    return buildSequenceFromTemplateSteps([...preDue, ...postDue]);
+  }
+
+  if (
+    !preview.isSequenceCustomized &&
+    preview.finalizedSequenceType === preview.selectedSequenceType &&
+    preview.finalizedSequence.length > 0 &&
+    preview.preDueWeeks === preDueWeeksFromSequence(preview.finalizedSequence)
+  ) {
+    return preview.finalizedSequence;
+  }
+
+  const preset =
+    SEQUENCE_PRESETS.find((item) => item.id === preview.selectedSequenceType) || SEQUENCE_PRESETS[0];
+  const preDue = buildPreDueTemplateSteps(preview.preDueWeeks, caps, tier);
+  const postDue = limitChannelCounts(filterStepsForCaps(preset.steps, caps));
+  return buildSequenceFromTemplateSteps([...preDue, ...postDue]);
 }
 
 export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
@@ -146,6 +271,24 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
 
   const loggedInUid = currentUser?.customer_uid || currentUser?.uid || currentUser?.id;
   const storedCadence = useMemo(() => readStoredSequence(loggedInUid), [loggedInUid]);
+
+  const [planRows, setPlanRows] = useState<PlanLimitRow[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    fetchPlanLimits()
+      .then((rows) => {
+        if (!cancelled) setPlanRows(rows);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const caps = useMemo(
+    () => capabilitiesFromPlanRow(getPlanRow(planRows, planTier), planTier),
+    [planRows, planTier]
+  );
 
   // Real File Upload States & Ref — one queue powers both single and bulk intake.
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -188,15 +331,67 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   const readyCount = batch.filter((item) => item.status === 'ready' && item.preview).length;
   const pendingCount = batch.filter((item) => item.status === 'queued' || item.status === 'extracting').length;
 
+  const recomputePreviewRisk = (candidate: ParsedInvoicePreview): ParsedInvoicePreview => {
+    const overdueStatus = computeOverdueStatus({ due_date: candidate.dueDate });
+    const daysOverdue = overdueStatus.overdueDays;
+    const daysUntilDue = overdueStatus.daysUntilDue;
+    const bucket: 'early' | '15+' | '30+' | '60+' =
+      daysOverdue >= 60 ? '60+' : daysOverdue >= 30 ? '30+' : daysOverdue >= 15 ? '15+' : 'early';
+
+    const det = computeDeterministicRisk({
+      due_date: candidate.dueDate,
+      transaction_date: candidate.issueDate,
+      payment_terms: candidate.paymentTerms,
+      payment_terms_days: candidate.paymentTermsDays,
+      overdue_amount: candidate.amount,
+      currency: candidate.currency,
+      currency_code: candidate.currencyCode,
+      gstin: candidate.gstin,
+      email: candidate.customerEmail,
+      phone: candidate.customerPhone,
+    });
+
+    const riskScore = clampRiskScore(det.risk_score + candidate.riskServerAdjustment);
+    const riskTier = getRiskTierFromScore(riskScore);
+    const recommendedSequence = recommendSequenceForRiskScore(riskScore);
+    const riskReason =
+      riskScore === det.risk_score
+        ? det.risk_reason
+        : det.risk_reason.replace(/\(\d+\/100\)/, `(${riskScore}/100)`);
+
+    return {
+      ...candidate,
+      daysOverdue,
+      daysUntilDue,
+      bucket,
+      riskScore,
+      riskTier,
+      riskReason,
+      recommendedSequence,
+    };
+  };
+
   // Edit handlers still use setScannedResult(...); route them to the active file.
   const setScannedResult = (
     value: ParsedInvoicePreview | null | ((prev: ParsedInvoicePreview) => ParsedInvoicePreview)
   ) => {
-    const next = batchRef.current.map((item) =>
-      item.id === activeIdRef.current && item.preview
-        ? { ...item, preview: typeof value === 'function' ? value(item.preview) : value }
-        : item
-    );
+    const next = batchRef.current.map((item) => {
+      if (item.id !== activeIdRef.current || !item.preview) return item;
+      const updated = typeof value === 'function' ? value(item.preview) : value;
+      if (!updated) return { ...item, preview: null };
+      const prev = item.preview;
+      const riskInputsChanged =
+        prev.dueDate !== updated.dueDate ||
+        prev.amount !== updated.amount ||
+        prev.currencyCode !== updated.currencyCode ||
+        prev.gstin !== updated.gstin ||
+        prev.customerEmail !== updated.customerEmail ||
+        prev.customerPhone !== updated.customerPhone;
+      return {
+        ...item,
+        preview: riskInputsChanged ? recomputePreviewRisk(updated) : updated,
+      };
+    });
     commitBatch(next);
   };
 
@@ -315,9 +510,14 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     }).format(new Date(year, month - 1, day));
   };
 
-  const previewSequence = scannedResult?.previewSequence?.length
-    ? scannedResult.previewSequence
-    : (storedCadence?.sequence || defaultRecoverySequence);
+  const previewSequence = useMemo(() => {
+    if (scannedResult) {
+      const resolved = resolvePreviewSequenceSteps(scannedResult, caps, planTier);
+      if (resolved.length > 0) return resolved;
+    }
+    return storedCadence?.sequence || defaultRecoverySequence;
+  }, [scannedResult, caps, planTier, storedCadence]);
+
   const dueDateNeedsRestart = Boolean(
     scannedResult && needsStartTodayConfirmation(scannedResult.dueDate, previewSequence)
   );
@@ -327,7 +527,10 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       previewSequence,
       scannedResult.dueDate,
       scannedResult.cycleStartedDate,
-      { startFromToday: scannedResult.startFromToday === true }
+      {
+        startFromToday:
+          scannedResult.startFromToday === true && dueIsTodayOrPast(scannedResult.dueDate),
+      }
     );
   }, [
     previewSequence,
@@ -388,176 +591,6 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       window.removeEventListener('scroll', closePicker, true);
     };
   }, [dueDatePickerOpen]);
-
-  // Real Non-Fabricating Invoice Reader & Field Extractor (All fields strictly extracted or nullable)
-  const parseInvoiceFile = async (
-    file: File | null,
-    userEmail: string,
-    userPhone: string
-  ): Promise<ParsedInvoicePreview> => {
-    if (!file) throw new Error("No file to parse");
-
-    // Read raw buffer and extract decoded text strings (PDF text streams, CSV, text, XML)
-    let rawText = '';
-    try {
-      const buffer = await file.arrayBuffer();
-      const decoder = new TextDecoder('utf-8', { fatal: false });
-      rawText = decoder.decode(buffer);
-    } catch {
-      rawText = '';
-    }
-
-    const cleanBaseName = file.name.replace(/\.[^/.]+$/, '');
-
-    // 1. Extract Invoice Number (Nullable - strictly from text or filename, never fabricated)
-    let invoiceNumber: string | null = null;
-    const invRegexes = [
-      /(?:invoice\s*(?:no|num|number|#)?|inv\s*(?:no|num|number|#)?|bill\s*(?:no|num|number|#)?)\s*[:#\-]?\s*([A-Za-z0-9\-_/]{3,30})/i,
-      /\b(INV[-_/][A-Z0-9\-_/]{3,20})\b/i,
-      /\b(BILL[-_/][A-Z0-9\-_/]{3,20})\b/i,
-      /\b(GST[-_/][A-Z0-9\-_/]{3,20})\b/i,
-    ];
-    for (const rx of invRegexes) {
-      const m = rawText.match(rx);
-      if (m && m[1] && m[1].trim().length >= 3) {
-        const val = m[1].trim();
-        if (!['number', 'no', 'date', 'bill', 'invoice'].includes(val.toLowerCase())) {
-          invoiceNumber = val;
-          break;
-        }
-      }
-    }
-    if (!invoiceNumber) {
-      const fileInvMatch = cleanBaseName.match(/\b(INV[-_]?[0-9A-Z]{3,15})\b/i);
-      if (fileInvMatch) {
-        invoiceNumber = fileInvMatch[1].toUpperCase();
-      }
-    }
-
-    // 2. Extract Company Name (Nullable - strictly from text or filename, never fabricated)
-    let customerCompany: string | null = null;
-    const companyRegexes = [
-      /(?:bill\s*to|billed\s*to|customer\s*name|customer|client\s*name|client|buyer\s*name|buyer|m\/s|recipient)\s*[:\-]?\s*([A-Za-z0-9\s.,&'\-]{3,45})/i,
-      /\b([A-Z][A-Za-z0-9\s&]{2,35}\s+(?:Pvt\s*Ltd|Private\s*Limited|Limited|LLP|Inc|Corp|Technologies|Solutions|Enterprise|Industries|Services))\b/i,
-    ];
-    for (const rx of companyRegexes) {
-      const m = rawText.match(rx);
-      if (m && m[1]) {
-        const candidate = m[1].trim().split('\n')[0].replace(/[^\w\s.&-]/g, '').trim();
-        if (candidate.length >= 4 && !/^(total|amount|invoice|date|gst|subtotal|tax)/i.test(candidate)) {
-          customerCompany = candidate;
-          break;
-        }
-      }
-    }
-    if (!customerCompany) {
-      const fileComp = cleanBaseName
-        .replace(/INV[-_]?[0-9A-Z]+/gi, '')
-        .replace(/BILL[-_]?[0-9A-Z]+/gi, '')
-        .replace(/[_-]/g, ' ')
-        .trim();
-      if (fileComp.length >= 4 && !/^(invoice|bill|receipt|scan|document|file|\d+)$/i.test(fileComp)) {
-        customerCompany = fileComp.replace(/\b\w/g, (c) => c.toUpperCase());
-      }
-    }
-
-    // 3. Extract Email (Nullable - from user input or file text, never fabricated)
-    let customerEmail: string | null = null;
-    if (userEmail.trim()) {
-      customerEmail = userEmail.trim();
-    } else {
-      const emailMatch = rawText.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/i);
-      if (emailMatch) {
-        customerEmail = emailMatch[0].trim();
-      }
-    }
-
-    // 4. Extract Phone (Nullable - from user input or file text, never fabricated)
-    let customerPhone: string | null = null;
-    if (userPhone.trim()) {
-      customerPhone = userPhone.trim();
-    } else {
-      const phoneMatch = rawText.match(/(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}\b/) || rawText.match(/\b[6-9]\d{9}\b/);
-      if (phoneMatch) {
-        customerPhone = phoneMatch[0].trim();
-      }
-    }
-
-    // 5. Extract Amount (Nullable - strictly from document total patterns, never fabricated)
-    let amount: number | null = null;
-    const amountRegexes = [
-      /(?:grand\s*total|total\s*amount|amount\s*due|total\s*payable|net\s*amount|balance\s*due|invoice\s*amount|total)\s*[:=]?\s*(?:₹|Rs\.?|INR|USD|EUR|GBP|AED|SAR|S\$|A\$|C\$|HK\$|RM|€|£|¥|\$)?\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)/i,
-      /(?:₹|Rs\.?|INR|USD|EUR|GBP|AED|SAR|S\$|A\$|C\$|HK\$|RM|€|£|¥|\$)\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]{3,8}(?:\.[0-9]{1,2})?)/i,
-    ];
-    for (const rx of amountRegexes) {
-      const m = rawText.match(rx);
-      if (m && m[1]) {
-        const parsed = parseFloat(m[1].replace(/,/g, ''));
-        if (!isNaN(parsed) && parsed > 0 && parsed < 1000000000) {
-          amount = Math.round(parsed);
-          break;
-        }
-      }
-    }
-
-    // 6. Extract Due Date (Nullable - strictly from text)
-    let dueDate: string | null = null;
-    let daysOverdue = 0;
-    const dateRegexes = [
-      /(?:due\s*date|payment\s*due|due)\s*[:\-]?\s*([0-9]{1,2}[/-][0-9]{1,2}[/-][0-9]{2,4}|[0-9]{4}-[0-9]{2}-[0-9]{2})/i,
-    ];
-    for (const rx of dateRegexes) {
-      const m = rawText.match(rx);
-      if (m && m[1]) {
-        const rawDate = m[1].trim();
-        const parsedTimestamp = Date.parse(rawDate);
-        if (!isNaN(parsedTimestamp)) {
-          dueDate = new Date(parsedTimestamp).toISOString().split('T')[0];
-          daysOverdue = Math.max(0, Math.floor((Date.now() - parsedTimestamp) / (1000 * 60 * 60 * 24)));
-          break;
-        }
-      }
-    }
-
-    const gstin = rawText.match(/\b\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]\b/i)?.[0] || null;
-    const detectedCurrency =
-      detectCurrencyFromText(rawText) || detectCurrencyFromText(cleanBaseName);
-
-    const bucket: 'early' | '15+' | '30+' | '60+' = 
-      daysOverdue >= 60 ? '60+' : 
-      daysOverdue >= 30 ? '30+' : 
-      daysOverdue >= 15 ? '15+' : 'early';
-
-    const recommendedSequence: CadenceIntensity = 
-      bucket === '60+' || bucket === '30+' ? 'intensive' : 
-      bucket === '15+' ? 'standard' : 'light';
-
-    // Calculate genuine extraction confidence based on how many fields were matched
-    const foundFieldsCount = [invoiceNumber, customerCompany, customerEmail, amount].filter(v => v !== null).length;
-    const confidenceScore = Math.round(35 + (foundFieldsCount / 4) * 64.4);
-
-    return {
-      invoiceNumber,
-      gstin,
-      voucherNo: null,
-      customerCompany,
-      customerEmail,
-      customerPhone,
-      amount,
-      currency: detectedCurrency?.symbol || '₹',
-      currencyCode: detectedCurrency?.code || 'INR',
-      issueDate: null,
-      dueDate,
-      daysOverdue,
-      bucket,
-      recommendedSequence,
-      isDuplicate: false,
-      orderReference: null,
-      confidenceScore,
-      isAiExtracted: false,
-      summary: null,
-    };
-  };
 
   // Accept one or many invoice files in the same Smart Invoice Intake tab.
   const handleFilesPicked = (files: FileList | File[]) => {
@@ -695,7 +728,10 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       dueDate: preview.dueDate || new Date().toISOString().split('T')[0],
       daysOverdue: preview.daysOverdue,
       bucket: preview.bucket,
-      cadence: preview.recommendedSequence,
+      riskScore: preview.riskScore,
+      riskTier: preview.riskTier,
+      riskReason: preview.riskReason,
+      cadence: preview.selectedSequenceType === 'custom' ? preview.recommendedSequence : preview.selectedSequenceType,
       status: 'active',
       currentStage: preview.bucket === 'early' ? 'Friendly' : preview.bucket === '15+' ? 'Firm' : 'Escalation',
     });
@@ -723,6 +759,24 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       return false;
     }
 
+    const activeSteps = resolvePreviewSequenceSteps(preview, caps, planTier);
+    if (activeSteps.length === 0) {
+      setUploadError('Add at least one outreach step before approving this invoice.');
+      return false;
+    }
+
+    const sequenceSource =
+      !preview.isSequenceCustomized &&
+      preview.finalizedSequenceType === preview.selectedSequenceType &&
+      preview.finalizedSequence.length > 0 &&
+      preview.preDueWeeks === preDueWeeksFromSequence(preview.finalizedSequence)
+        ? preview.finalizedSource === 'default'
+          ? 'upload'
+          : preview.finalizedSource
+        : preview.selectedSequenceType === 'custom'
+          ? 'upload-custom'
+          : `preset:${preview.selectedSequenceType}`;
+
     approvingRef.current = true;
     setIsApproving(true);
     setUploadError(null);
@@ -731,7 +785,11 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       const result = await approveInvoiceDraft(
         preview.draftToken,
         buildApprovalEdits(preview),
-        { startFromToday: preview.startFromToday === true }
+        {
+          startFromToday: preview.startFromToday === true,
+          sequence: activeSteps,
+          sequenceSource,
+        }
       );
 
       if (!result.inserted) {
@@ -762,9 +820,13 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     const detectedCurrency =
       getCurrencyInfo(extracted.currency_code || extracted.currency) ||
       detectCurrencyFromText(extracted.summary || '');
-    const daysOverdue = extracted.due_date
-      ? Math.max(0, Math.floor((Date.now() - new Date(`${extracted.due_date}T00:00:00Z`).getTime()) / (1000 * 60 * 60 * 24)))
-      : Number(extracted.max_overdue_days || 0);
+    const overdueStatus = computeOverdueStatus({
+      due_date: extracted.due_date,
+      oldest_due_date: extracted.oldest_due_date,
+      max_overdue_days: extracted.max_overdue_days,
+    });
+    const daysOverdue = overdueStatus.overdueDays;
+    const daysUntilDue = overdueStatus.daysUntilDue;
     const bucket: 'early' | '15+' | '30+' | '60+' = daysOverdue >= 60
       ? '60+'
       : daysOverdue >= 30
@@ -772,6 +834,71 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
         : daysOverdue >= 15
           ? '15+'
           : 'early';
+
+    const clientDetRisk = computeDeterministicRisk({
+      due_date: extracted.due_date,
+      transaction_date: extracted.transaction_date,
+      payment_terms: extracted.payment_terms,
+      payment_terms_days: extracted.payment_terms_days,
+      overdue_amount: extracted.overdue_amount,
+      currency: detectedCurrency?.symbol || getCurrencySymbol(extracted.currency, '₹'),
+      currency_code: detectedCurrency?.code || getCurrencyCode(extracted.currency, 'INR'),
+      gstin: extracted.gstin,
+      email: extracted.customer_email || extracted.email || item.email || null,
+      phone: extracted.phone || item.phone || null,
+      dispute: extracted.dispute,
+      sentiment: extracted.sentiment,
+      sentiment_score: extracted.sentiment_score,
+    });
+
+    const serverScore =
+      result.risk?.risk_score !== null && result.risk?.risk_score !== undefined
+        ? clampRiskScore(result.risk.risk_score)
+        : null;
+    const riskScore = serverScore ?? clientDetRisk.risk_score;
+    const riskTier = getRiskTierFromScore(riskScore);
+    const riskReason = result.risk?.risk_reason || clientDetRisk.risk_reason;
+    const riskServerAdjustment = serverScore !== null ? serverScore - clientDetRisk.risk_score : 0;
+    const recommendedSequence =
+      result.risk?.recommended_sequence || recommendSequenceForRiskScore(riskScore);
+
+    const finalizedSource: 'Credentials' | 'local' | 'default' =
+      result.schedule_preview?.source === 'Credentials' && result.schedule_preview.sequence?.length
+        ? 'Credentials'
+        : storedCadence?.sequence?.length
+          ? 'local'
+          : 'default';
+    const rawFinalized =
+      finalizedSource === 'Credentials'
+        ? result.schedule_preview?.sequence || []
+        : finalizedSource === 'local'
+          ? storedCadence?.sequence || []
+          : [];
+    const finalizedSequence = normalizeToSequenceDaySteps(rawFinalized);
+    const finalizedSequenceType =
+      finalizedSource !== 'default' && finalizedSequence.length > 0
+        ? detectSequenceTypeFromSteps(finalizedSequence, caps)
+        : null;
+
+    const initialRecommendedType: SequencePresetId = caps.types[recommendedSequence]
+      ? recommendedSequence
+      : caps.types.standard
+        ? 'standard'
+        : 'light';
+
+    const selectedSequenceType: SequenceType = finalizedSequenceType || initialRecommendedType;
+    const initialSourceSteps =
+      finalizedSequence.length > 0
+        ? stepsFromSequence(finalizedSequence)
+        : filterStepsForCaps(
+            SEQUENCE_PRESETS.find((preset) => preset.id === initialRecommendedType)?.steps ||
+              SEQUENCE_PRESETS[0].steps,
+            caps
+          );
+    const customSteps = limitChannelCounts(
+      initialSourceSteps.filter((step) => caps.channels[step.channel])
+    );
+    const preDueWeeks = finalizedSequence.length > 0 ? preDueWeeksFromSequence(finalizedSequence) : 0;
 
     return {
       invoiceNumber: extracted.bill_no,
@@ -789,21 +916,29 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       paymentTerms: extracted.payment_terms,
       paymentTermsDays: extracted.payment_terms_days,
       daysOverdue,
+      daysUntilDue,
       bucket,
-      recommendedSequence: bucket === '60+' || bucket === '30+' ? 'intensive' : bucket === '15+' ? 'standard' : 'light',
+      riskScore,
+      riskTier,
+      riskReason,
+      riskServerAdjustment,
+      recommendedSequence,
+      selectedSequenceType,
+      finalizedSequence,
+      finalizedSequenceType,
+      finalizedSource,
+      customSteps,
+      preDueWeeks,
+      isSequenceCustomized: false,
+      isCustomizingSequence: selectedSequenceType === 'custom' && caps.custom,
       isDuplicate: Boolean(result.duplicate),
       confidenceScore: 96,
       isAiExtracted: true,
       summary: extracted.summary,
       cycleStartedDate: extracted.cycle_started_date,
       draftToken: result.draftToken,
-      previewSequence: result.schedule_preview?.sequence || storedCadence?.sequence || defaultRecoverySequence,
-      previewSource:
-        result.schedule_preview?.source === 'Credentials'
-          ? 'Credentials'
-          : storedCadence?.sequence
-            ? 'local'
-            : 'default',
+      previewSequence: finalizedSequence.length ? finalizedSequence : defaultRecoverySequence,
+      previewSource: finalizedSource,
     };
   };
 
@@ -920,9 +1055,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     const preview = batchRef.current.find((item) => item.id === itemId)?.preview;
     if (!itemId || !preview) return;
 
-    const sequence = preview.previewSequence?.length
-      ? preview.previewSequence
-      : (storedCadence?.sequence || defaultRecoverySequence);
+    const sequence = resolvePreviewSequenceSteps(preview, caps, planTier);
     if (
       needsStartTodayConfirmation(preview.dueDate, sequence) &&
       preview.startFromToday === undefined
@@ -950,6 +1083,193 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     setScannedResult((prev) => ({ ...prev, startFromToday }));
   };
 
+  const selectPreviewPreset = (presetId: SequencePresetId) => {
+    const preset = SEQUENCE_PRESETS.find((item) => item.id === presetId);
+    if (!preset) return;
+    if (!caps.types[presetId]) {
+      onUpgradePrompt(preset.requiredTier);
+      return;
+    }
+    setUploadError(null);
+    setScannedResult((prev) => ({
+      ...prev,
+      selectedSequenceType: presetId,
+      isSequenceCustomized: false,
+      isCustomizingSequence: false,
+    }));
+  };
+
+  const selectPreviewCustom = () => {
+    if (!caps.custom && scannedResult?.finalizedSequenceType !== 'custom') {
+      onUpgradePrompt('growth');
+      return;
+    }
+    setUploadError(null);
+    setScannedResult((prev) => {
+      const currentSteps = resolvePreviewSequenceSteps(prev, caps, planTier);
+      const nextTemplateSteps =
+        prev.selectedSequenceType === 'custom' && prev.customSteps.length > 0
+          ? prev.customSteps
+          : stepsFromSequence(currentSteps)
+              .filter((step) => caps.channels[step.channel])
+              .map((step, index) => ({
+                ...step,
+                id: `custom-${Date.now()}-${index}`,
+              }));
+      return {
+        ...prev,
+        selectedSequenceType: 'custom',
+        customSteps: limitChannelCounts(nextTemplateSteps),
+        isCustomizingSequence: caps.custom,
+      };
+    });
+  };
+
+  const toggleUploadCustomizer = () => {
+    if (!caps.custom) {
+      onUpgradePrompt('growth');
+      return;
+    }
+    setScannedResult((prev) => {
+      if (prev.isCustomizingSequence) {
+        return { ...prev, isCustomizingSequence: false };
+      }
+      const currentSteps = resolvePreviewSequenceSteps(prev, caps, planTier);
+      const nextTemplateSteps =
+        prev.selectedSequenceType === 'custom' && prev.customSteps.length > 0
+          ? prev.customSteps
+          : stepsFromSequence(currentSteps)
+              .filter((step) => caps.channels[step.channel])
+              .map((step, index) => ({
+                ...step,
+                id: `custom-${Date.now()}-${index}`,
+              }));
+      return {
+        ...prev,
+        selectedSequenceType: 'custom',
+        customSteps: limitChannelCounts(nextTemplateSteps),
+        isCustomizingSequence: true,
+      };
+    });
+  };
+
+  const addPreviewCustomStep = () => {
+    if (!caps.custom) {
+      onUpgradePrompt('growth');
+      return;
+    }
+    setScannedResult((prev) => {
+      const preDue = buildPreDueTemplateSteps(prev.preDueWeeks, caps, planTier);
+      const currentCounts = countSteps([...preDue, ...prev.customSteps]);
+      const nextChannel = CHANNEL_META.find(
+        (meta) => caps.channels[meta.id] && currentCounts[meta.id] < MAX_TOUCHES_PER_CHANNEL
+      )?.id;
+      if (!nextChannel) {
+        setUploadError('All available channels have reached the maximum 10 touches.');
+        return prev;
+      }
+      const nextDay = clamp(
+        prev.customSteps.reduce((max, step) => Math.max(max, step.day), 0) + 1,
+        1,
+        caps.maxDays
+      );
+      setUploadError(null);
+      return {
+        ...prev,
+        selectedSequenceType: 'custom',
+        isSequenceCustomized: true,
+        isCustomizingSequence: true,
+        customSteps: [
+          ...prev.customSteps,
+          { id: `custom-${Date.now()}-${prev.customSteps.length}`, day: nextDay, channel: nextChannel },
+        ],
+      };
+    });
+  };
+
+  const updatePreviewCustomStep = (
+    id: string,
+    patch: Partial<Pick<SequenceTemplateStep, 'day' | 'channel'>>
+  ) => {
+    setScannedResult((prev) => {
+      if (patch.channel) {
+        const existing = prev.customSteps.find((step) => step.id === id);
+        const preDue = buildPreDueTemplateSteps(prev.preDueWeeks, caps, planTier);
+        const currentCounts = countSteps([...preDue, ...prev.customSteps]);
+        if (
+          existing &&
+          existing.channel !== patch.channel &&
+          currentCounts[patch.channel] >= MAX_TOUCHES_PER_CHANNEL
+        ) {
+          setUploadError(
+            `${CHANNEL_META.find((item) => item.id === patch.channel)?.label} already has the maximum 10 touches.`
+          );
+          return prev;
+        }
+      }
+      const nextDay =
+        patch.day === undefined ? undefined : clamp(Math.round(patch.day || 1), 1, caps.maxDays);
+      setUploadError(null);
+      return {
+        ...prev,
+        selectedSequenceType: 'custom',
+        isSequenceCustomized: true,
+        customSteps: prev.customSteps.map((step) =>
+          step.id === id
+            ? {
+                ...step,
+                ...patch,
+                ...(nextDay === undefined ? {} : { day: nextDay }),
+                id: /^custom-/i.test(step.id) ? step.id : `custom-${Date.now()}-${step.day}`,
+              }
+            : step
+        ),
+      };
+    });
+  };
+
+  const removePreviewCustomStep = (id: string) => {
+    setScannedResult((prev) => ({
+      ...prev,
+      selectedSequenceType: 'custom',
+      isSequenceCustomized: true,
+      customSteps: prev.customSteps.filter((step) => step.id !== id),
+    }));
+  };
+
+  const setPreviewPreDueWeeks = (weeks: number) => {
+    setScannedResult((prev) => ({
+      ...prev,
+      preDueWeeks: clamp(weeks, 0, Math.max(...PRE_DUE_WEEK_OPTIONS)),
+      isSequenceCustomized: prev.selectedSequenceType === 'custom' ? true : prev.isSequenceCustomized,
+    }));
+  };
+
+  const resetPreviewSequenceToFinalized = () => {
+    setUploadError(null);
+    setScannedResult((prev) => {
+      const targetType: SequenceType =
+        prev.finalizedSequenceType ||
+        (caps.types[prev.recommendedSequence] ? prev.recommendedSequence : 'light');
+      const sourceSteps =
+        prev.finalizedSequence.length > 0
+          ? stepsFromSequence(prev.finalizedSequence)
+          : filterStepsForCaps(
+              SEQUENCE_PRESETS.find((preset) => preset.id === prev.recommendedSequence)?.steps ||
+                SEQUENCE_PRESETS[0].steps,
+              caps
+            );
+      return {
+        ...prev,
+        selectedSequenceType: targetType,
+        customSteps: limitChannelCounts(sourceSteps.filter((step) => caps.channels[step.channel])),
+        preDueWeeks:
+          prev.finalizedSequence.length > 0 ? preDueWeeksFromSequence(prev.finalizedSequence) : 0,
+        isSequenceCustomized: false,
+      };
+    });
+  };
+
   // Manual Form States
   const [manualInvoiceNo, setManualInvoiceNo] = useState('');
   const [manualCompany, setManualCompany] = useState('');
@@ -958,15 +1278,27 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   const [manualAmount, setManualAmount] = useState<number>(50000);
   const [manualCurrency, setManualCurrency] = useState('INR');
   const [manualDueDate, setManualDueDate] = useState('2024-10-15');
+  const [manualSequenceOverride, setManualSequenceOverride] = useState<SequencePresetId | null>(null);
 
   const getManualBucket = (dueDateStr: string): 'early' | '15+' | '30+' | '60+' => {
-    const due = new Date(dueDateStr).getTime();
-    const diffDays = Math.max(0, Math.floor((Date.now() - due) / (1000 * 60 * 60 * 24)));
-    if (diffDays >= 60) return '60+';
-    if (diffDays >= 30) return '30+';
-    if (diffDays >= 15) return '15+';
+    const overdue = computeOverdueStatus({ due_date: dueDateStr }).overdueDays;
+    if (overdue >= 60) return '60+';
+    if (overdue >= 30) return '30+';
+    if (overdue >= 15) return '15+';
     return 'early';
   };
+
+  const manualRiskPreview = useMemo(
+    () =>
+      computeDeterministicRisk({
+        due_date: manualDueDate,
+        overdue_amount: manualAmount,
+        currency_code: manualCurrency,
+        email: manualEmail || null,
+        phone: manualPhone || null,
+      }),
+    [manualDueDate, manualAmount, manualCurrency, manualEmail, manualPhone]
+  );
 
   const handleEnrollManual = (e: React.FormEvent) => {
     e.preventDefault();
@@ -979,9 +1311,9 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       }
       return;
     }
-    
+
     const bucket = getManualBucket(manualDueDate);
-    const cadence: CadenceIntensity = bucket === '60+' ? 'intensive' : bucket === '30+' ? 'standard' : 'light';
+    const cadence: CadenceIntensity = manualSequenceOverride || manualRiskPreview.recommended_sequence;
 
     onAddInvoice({
       invoiceNumber: manualInvoiceNo,
@@ -992,8 +1324,11 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       amount: Number(manualAmount),
       currency: getCurrencySymbol(manualCurrency, '₹'),
       dueDate: manualDueDate,
-      daysOverdue: Math.max(1, Math.floor((Date.now() - new Date(manualDueDate).getTime()) / (1000 * 60 * 60 * 24))),
+      daysOverdue: manualRiskPreview.overdue_days,
       bucket: bucket,
+      riskScore: manualRiskPreview.risk_score,
+      riskTier: manualRiskPreview.risk_tier,
+      riskReason: manualRiskPreview.risk_reason,
       cadence: cadence,
       status: 'active',
       currentStage: bucket === 'early' ? 'Friendly' : 'Firm',
@@ -1005,6 +1340,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     setManualPhone('');
     setManualAmount(50000);
     setManualCurrency('INR');
+    setManualSequenceOverride(null);
   };
 
   const renderExtractField = (config: {
@@ -1696,26 +2032,311 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                         </div>
                       )}
 
-                      <div className="intake-meta-strip">
-                        <div className="flex items-center gap-2">
-                          <span className="intake-field-label">Bucket</span>
-                          <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase border ${
-                            scannedResult.bucket === 'early'
-                              ? 'text-zinc-700 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700'
-                              : scannedResult.bucket === '15+'
-                              ? 'text-amber-700 dark:text-amber-400 bg-amber-500/10 border-amber-500/20'
-                              : scannedResult.bucket === '30+'
-                              ? 'text-rose-600 dark:text-rose-400 bg-rose-500/10 border-rose-500/20'
-                              : 'text-rose-700 dark:text-rose-300 bg-rose-600/20 border-rose-600/30'
-                          }`}>
-                            {scannedResult.bucket} ({scannedResult.daysOverdue}d overdue)
-                          </span>
+                      <div className="col-span-full space-y-2.5 pt-2 border-t border-zinc-200/80 dark:border-white/[0.08]">
+                        {/* Bucket + Risk Score Assessment */}
+                        <div className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-white/[0.025] p-3 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="intake-field-label">Bucket</span>
+                              <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase border ${
+                                scannedResult.bucket === 'early'
+                                  ? 'text-zinc-700 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700'
+                                  : scannedResult.bucket === '15+'
+                                  ? 'text-amber-700 dark:text-amber-400 bg-amber-500/10 border-amber-500/20'
+                                  : scannedResult.bucket === '30+'
+                                  ? 'text-rose-600 dark:text-rose-400 bg-rose-500/10 border-rose-500/20'
+                                  : 'text-rose-700 dark:text-rose-300 bg-rose-600/20 border-rose-600/30'
+                              }`}>
+                                {scannedResult.bucket} ({scannedResult.daysOverdue > 0
+                                  ? `${scannedResult.daysOverdue}d overdue`
+                                  : scannedResult.daysUntilDue > 0
+                                    ? `due in ${scannedResult.daysUntilDue}d`
+                                    : scannedResult.dueDate
+                                      ? 'due today'
+                                      : 'no due date'})
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-1.5">
+                              <Activity className="w-3.5 h-3.5 text-zinc-400" />
+                              <span className="intake-field-label">Risk Score</span>
+                              <span className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold border ${
+                                scannedResult.riskTier === 'reliable'
+                                  ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/25'
+                                  : scannedResult.riskTier === 'watch'
+                                    ? 'text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/25'
+                                    : 'text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-500/10 border-rose-200 dark:border-rose-500/25'
+                              }`}>
+                                {scannedResult.riskScore}/100 · {scannedResult.riskTier === 'reliable' ? 'Reliable' : scannedResult.riskTier === 'watch' ? 'Watch' : 'High Risk'}
+                              </span>
+                            </div>
+                          </div>
+
+                          <p className="text-[11px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+                            {scannedResult.riskReason}
+                          </p>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-zinc-200/70 dark:border-white/[0.06]">
+                            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-purple-700 dark:text-purple-300">
+                              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                Recommended based on risk score: <strong className="uppercase font-mono">{SEQUENCE_PRESET_SHORT_LABELS[scannedResult.recommendedSequence]}</strong>
+                              </span>
+                            </div>
+                            {scannedResult.selectedSequenceType !== scannedResult.recommendedSequence && (
+                              <button
+                                type="button"
+                                onClick={() => selectPreviewPreset(scannedResult.recommendedSequence)}
+                                className="px-2 py-1 rounded-md text-[10px] font-bold bg-purple-600 text-white hover:bg-purple-500 transition-colors cursor-pointer"
+                              >
+                                {caps.types[scannedResult.recommendedSequence]
+                                  ? `Apply ${SEQUENCE_PRESET_SHORT_LABELS[scannedResult.recommendedSequence]}`
+                                  : `Unlock ${SEQUENCE_PRESET_SHORT_LABELS[scannedResult.recommendedSequence]}`}
+                              </button>
+                            )}
+                          </div>
                         </div>
-                        <div className="flex items-center gap-2">
-                          <span className="intake-field-label">Sequence</span>
-                          <span className="font-mono uppercase text-[11px] font-semibold text-zinc-900 dark:text-white">
-                            {scannedResult.recommendedSequence}
-                          </span>
+
+                        {/* Recovery Sequence Selector: Light, Moderate, Extreme, Custom (Finalized) */}
+                        <div className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-white/[0.025] p-3 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <span className="intake-field-label">Recovery Sequence</span>
+                              <p className="text-[10px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                                Choose Light, Moderate, Extreme, or your finalized sequence — customize steps for this upload anytime.
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={toggleUploadCustomizer}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer ${
+                                scannedResult.isCustomizingSequence
+                                  ? 'border-purple-500 bg-purple-600 text-white'
+                                  : 'border-purple-500/30 bg-purple-500/10 text-purple-700 dark:text-purple-300 hover:bg-purple-500/20'
+                              }`}
+                            >
+                              <Sliders className="w-3 h-3" />
+                              <span>{scannedResult.isCustomizingSequence ? 'Hide Customizer' : 'Customize Steps'}</span>
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            {SEQUENCE_PRESETS.map((preset) => {
+                              const allowed = caps.types[preset.id];
+                              const active = scannedResult.selectedSequenceType === preset.id;
+                              const isRecommended = scannedResult.recommendedSequence === preset.id;
+                              const isFinalized = scannedResult.finalizedSequenceType === preset.id;
+                              const Icon = preset.icon;
+                              const presetCount = limitChannelCounts(filterStepsForCaps(preset.steps, caps)).length;
+
+                              return (
+                                <button
+                                  key={preset.id}
+                                  type="button"
+                                  onClick={() => selectPreviewPreset(preset.id)}
+                                  className={`relative flex flex-col gap-1 rounded-xl border p-2.5 text-left transition-all cursor-pointer ${
+                                    active
+                                      ? 'border-purple-500 bg-purple-500/10 ring-1 ring-purple-500/30'
+                                      : 'border-zinc-200 dark:border-zinc-800 bg-white/80 dark:bg-zinc-900/50 hover:border-purple-400/50'
+                                  } ${!allowed ? 'opacity-65' : ''}`}
+                                >
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-zinc-900 dark:text-white">
+                                      <Icon className="w-3.5 h-3.5 text-purple-600 dark:text-purple-300" />
+                                      <span>{preset.shortLabel}</span>
+                                    </span>
+                                    {active ? (
+                                      <span className="flex h-4 w-4 items-center justify-center rounded-full bg-purple-600 text-white">
+                                        <Check className="w-2.5 h-2.5" />
+                                      </span>
+                                    ) : !allowed ? (
+                                      <Lock className="w-3.5 h-3.5 text-zinc-400" />
+                                    ) : null}
+                                  </div>
+
+                                  <div className="text-[10px] font-mono text-zinc-500 dark:text-zinc-400">
+                                    {presetCount} touches · 30d
+                                  </div>
+
+                                  <div className="flex flex-wrap gap-1 mt-0.5">
+                                    {isRecommended && (
+                                      <span className="px-1.5 py-0.5 rounded text-[8px] font-bold uppercase tracking-wider bg-purple-600/15 text-purple-700 dark:text-purple-300 border border-purple-500/25">
+                                        Recommended
+                                      </span>
+                                    )}
+                                    {isFinalized && (
+                                      <span className="px-1.5 py-0.5 rounded text-[8px] font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
+                                        Finalized
+                                      </span>
+                                    )}
+                                    {!allowed && (
+                                      <span className="px-1.5 py-0.5 rounded text-[8px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                                        {preset.requiredTier}+
+                                      </span>
+                                    )}
+                                  </div>
+                                </button>
+                              );
+                            })}
+
+                            {/* 4th Card: Finalized / Custom */}
+                            {(() => {
+                              const isCustomSelected = scannedResult.selectedSequenceType === 'custom';
+                              const hasFinalizedCustom = scannedResult.finalizedSequenceType === 'custom' && scannedResult.finalizedSequence.length > 0;
+                              const customAllowed = caps.custom || hasFinalizedCustom;
+                              const activeCount = isCustomSelected
+                                ? previewSequence.length
+                                : hasFinalizedCustom
+                                  ? scannedResult.finalizedSequence.length
+                                  : scannedResult.customSteps.length;
+
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={selectPreviewCustom}
+                                  className={`relative flex flex-col gap-1 rounded-xl border p-2.5 text-left transition-all cursor-pointer ${
+                                    isCustomSelected
+                                      ? 'border-emerald-500 bg-emerald-500/10 ring-1 ring-emerald-500/30'
+                                      : 'border-zinc-200 dark:border-zinc-800 bg-white/80 dark:bg-zinc-900/50 hover:border-emerald-400/50'
+                                  } ${!customAllowed ? 'opacity-65' : ''}`}
+                                >
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-zinc-900 dark:text-white">
+                                      <Sliders className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                                      <span>{hasFinalizedCustom ? 'Custom (Finalized)' : 'Custom'}</span>
+                                    </span>
+                                    {isCustomSelected ? (
+                                      <span className="flex h-4 w-4 items-center justify-center rounded-full bg-emerald-600 text-white">
+                                        <Check className="w-2.5 h-2.5" />
+                                      </span>
+                                    ) : !customAllowed ? (
+                                      <Lock className="w-3.5 h-3.5 text-zinc-400" />
+                                    ) : null}
+                                  </div>
+
+                                  <div className="text-[10px] font-mono text-zinc-500 dark:text-zinc-400">
+                                    {activeCount} touches · {scannedResult.isSequenceCustomized ? 'Modified' : hasFinalizedCustom ? 'Saved in Studio' : 'Edit steps'}
+                                  </div>
+
+                                  <div className="flex flex-wrap gap-1 mt-0.5">
+                                    {hasFinalizedCustom && (
+                                      <span className="px-1.5 py-0.5 rounded text-[8px] font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
+                                        Finalized
+                                      </span>
+                                    )}
+                                    {scannedResult.isSequenceCustomized && (
+                                      <span className="px-1.5 py-0.5 rounded text-[8px] font-bold uppercase tracking-wider bg-purple-600/15 text-purple-700 dark:text-purple-300 border border-purple-500/25">
+                                        Customized
+                                      </span>
+                                    )}
+                                    {!caps.custom && (
+                                      <span className="px-1.5 py-0.5 rounded text-[8px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                                        growth+
+                                      </span>
+                                    )}
+                                  </div>
+                                </button>
+                              );
+                            })()}
+                          </div>
+
+                          {/* Inline Per-Upload Step Customizer */}
+                          {scannedResult.isCustomizingSequence && caps.custom && (() => {
+                            const preDueSteps = buildPreDueTemplateSteps(scannedResult.preDueWeeks, caps, planTier);
+                            const stepCounts = countSteps([...preDueSteps, ...scannedResult.customSteps]);
+
+                            return (
+                              <div className="mt-2 rounded-xl border border-purple-500/25 bg-white/90 dark:bg-zinc-900/70 p-2.5 space-y-2.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200">
+                                    Customize for this invoice ({totalCount(stepCounts)} steps)
+                                  </span>
+                                  <div className="flex items-center gap-1.5">
+                                    {(scannedResult.isSequenceCustomized || scannedResult.finalizedSequence.length > 0) && (
+                                      <button
+                                        type="button"
+                                        onClick={resetPreviewSequenceToFinalized}
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-semibold text-zinc-600 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                                      >
+                                        <RotateCcw className="w-3 h-3" />
+                                        <span>Reset</span>
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={addPreviewCustomStep}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-bold text-white bg-purple-600 hover:bg-purple-500 cursor-pointer"
+                                    >
+                                      <Plus className="w-3 h-3" />
+                                      <span>Add step</span>
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-[10px] font-mono text-zinc-500 dark:text-zinc-400 mr-1">
+                                    Pre-due:
+                                  </span>
+                                  {PRE_DUE_WEEK_OPTIONS.map((weeks) => (
+                                    <button
+                                      key={weeks}
+                                      type="button"
+                                      onClick={() => setPreviewPreDueWeeks(weeks)}
+                                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border transition-colors cursor-pointer ${
+                                        scannedResult.preDueWeeks === weeks
+                                          ? 'border-purple-500 bg-purple-600 text-white'
+                                          : 'border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:border-purple-400'
+                                      }`}
+                                    >
+                                      {weeks === 0 ? 'None' : `${weeks}w prior`}
+                                    </button>
+                                  ))}
+                                </div>
+
+                                {scannedResult.customSteps.length > 0 ? (
+                                  <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
+                                    {scannedResult.customSteps.map((step, index) => (
+                                      <div
+                                        key={step.id}
+                                        className="grid grid-cols-[auto_112px_minmax(0,1fr)_auto] items-center gap-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/60 p-1.5"
+                                      >
+                                        <span className="px-1 font-mono text-[10px] font-bold text-zinc-400">
+                                          #{index + 1}
+                                        </span>
+                                        <NumberStepper
+                                          value={step.day}
+                                          min={1}
+                                          max={caps.maxDays}
+                                          onChange={(day) => updatePreviewCustomStep(step.id, { day })}
+                                          label={`Day for step ${index + 1}`}
+                                          compact
+                                        />
+                                        <ChannelSelect
+                                          value={step.channel}
+                                          options={CHANNEL_META.filter((meta) => caps.channels[meta.id]).map((meta) => meta.id)}
+                                          counts={stepCounts}
+                                          onChange={(channel) => updatePreviewCustomStep(step.id, { channel })}
+                                          label={`Channel for step ${index + 1}`}
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={() => removePreviewCustomStep(step.id)}
+                                          aria-label={`Remove step ${index + 1}`}
+                                          className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 hover:bg-rose-500/10 hover:text-rose-500 cursor-pointer"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <p className="text-[10px] text-center text-zinc-500 dark:text-zinc-400 py-2">
+                                    No post-due steps yet — click &ldquo;Add step&rdquo; above.
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </div>
                       </div>
 
@@ -1785,15 +2406,32 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                           </div>
                         </div>
                         <span className="intake-schedule-source">
-                          {scannedResult?.previewSource === 'Credentials'
-                            ? 'Saved sequence'
-                            : scannedResult?.previewSource === 'local'
-                              ? 'Local sequence'
-                              : 'Default sequence'}
+                          {scannedResult?.isSequenceCustomized
+                            ? 'Custom (this upload)'
+                            : scannedResult?.selectedSequenceType === 'custom'
+                              ? 'Finalized custom'
+                              : `${SEQUENCE_PRESET_SHORT_LABELS[scannedResult?.selectedSequenceType || 'light']}${
+                                  scannedResult?.finalizedSequenceType === scannedResult?.selectedSequenceType
+                                    ? ' · Finalized'
+                                    : ''
+                                }`}
                         </span>
                       </div>
 
-                      {dueDateNeedsRestart && (
+                      {scannedResult?.startFromToday === true && dueIsTodayOrPast(scannedResult?.dueDate) ? (
+                        <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-purple-300/60 bg-purple-50/70 px-2.5 py-1.5 dark:border-purple-500/30 dark:bg-purple-500/10">
+                          <span className="text-[10px] font-semibold text-purple-800 dark:text-purple-200">
+                            Starting from today · applies to any sequence
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setDueDateDecision(false)}
+                            className="shrink-0 text-[10px] font-bold text-purple-700 underline hover:opacity-80 dark:text-purple-300 cursor-pointer"
+                          >
+                            Use due date
+                          </button>
+                        </div>
+                      ) : dueDateNeedsRestart && scannedResult?.startFromToday === undefined ? (
                         <div className="mt-2 rounded-lg border border-amber-300 bg-amber-50 p-2.5 dark:border-amber-500/30 dark:bg-amber-500/10">
                           <div className="flex gap-2">
                             <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-300" />
@@ -1811,22 +2449,33 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                             <button
                               type="button"
                               onClick={() => setDueDateDecision(true)}
-                              disabled={scannedResult?.startFromToday === true}
-                              className="rounded-md bg-amber-600 px-2 py-1 text-[10px] font-bold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                              className="rounded-md bg-amber-600 px-2 py-1 text-[10px] font-bold text-white transition-opacity hover:opacity-90 cursor-pointer"
                             >
                               Start from today
                             </button>
                             <button
                               type="button"
                               onClick={() => setDueDateDecision(false)}
-                              disabled={scannedResult?.startFromToday === false}
-                              className="rounded-md border border-amber-300 bg-white px-2 py-1 text-[10px] font-bold text-amber-700 transition-colors hover:bg-amber-100 disabled:opacity-50 dark:border-amber-500/30 dark:bg-zinc-900 dark:text-amber-200"
+                              className="rounded-md border border-amber-300 bg-white px-2 py-1 text-[10px] font-bold text-amber-700 transition-colors hover:bg-amber-100 dark:border-amber-500/30 dark:bg-zinc-900 dark:text-amber-200 cursor-pointer"
                             >
                               Keep original dates
                             </button>
                           </div>
                         </div>
-                      )}
+                      ) : dueDateNeedsRestart && scannedResult?.startFromToday === false ? (
+                        <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-amber-300/60 bg-amber-50/70 px-2.5 py-1.5 dark:border-amber-500/25 dark:bg-amber-500/10">
+                          <span className="text-[10px] font-semibold text-amber-800 dark:text-amber-200">
+                            Using original due-date schedule
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setDueDateDecision(true)}
+                            className="shrink-0 text-[10px] font-bold text-amber-700 underline hover:opacity-80 dark:text-amber-300 cursor-pointer"
+                          >
+                            Start from today
+                          </button>
+                        </div>
+                      ) : null}
 
                       <div className="mt-2 max-h-none overflow-visible pr-1">
                         <div className="relative">
@@ -2001,23 +2650,56 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                 />
               </div>
 
-              <div>
-                <label className="block text-zinc-700 dark:text-zinc-300 font-mono mb-1">Assigned Bucket</label>
-                <div className="px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 flex items-center justify-between text-xs">
-                  <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase border ${
-                    getManualBucket(manualDueDate) === 'early'
-                      ? 'text-zinc-700 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700'
-                      : getManualBucket(manualDueDate) === '15+'
-                      ? 'text-amber-700 dark:text-amber-400 bg-amber-500/10 border-amber-500/20'
-                      : getManualBucket(manualDueDate) === '30+'
-                      ? 'text-rose-600 dark:text-rose-400 bg-rose-500/10 border-rose-500/20'
-                      : 'text-rose-700 dark:text-rose-300 bg-rose-600/20 border-rose-600/30'
-                  }`}>
-                    {getManualBucket(manualDueDate)}
-                  </span>
-                  <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-mono">
-                    Day {getManualBucket(manualDueDate) === 'early' ? 1 : getManualBucket(manualDueDate) === '15+' ? 8 : getManualBucket(manualDueDate) === '30+' ? 12 : 17}
-                  </span>
+              <div className="sm:col-span-2">
+                <label className="block text-zinc-700 dark:text-zinc-300 font-mono mb-1">Risk & Recommended Sequence</label>
+                <div className="p-3 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase border ${
+                        getManualBucket(manualDueDate) === 'early'
+                          ? 'text-zinc-700 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700'
+                          : getManualBucket(manualDueDate) === '15+'
+                          ? 'text-amber-700 dark:text-amber-400 bg-amber-500/10 border-amber-500/20'
+                          : getManualBucket(manualDueDate) === '30+'
+                          ? 'text-rose-600 dark:text-rose-400 bg-rose-500/10 border-rose-500/20'
+                          : 'text-rose-700 dark:text-rose-300 bg-rose-600/20 border-rose-600/30'
+                      }`}>
+                        {getManualBucket(manualDueDate)}
+                      </span>
+                      <span className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold border ${
+                        manualRiskPreview.risk_tier === 'reliable'
+                          ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/25'
+                          : manualRiskPreview.risk_tier === 'watch'
+                            ? 'text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/25'
+                            : 'text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-500/10 border-rose-200 dark:border-rose-500/25'
+                      }`}>
+                        Risk {manualRiskPreview.risk_score}/100
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {SEQUENCE_PRESETS.map((preset) => {
+                        const active = (manualSequenceOverride || manualRiskPreview.recommended_sequence) === preset.id;
+                        const isRec = manualRiskPreview.recommended_sequence === preset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => setManualSequenceOverride(preset.id)}
+                            className={`px-2 py-1 rounded-md text-[10px] font-bold border transition-colors cursor-pointer ${
+                              active
+                                ? 'border-purple-500 bg-purple-600 text-white'
+                                : 'border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:border-purple-400'
+                            }`}
+                          >
+                            {preset.shortLabel}{isRec ? ' ★' : ''}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    {manualRiskPreview.risk_reason}
+                  </p>
                 </div>
               </div>
             </div>
@@ -2085,8 +2767,8 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     </div>
   );
 
-  const dueDateModalSequence = pendingDueDateApproval?.preview.previewSequence?.length
-    ? pendingDueDateApproval.preview.previewSequence
+  const dueDateModalSequence = pendingDueDateApproval
+    ? resolvePreviewSequenceSteps(pendingDueDateApproval.preview, caps, planTier)
     : (storedCadence?.sequence || defaultRecoverySequence);
 
   return (

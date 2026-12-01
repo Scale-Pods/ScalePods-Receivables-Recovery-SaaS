@@ -16,6 +16,13 @@ import {
 import { normalizeRecoverySequence } from './recoverySchedule';
 import { collectStepDeliveries } from './outreachFields.mjs';
 import { getCurrencyCode, getCurrencySymbol } from './currency';
+import {
+  clampRiskScore,
+  computeDeterministicRisk,
+  getRiskTierFromScore,
+  recommendSequenceForRiskScore,
+} from './riskScoring.mjs';
+import { getInvoiceSequenceType } from './sequenceType';
 
 // --------------------------------------------------------------------------
 // Consolidated Recovery Outreach Table
@@ -199,38 +206,31 @@ export function recoveryRowToInvoice(row: any): Invoice {
   // 4. Calculate Risk Score (0-100) & Risk Tier
   // Prioritize persisted AI risk score and reason from recovery_outreach table
   const rawRiskScore = row.risk_score !== null && row.risk_score !== undefined ? Number(row.risk_score) : null;
-  const riskReason = (row.risk_reason || '').trim() || undefined;
+  let riskScore: number;
+  let riskReason = (row.risk_reason || '').trim() || undefined;
 
-  let riskScore = 100;
   if (rawRiskScore !== null && !isNaN(rawRiskScore)) {
     // Database has a validated AI / historical score
-    riskScore = Math.max(10, Math.min(99, Math.round(rawRiskScore)));
+    riskScore = clampRiskScore(rawRiskScore);
   } else {
-    // Fallback: calculate from overdue days, dispute, and sentiment
-    if (daysOverdue >= 60) riskScore -= 50;
-    else if (daysOverdue >= 30) riskScore -= 35;
-    else if (daysOverdue >= 15) riskScore -= 20;
-    else if (daysOverdue > 0) riskScore -= 5;
-
-    if (row.dispute === 'yes' || row.dispute === 'true' || status === 'disputed') {
-      riskScore -= 25;
-    }
-
-    if (row.sentiment_score !== null && row.sentiment_score !== undefined) {
-      const sScore = Number(row.sentiment_score);
-      if (!isNaN(sScore)) {
-        if (sScore < 0) riskScore -= 15;
-        else if (sScore < 50 && sScore > 1) riskScore -= 10;
-      }
-    } else if (row.sentiment && (row.sentiment.toLowerCase() === 'negative' || row.sentiment.toLowerCase() === 'urgent' || row.sentiment.toLowerCase() === 'evasive')) {
-      riskScore -= 15;
-    }
-    riskScore = Math.max(10, Math.min(99, riskScore));
+    const det = computeDeterministicRisk({
+      due_date: dueDate || row.oldest_due_date || null,
+      max_overdue_days: daysOverdue,
+      overdue_amount: amount,
+      currency,
+      currency_code: row.currency_code || getCurrencyCode(currency),
+      gstin: row.gstin || null,
+      email: customerEmail || null,
+      phone: customerPhone || null,
+      dispute: row.dispute || (status === 'disputed' ? 'yes' : 'no'),
+      sentiment: row.sentiment || null,
+      sentiment_score: row.sentiment_score ?? null,
+    });
+    riskScore = det.risk_score;
+    if (!riskReason) riskReason = det.risk_reason;
   }
 
-  let riskTier: CustomerRiskTier = 'reliable';
-  if (riskScore < 45) riskTier = 'high_risk';
-  else if (riskScore < 70) riskTier = 'watch';
+  const riskTier: CustomerRiskTier = getRiskTierFromScore(riskScore);
 
   // 5. Scan Touchpoints for Last Outreach (email_*, wa_*, voice_*)
   let latestSentAt: Date | null = null;
@@ -357,6 +357,13 @@ export function recoveryRowToInvoice(row: any): Invoice {
     return timeA - timeB;
   });
 
+  const outreachSequence = parseOutreachFlow(row, dueDate || row.due_date || '');
+  const detectedSeqType = getInvoiceSequenceType({ outreachSequence });
+  const cadence =
+    detectedSeqType === 'light' || detectedSeqType === 'standard' || detectedSeqType === 'intensive'
+      ? detectedSeqType
+      : recommendSequenceForRiskScore(riskScore);
+
   return {
     id: String(row.id),
     invoiceNumber,
@@ -375,7 +382,7 @@ export function recoveryRowToInvoice(row: any): Invoice {
     riskScore,
     riskTier,
     riskReason,
-    cadence: 'standard',
+    cadence,
     currentStage,
     escalation: getEscalationValue(row) || undefined,
     lastTouch,
@@ -386,7 +393,7 @@ export function recoveryRowToInvoice(row: any): Invoice {
     disputeReason: row.dispute_reason || (row.dispute === 'yes' ? 'Dispute flagged during recovery' : undefined),
     promisedDate: row.Payment_Date,
     timeline,
-    outreachSequence: parseOutreachFlow(row, dueDate || row.due_date || ''),
+    outreachSequence,
   };
 }
 
@@ -419,6 +426,8 @@ export function invoiceToRecoveryRow(
     transaction_date: inv.dueDate,
     oldest_due_date: inv.dueDate,
     max_overdue_days: String(inv.daysOverdue),
+    risk_score: inv.riskScore ?? null,
+    risk_reason: inv.riskReason ?? null,
     updated_at: new Date().toISOString(),
     Final_Amount: inv.status === 'paid' ? String(inv.amount) : null,
     Payment_Date: inv.status === 'paid' ? new Date().toISOString() : null,

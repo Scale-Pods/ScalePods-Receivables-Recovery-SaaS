@@ -18,6 +18,12 @@ import {
   normalizeSequence,
   parsePaymentTermsDays,
 } from '../server/invoiceWorkflow.js';
+import {
+  computeDeterministicRisk,
+  computeOverdueStatus,
+  getRiskTierFromScore,
+  recommendSequenceForRiskScore,
+} from '../src/lib/riskScoring.mjs';
 
 test('normalizeDate handles ISO and Indian date formats', () => {
   assert.equal(normalizeDate('2024-06-12'), '2024-06-12');
@@ -474,4 +480,146 @@ test('start-today schedule rejects a sequence without post-due steps', () => {
     () => buildStartTodaySchedule([{ day: -21, channels: ['email'] }], '2026-12-01'),
     /no post-due outreach steps/
   );
+});
+
+test('start-today schedule also anchors post-due-only presets when switching sequences', () => {
+  const today = '2026-12-01';
+  const moderatePreset = [
+    { id: 'standard-1', day: 1, stage: 'Friendly', channels: ['email'] },
+    { id: 'standard-3', day: 3, stage: 'Friendly', channels: ['whatsapp'] },
+    { id: 'standard-5', day: 5, stage: 'Firm', channels: ['voice'] },
+  ];
+  const schedule = buildStartTodaySchedule(moderatePreset, today);
+  assert.equal(schedule.preDueSkipped, 0);
+  assert.equal(schedule.startDate, today);
+  assert.deepEqual(
+    schedule.scheduledSteps.map((step) => step.scheduled_date),
+    [today, '2026-12-03', '2026-12-05']
+  );
+});
+
+test('risk scoring reflects real overdue age, exposure, currency, and GSTIN history', () => {
+  const today = '2026-12-01';
+
+  const currentReliable = computeDeterministicRisk(
+    {
+      due_date: '2026-12-16',
+      transaction_date: '2026-11-16',
+      payment_terms: 'Net 30',
+      overdue_amount: 45000,
+      currency_code: 'INR',
+      gstin: '27AABCK1234F1Z9',
+      email: 'ap@acme.in',
+      phone: '+91 98200 12345',
+    },
+    [],
+    { today }
+  );
+  assert.ok(currentReliable.risk_score >= 85 && currentReliable.risk_score <= 97);
+  assert.equal(currentReliable.risk_tier, 'reliable');
+  assert.equal(currentReliable.recommended_sequence, 'light');
+  assert.equal(currentReliable.overdue_days, 0);
+  assert.equal(currentReliable.days_until_due, 15);
+
+  const watchModerate = computeDeterministicRisk(
+    {
+      due_date: '2026-11-19',
+      transaction_date: '2026-10-20',
+      payment_terms: 'Net 30',
+      overdue_amount: 250000,
+      currency_code: 'INR',
+      gstin: '27AABCK1234F1Z9',
+      email: 'ap@acme.in',
+      phone: '+91 98200 12345',
+    },
+    [],
+    { today }
+  );
+  assert.ok(watchModerate.risk_score >= 55 && watchModerate.risk_score < 80);
+  assert.equal(watchModerate.risk_tier, 'watch');
+  assert.equal(watchModerate.recommended_sequence, 'standard');
+  assert.equal(watchModerate.overdue_days, 12);
+
+  const highRiskOverdue = computeDeterministicRisk(
+    {
+      due_date: '2026-10-20',
+      overdue_amount: 650000,
+      currency_code: 'INR',
+      gstin: null,
+      email: 'ap@risk.in',
+      phone: '+91 98200 12345',
+      dispute: 'yes',
+    },
+    [],
+    { today }
+  );
+  assert.ok(highRiskOverdue.risk_score < 40);
+  assert.equal(highRiskOverdue.risk_tier, 'high_risk');
+  assert.equal(highRiskOverdue.recommended_sequence, 'intensive');
+
+  // Repeat customers who paid promptly on prior invoices score higher than open/disputed ones
+  const paidHistory = computeDeterministicRisk(
+    {
+      due_date: '2026-11-23',
+      overdue_amount: 85000,
+      currency_code: 'INR',
+      gstin: '27AABCK1234F1Z9',
+      email: 'ap@acme.in',
+      phone: '+91 98200 12345',
+      payment_terms: 'Net 30',
+    },
+    [
+      { status: 'Paid', closed: 'yes', dispute: 'no', max_overdue_days: 4 },
+      { status: 'Paid', closed: 'yes', dispute: 'no', max_overdue_days: 2 },
+    ],
+    { today }
+  );
+  const openHistory = computeDeterministicRisk(
+    {
+      due_date: '2026-11-23',
+      overdue_amount: 85000,
+      currency_code: 'INR',
+      gstin: '27AABCK1234F1Z9',
+      email: 'ap@acme.in',
+      phone: '+91 98200 12345',
+      payment_terms: 'Net 30',
+    },
+    [
+      { status: 'Active', closed: 'no', dispute: 'yes', max_overdue_days: 48 },
+    ],
+    { today }
+  );
+  assert.ok(paidHistory.risk_score > openHistory.risk_score);
+
+  // Non-INR invoices normalize FX exposure and do not penalize missing Indian GSTIN
+  const usdInvoice = computeDeterministicRisk(
+    {
+      due_date: '2026-11-25',
+      overdue_amount: 10000,
+      currency_code: 'USD',
+      gstin: null,
+      email: 'ap@global.com',
+      phone: '+1 415 555 0100',
+      payment_terms: 'Net 30',
+    },
+    [],
+    { today }
+  );
+  assert.equal(usdInvoice.inr_amount, 850000);
+  assert.ok(!usdInvoice.risk_reason.includes('missing buyer GSTIN'));
+});
+
+test('risk tier and sequence recommendations map consistently across thresholds', () => {
+  assert.equal(getRiskTierFromScore(80), 'reliable');
+  assert.equal(recommendSequenceForRiskScore(80), 'light');
+  assert.equal(getRiskTierFromScore(79), 'watch');
+  assert.equal(recommendSequenceForRiskScore(79), 'standard');
+  assert.equal(getRiskTierFromScore(55), 'watch');
+  assert.equal(recommendSequenceForRiskScore(55), 'standard');
+  assert.equal(getRiskTierFromScore(54), 'high_risk');
+  assert.equal(recommendSequenceForRiskScore(54), 'intensive');
+
+  const computed = computeOverdueStatus({ due_date: '2026-11-20' }, '2026-12-01');
+  assert.equal(computed.overdueDays, 11);
+  assert.equal(computed.daysUntilDue, 0);
 });

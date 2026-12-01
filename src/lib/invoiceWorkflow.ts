@@ -54,6 +54,8 @@ export interface ExtractDuplicateInfo {
 
 export interface InvoiceRiskAssessment {
   risk_score: number;
+  risk_tier?: 'reliable' | 'watch' | 'high_risk';
+  recommended_sequence?: 'light' | 'standard' | 'intensive';
   risk_reason: string;
 }
 
@@ -103,6 +105,10 @@ export interface InvoiceApprovalResult {
 export interface InvoiceApprovalOptions {
   /** Restart post-due outreach on today and discard pre-due reminders. */
   startFromToday?: boolean;
+  /** Per-invoice sequence chosen or customized during upload review. */
+  sequence?: unknown[];
+  /** Label describing where the chosen sequence came from (preset, studio, upload-custom). */
+  sequenceSource?: string;
 }
 
 export type InvoiceDocumentBlock =
@@ -181,6 +187,10 @@ export async function approveInvoiceDraft(
     draftToken,
     edits,
     startFromToday: options.startFromToday === true,
+    ...(Array.isArray(options.sequence) && options.sequence.length > 0
+      ? { sequence: options.sequence }
+      : {}),
+    ...(options.sequenceSource ? { sequenceSource: options.sequenceSource } : {}),
   });
 }
 

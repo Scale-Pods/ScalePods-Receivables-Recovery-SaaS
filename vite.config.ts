@@ -8,6 +8,7 @@ import aiChatHandler from './api/ai-chat.js'
 import chatImageHandler from './api/chat-image.js'
 import forgotPasswordHandler from './api/forgot-password.js'
 import resetPasswordHandler from './api/reset-password.js'
+import exchangeRatesHandler from './api/exchange-rates.js'
 
 function googleTokenExchangePlugin(env: Record<string, string>): Plugin {
   return {
@@ -191,6 +192,22 @@ function chatImagePlugin(): Plugin {
   }
 }
 
+function exchangeRatesPlugin(): Plugin {
+  return {
+    name: 'exchange-rates-dev-middleware',
+    configureServer(server) {
+      server.middlewares.use('/api/exchange-rates', async (req, res) => {
+        await exchangeRatesHandler(req, res)
+      })
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use('/api/exchange-rates', async (req, res) => {
+        await exchangeRatesHandler(req, res)
+      })
+    },
+  }
+}
+
 function invoiceWorkflowPlugin(env: Record<string, string>): Plugin {
   const routes: Record<string, ReturnType<typeof createInvoiceWorkflowHandler>> = {
     '/api/invoice-extract': createInvoiceWorkflowHandler('extract'),
@@ -214,7 +231,7 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
 
   return {
-    plugins: [react(), googleTokenExchangePlugin(env), planLimitsPlugin(env), passwordResetPlugin(env), aiChatPlugin(env), chatImagePlugin(), invoiceWorkflowPlugin(env)],
+    plugins: [react(), googleTokenExchangePlugin(env), planLimitsPlugin(env), passwordResetPlugin(env), aiChatPlugin(env), chatImagePlugin(), exchangeRatesPlugin(), invoiceWorkflowPlugin(env)],
     resolve: {
       alias: [
         // Keep generated/copied UI primitives at the requested root-level /components/ui path.

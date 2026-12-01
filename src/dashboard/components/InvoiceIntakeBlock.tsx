@@ -36,12 +36,13 @@ import {
 } from '../../lib/invoiceWorkflow';
 import { MAX_RAW_UPLOAD_BYTES, prepareInvoiceUpload } from '../../lib/invoiceFileUpload';
 import {
-  CURRENCY_OPTIONS,
   detectCurrencyFromText,
   getCurrencyCode,
   getCurrencyInfo,
   getCurrencySymbol,
 } from '../../lib/currency';
+import { CurrencySelect } from '../../components/CurrencySelect';
+import { convertCurrencyAmount, fetchLiveExchangeRates } from '../../lib/fxRates';
 import { fetchPlanLimits, getPlanRow, type PlanLimitRow } from '../../lib/planLimits';
 import {
   clampRiskScore,
@@ -135,6 +136,11 @@ interface ParsedInvoicePreview {
   amount: number | null;
   currency: string;
   currencyCode?: string | null;
+  originalCurrency?: string | null;
+  originalCurrencyCode?: string | null;
+  originalAmount?: number | null;
+  fxRate?: number | null;
+  fxSource?: string | null;
   issueDate: string | null;
   dueDate: string | null;
   dueDateSource?: 'due_date' | 'payment_terms' | null;
@@ -697,6 +703,14 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     currency: preview.currency,
     currency_code: preview.currencyCode || getCurrencyCode(preview.currency),
     overdue_amount: preview.amount,
+    ...(preview.originalCurrencyCode
+      ? {
+          original_currency: preview.originalCurrency || preview.originalCurrencyCode,
+          original_currency_code: preview.originalCurrencyCode,
+          original_amount: preview.originalAmount ?? preview.amount,
+          fx_rate: preview.fxRate ?? null,
+        }
+      : {}),
     running_balance: preview.amount,
     debit: preview.amount,
     due_date: preview.dueDate,
@@ -725,6 +739,14 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       customerPhone: preview.customerPhone || '',
       amount: preview.amount ?? 0,
       currency: getCurrencySymbol(preview.currency, '₹'),
+      ...(preview.originalAmount !== undefined && preview.originalAmount !== null
+        ? {
+            originalAmount: Number(preview.originalAmount),
+            originalCurrency: preview.originalCurrency || preview.currency,
+            originalCurrencyCode: preview.originalCurrencyCode || getCurrencyCode(preview.currency),
+            fxRate: preview.fxRate ?? undefined,
+          }
+        : {}),
       dueDate: preview.dueDate || new Date().toISOString().split('T')[0],
       daysOverdue: preview.daysOverdue,
       bucket: preview.bucket,
@@ -782,11 +804,31 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     setUploadError(null);
 
     try {
+      let approvalPreview = preview;
+      const previewCode = getCurrencyCode(preview.currencyCode || preview.currency, accountCurrency);
+      if (previewCode !== accountCurrency && preview.amount !== null) {
+        const snapshot = await fetchLiveExchangeRates();
+        const conv = convertCurrencyAmount(Number(preview.amount), previewCode, accountCurrency, snapshot.rates);
+        if (conv.converted) {
+          approvalPreview = {
+            ...preview,
+            originalCurrency: preview.currency,
+            originalCurrencyCode: previewCode,
+            originalAmount: Number(preview.amount),
+            fxRate: conv.rate,
+            fxSource: snapshot.source,
+            amount: conv.amount,
+            currency: accountCurrencySymbol,
+            currencyCode: accountCurrency,
+          };
+        }
+      }
+
       const result = await approveInvoiceDraft(
-        preview.draftToken,
-        buildApprovalEdits(preview),
+        approvalPreview.draftToken!,
+        buildApprovalEdits(approvalPreview),
         {
-          startFromToday: preview.startFromToday === true,
+          startFromToday: approvalPreview.startFromToday === true,
           sequence: activeSteps,
           sequenceSource,
         }
@@ -794,12 +836,12 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
 
       if (!result.inserted) {
         setUploadError(result.message || 'Invoice was not added because it already exists.');
-        updateBatchItem(itemId, { preview: { ...preview, isDuplicate: true } });
+        updateBatchItem(itemId, { preview: { ...approvalPreview, isDuplicate: true } });
         if (activeIdRef.current === itemId) selectActiveItem(itemId);
         return false;
       }
 
-      await commitApprovedInvoice(preview, result);
+      await commitApprovedInvoice(approvalPreview, result);
       removeBatchItem(itemId);
       return true;
     } catch (err: any) {
@@ -835,14 +877,17 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
           ? '15+'
           : 'early';
 
+    const accountCurrency = getCurrencyCode(currentUser?.currency, 'INR');
+    const accountCurrencySymbol = getCurrencySymbol(accountCurrency, '₹');
+
     const clientDetRisk = computeDeterministicRisk({
       due_date: extracted.due_date,
       transaction_date: extracted.transaction_date,
       payment_terms: extracted.payment_terms,
       payment_terms_days: extracted.payment_terms_days,
       overdue_amount: extracted.overdue_amount,
-      currency: detectedCurrency?.symbol || getCurrencySymbol(extracted.currency, '₹'),
-      currency_code: detectedCurrency?.code || getCurrencyCode(extracted.currency, 'INR'),
+      currency: detectedCurrency?.symbol || getCurrencySymbol(extracted.currency, accountCurrencySymbol),
+      currency_code: detectedCurrency?.code || getCurrencyCode(extracted.currency, accountCurrency),
       gstin: extracted.gstin,
       email: extracted.customer_email || extracted.email || item.email || null,
       phone: extracted.phone || item.phone || null,
@@ -908,8 +953,13 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       customerEmail: extracted.customer_email || extracted.email || item.email || null,
       customerPhone: extracted.phone || item.phone || null,
       amount: extracted.overdue_amount,
-      currency: detectedCurrency?.symbol || getCurrencySymbol(extracted.currency, '₹'),
-      currencyCode: detectedCurrency?.code || getCurrencyCode(extracted.currency, 'INR'),
+      currency: detectedCurrency?.symbol || getCurrencySymbol(extracted.currency, accountCurrencySymbol),
+      currencyCode: detectedCurrency?.code || getCurrencyCode(extracted.currency, accountCurrency),
+      originalCurrency: extracted.original_currency ?? null,
+      originalCurrencyCode: extracted.original_currency_code ?? null,
+      originalAmount: extracted.original_amount ?? null,
+      fxRate: extracted.fx_rate ?? null,
+      fxSource: extracted.fx_source ?? null,
       issueDate: extracted.transaction_date,
       dueDate: extracted.due_date,
       dueDateSource: extracted.due_date_source,
@@ -1011,6 +1061,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
           userTier: effectiveUserTier,
           userName: effectiveUserName,
           userCompany: effectiveUserCompany,
+          userCurrency: accountCurrency,
           sequence: storedCadence?.sequence || defaultRecoverySequence,
           totalDays: storedCadence?.totalDays,
         });
@@ -1271,14 +1322,22 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   };
 
   // Manual Form States
+  const accountCurrency = getCurrencyCode(currentUser?.currency, 'INR');
+  const accountCurrencySymbol = getCurrencySymbol(accountCurrency, '₹');
   const [manualInvoiceNo, setManualInvoiceNo] = useState('');
   const [manualCompany, setManualCompany] = useState('');
   const [manualEmail, setManualEmail] = useState('');
   const [manualPhone, setManualPhone] = useState('');
   const [manualAmount, setManualAmount] = useState<number>(50000);
-  const [manualCurrency, setManualCurrency] = useState('INR');
+  const [manualCurrency, setManualCurrency] = useState(() => accountCurrency);
+  const [isManualCurrencyValid, setIsManualCurrencyValid] = useState(true);
   const [manualDueDate, setManualDueDate] = useState('2024-10-15');
   const [manualSequenceOverride, setManualSequenceOverride] = useState<SequencePresetId | null>(null);
+
+  useEffect(() => {
+    setManualCurrency(accountCurrency);
+    setIsManualCurrencyValid(true);
+  }, [accountCurrency]);
 
   const getManualBucket = (dueDateStr: string): 'early' | '15+' | '30+' | '60+' => {
     const overdue = computeOverdueStatus({ due_date: dueDateStr }).overdueDays;
@@ -1300,9 +1359,9 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     [manualDueDate, manualAmount, manualCurrency, manualEmail, manualPhone]
   );
 
-  const handleEnrollManual = (e: React.FormEvent) => {
+  const handleEnrollManual = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!manualCompany || !manualInvoiceNo) return;
+    if (!manualCompany || !manualInvoiceNo || !isManualCurrencyValid) return;
 
     if (quota?.isInvoiceLimitReached) {
       setUploadError(`Monthly quota of ${quota.invoiceLimit} invoices reached for ${planTier.toUpperCase()} tier. Please upgrade your plan to continue.`);
@@ -1310,6 +1369,29 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
         onUpgradePrompt(planTier === 'free' ? 'basic' : 'growth');
       }
       return;
+    }
+
+    let finalAmount = Number(manualAmount);
+    const rawOriginalAmount = Number(manualAmount);
+    const chosenCode = getCurrencyCode(manualCurrency, accountCurrency);
+    let convertedMeta: {
+      originalAmount?: number;
+      originalCurrency?: string;
+      originalCurrencyCode?: string;
+      fxRate?: number;
+    } = {
+      originalAmount: rawOriginalAmount,
+      originalCurrency: getCurrencySymbol(chosenCode, chosenCode),
+      originalCurrencyCode: chosenCode,
+    };
+
+    if (chosenCode !== accountCurrency) {
+      const snapshot = await fetchLiveExchangeRates();
+      const conv = convertCurrencyAmount(finalAmount, chosenCode, accountCurrency, snapshot.rates);
+      if (conv.converted) {
+        finalAmount = conv.amount;
+        convertedMeta.fxRate = conv.rate;
+      }
     }
 
     const bucket = getManualBucket(manualDueDate);
@@ -1321,8 +1403,9 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       customerName: manualCompany || 'Accounts Payable',
       customerEmail: manualEmail || 'ap@' + manualCompany.toLowerCase().replace(/[^a-z]/g, '') + '.in',
       customerPhone: manualPhone || '+91 98000 00000',
-      amount: Number(manualAmount),
-      currency: getCurrencySymbol(manualCurrency, '₹'),
+      amount: finalAmount,
+      currency: accountCurrencySymbol,
+      ...convertedMeta,
       dueDate: manualDueDate,
       daysOverdue: manualRiskPreview.overdue_days,
       bucket: bucket,
@@ -1339,7 +1422,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     setManualEmail('');
     setManualPhone('');
     setManualAmount(50000);
-    setManualCurrency('INR');
+    setManualCurrency(accountCurrency);
     setManualSequenceOverride(null);
   };
 
@@ -1831,6 +1914,28 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                       Preview only — no Supabase row until approval. Pre-due reminders appear before the due date; the rest follow your saved sequence from the day after.
                     </p>
 
+                    {scannedResult.originalCurrencyCode && scannedResult.originalAmount !== null && scannedResult.originalAmount !== undefined && (
+                      <div className="rounded-xl border border-purple-200 dark:border-purple-500/30 bg-purple-50/80 dark:bg-purple-500/10 px-3 py-2 text-[11px] text-purple-800 dark:text-purple-200 flex items-center justify-between gap-2 flex-wrap">
+                        <span>
+                          Converted from{' '}
+                          <strong>
+                            {scannedResult.originalCurrency || scannedResult.originalCurrencyCode}
+                            {Number(scannedResult.originalAmount).toLocaleString('en-US', { maximumFractionDigits: 2 })} ({scannedResult.originalCurrencyCode})
+                          </strong>{' '}
+                          →{' '}
+                          <strong>
+                            {scannedResult.currency}
+                            {Number(scannedResult.amount ?? 0).toLocaleString('en-US', { maximumFractionDigits: 2 })} ({scannedResult.currencyCode})
+                          </strong>
+                        </span>
+                        {scannedResult.fxRate && (
+                          <span className="font-mono text-[10px] text-purple-600 dark:text-purple-300">
+                            1 {scannedResult.originalCurrencyCode} = {Number(scannedResult.fxRate).toFixed(4)} {scannedResult.currencyCode} ({scannedResult.fxSource === 'live' ? 'live' : 'baseline'})
+                          </span>
+                        )}
+                      </div>
+                    )}
+
                     <div className="intake-field-grid">
                       {renderExtractField({
                         label: 'Invoice #',
@@ -1874,31 +1979,28 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                         missing: !scannedResult.customerPhone,
                         inputRef: phoneFieldRef,
                       })}
-                      <label className="intake-field">
+                      <div className="intake-field">
                         <span className="intake-field-label">Currency</span>
-                        <span className="intake-field-control">
-                          <select
-                            aria-label="Invoice currency"
-                            className="w-full h-6 min-w-0 bg-transparent border-0 outline-none text-[11px] font-semibold text-zinc-900 dark:text-white"
-                            value={scannedResult.currencyCode || getCurrencyCode(scannedResult.currency)}
-                            onChange={(e) => {
-                              const info = getCurrencyInfo(e.target.value);
-                              if (!info) return;
+                        <div className="intake-field-control">
+                          <CurrencySelect
+                            ariaLabel="Invoice currency"
+                            compact
+                            showSymbolInOption={false}
+                            value={scannedResult.currencyCode || getCurrencyCode(scannedResult.currency, accountCurrency)}
+                            selectClassName="w-full h-6 min-w-0 bg-transparent border-0 outline-none text-[11px] font-semibold text-zinc-900 dark:text-white cursor-pointer"
+                            inputClassName="intake-iso-input w-full min-w-0 text-zinc-900 dark:text-white focus:outline-none"
+                            optionClassName="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white"
+                            onChange={(code) => {
+                              const info = getCurrencyInfo(code);
                               setScannedResult((prev) => ({
                                 ...prev,
-                                currency: info.symbol,
-                                currencyCode: info.code,
+                                currency: info?.symbol || getCurrencySymbol(code, accountCurrencySymbol),
+                                currencyCode: code,
                               }));
                             }}
-                          >
-                            {CURRENCY_OPTIONS.map((currency) => (
-                              <option key={currency.code} value={currency.code}>
-                                {currency.label}
-                              </option>
-                            ))}
-                          </select>
-                        </span>
-                      </label>
+                          />
+                        </div>
+                      </div>
                       {renderExtractField({
                         label: 'Amount',
                         value: scannedResult.amount,
@@ -2614,17 +2716,17 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
 
               <div>
                 <label className="block text-zinc-700 dark:text-zinc-300 font-mono mb-1">Currency</label>
-                <select
+                <CurrencySelect
+                  ariaLabel="Manual invoice currency"
+                  showSymbolInOption={false}
                   value={manualCurrency}
-                  onChange={(e) => setManualCurrency(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white focus:outline-none focus:border-zinc-400 dark:focus:border-zinc-600 font-mono"
-                >
-                  {CURRENCY_OPTIONS.map((currency) => (
-                    <option key={currency.code} value={currency.code}>
-                      {currency.label}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setManualCurrency}
+                  onValidityChange={(valid) => setIsManualCurrencyValid(valid)}
+                  selectClassName="w-full px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white focus:outline-none focus:border-zinc-400 dark:focus:border-zinc-600 font-mono cursor-pointer"
+                  inputClassName="w-full px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white focus:outline-none focus:border-zinc-400 dark:focus:border-zinc-600 font-mono uppercase text-xs"
+                  optionClassName="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white"
+                  helperClassName="text-zinc-500 dark:text-zinc-400"
+                />
               </div>
 
               <div>
@@ -2637,6 +2739,11 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                   onChange={(e) => setManualAmount(Number(e.target.value))}
                   className="w-full px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white placeholder-zinc-400 dark:placeholder-zinc-600 focus:outline-none focus:border-zinc-400 dark:focus:border-zinc-600 font-mono"
                 />
+                {manualCurrency !== accountCurrency && isManualCurrencyValid && (
+                  <p className="mt-1 text-[10px] text-purple-600 dark:text-purple-300 font-medium">
+                    Will auto-convert from {manualCurrency} to {accountCurrency} using live FX rate when added.
+                  </p>
+                )}
               </div>
 
               <div>

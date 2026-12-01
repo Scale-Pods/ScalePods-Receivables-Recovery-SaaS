@@ -55,6 +55,7 @@ import { CustomerRiskModal } from './components/CustomerRiskModal';
 import { NotificationToast, ToastMessage } from './components/NotificationToast';
 import { formatMoney } from './utils/formatters';
 import { getCurrencyCode, getCurrencySymbol } from '../lib/currency';
+import { convertCurrencyAmount, fetchLiveExchangeRates } from '../lib/fxRates';
 import { AccountProfileView } from './components/AccountProfileView';
 import { UserAccount } from '../types/auth';
 import { type InvoiceApprovalResult } from '../lib/invoiceWorkflow';
@@ -133,6 +134,8 @@ export function DashboardView({
   const [planTier, setPlanTier] = useState<PlanTier>(
     (currentUser?.planTier as PlanTier) || 'free'
   );
+  const accountCurrency = getCurrencyCode(currentUser?.currency, 'INR');
+  const accountCurrencySymbol = getCurrencySymbol(accountCurrency, '₹');
 
   useEffect(() => {
     if (currentUser?.planTier) {
@@ -155,14 +158,14 @@ export function DashboardView({
         id: 'ent-user-company',
         name: `${currentUser.companyName} (Main Ledger)`,
         region: 'India (Consolidated)',
-        currency: '₹',
+        currency: accountCurrencySymbol,
         totalOutstanding: 4285000,
         recoveredThisMonth: 924000,
         collectionRate: 78.4,
       },
       ...mockBusinessEntities.slice(1),
     ];
-  }, [currentUser?.companyName]);
+  }, [currentUser?.companyName, accountCurrencySymbol]);
 
   // Business Entity
   const [selectedEntity, setSelectedEntity] = useState<BusinessEntity>(entities[0]);
@@ -189,7 +192,7 @@ export function DashboardView({
       try {
         const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
         const userEmail = currentUser?.email;
-        const res = await loadDashboardData(userId, planTier, userEmail);
+        const res = await loadDashboardData(userId, planTier, userEmail, accountCurrency);
         if (isMounted) {
           setInvoices(res.invoices);
           setCustomers(res.customers);
@@ -1000,7 +1003,7 @@ export function DashboardView({
     const invNumber = newInv.invoiceNumber || `INV-${Date.now().toString().slice(-4)}`;
     const resolvedDueDate = newInv.dueDate || new Date().toISOString().split('T')[0];
     const resolvedAmount = newInv.amount || 50000;
-    const resolvedCurrency = getCurrencySymbol(newInv.currency, '₹');
+    const resolvedCurrency = getCurrencySymbol(newInv.currency, accountCurrencySymbol);
     const resolvedEmail = newInv.customerEmail || 'ap@company.in';
     const resolvedPhone = newInv.customerPhone || '+91 98200 12345';
     const computedRisk = computeDeterministicRisk({
@@ -1027,6 +1030,12 @@ export function DashboardView({
       customerCompany: newInv.customerCompany || 'New Client Pvt Ltd',
       amount: resolvedAmount,
       currency: resolvedCurrency,
+      ...(newInv.originalAmount !== undefined
+        ? { originalAmount: newInv.originalAmount }
+        : { originalAmount: resolvedAmount }),
+      originalCurrency: newInv.originalCurrency || resolvedCurrency,
+      originalCurrencyCode: newInv.originalCurrencyCode || getCurrencyCode(resolvedCurrency),
+      ...(newInv.fxRate !== undefined ? { fxRate: newInv.fxRate } : {}),
       dueDate: resolvedDueDate,
       daysOverdue: newInv.daysOverdue ?? computedRisk.overdue_days,
       bucket: newInv.bucket || 'early',
@@ -1128,9 +1137,9 @@ export function DashboardView({
       overdue_amount: amount,
       currency: getCurrencySymbol(
         row.currency ?? row.currency_code ?? extracted?.currency ?? extracted?.currency_code,
-        '₹'
+        accountCurrencySymbol
       ),
-      currency_code: row.currency_code ?? extracted?.currency_code ?? 'INR',
+      currency_code: row.currency_code ?? extracted?.currency_code ?? accountCurrency,
       gstin: row.gstin ?? extracted?.gstin ?? null,
       email: row.email ?? extracted?.email ?? null,
       phone: row.phone ?? extracted?.phone ?? null,
@@ -1185,8 +1194,23 @@ export function DashboardView({
       amount,
       currency: getCurrencySymbol(
         row.currency ?? row.currency_code ?? extracted?.currency ?? extracted?.currency_code,
-        '₹'
+        accountCurrencySymbol
       ),
+      originalAmount: Number(row.original_amount ?? extracted?.original_amount ?? amount),
+      originalCurrency:
+        row.original_currency ||
+        extracted?.original_currency ||
+        getCurrencySymbol(
+          row.original_currency_code ?? extracted?.original_currency_code ?? row.currency ?? extracted?.currency,
+          accountCurrencySymbol
+        ),
+      originalCurrencyCode:
+        row.original_currency_code ||
+        extracted?.original_currency_code ||
+        getCurrencyCode(row.currency_code ?? extracted?.currency_code ?? row.currency ?? extracted?.currency, accountCurrency),
+      ...(row.fx_rate ?? extracted?.fx_rate
+        ? { fxRate: Number(row.fx_rate ?? extracted?.fx_rate) }
+        : {}),
       dueDate,
       daysOverdue,
       bucket,
@@ -1425,6 +1449,138 @@ export function DashboardView({
     addToast('warning', 'Dispute Ticket Raised', `Outreach paused on disputed portion for ${invoice.customerCompany}.`);
   };
 
+  const handleAccountProfileSaved = async (updatedAccount: UserAccount) => {
+    const prevCode = accountCurrency;
+    const nextCode = getCurrencyCode(updatedAccount.currency, 'INR');
+    onUserUpdated?.(updatedAccount);
+
+    if (prevCode === nextCode) return;
+
+    const invoicesToConvert = invoices.filter(
+      (inv) => getCurrencyCode(inv.currency, prevCode) !== nextCode
+    );
+    if (invoicesToConvert.length === 0 && payments.length === 0 && focusItems.length === 0) {
+      return;
+    }
+
+    const snapshot = await fetchLiveExchangeRates(true);
+    const nextSymbol = getCurrencySymbol(nextCode, nextCode);
+    const invoiceSourceByKey = new Map<string, string>();
+    const convertedInvoices: Invoice[] = [];
+
+    const nextInvoices = invoices.map((inv) => {
+      const displayCode = getCurrencyCode(inv.currency, prevCode);
+      const sourceAmount = inv.originalAmount ?? inv.amount;
+      const sourceCode = inv.originalCurrencyCode
+        ? getCurrencyCode(inv.originalCurrencyCode, displayCode)
+        : displayCode;
+      const sourceSymbol = inv.originalCurrency || getCurrencySymbol(sourceCode, sourceCode);
+
+      if (inv.id) invoiceSourceByKey.set(inv.id, displayCode);
+      if (inv.invoiceNumber) invoiceSourceByKey.set(inv.invoiceNumber, displayCode);
+      if (displayCode === nextCode) return inv;
+
+      const conv = convertCurrencyAmount(sourceAmount, sourceCode, nextCode, snapshot.rates);
+      if (!conv.converted && sourceCode !== nextCode) return inv;
+
+      const targetAmount = sourceCode === nextCode ? sourceAmount : conv.amount;
+      const targetRate = sourceCode === nextCode ? 1 : conv.rate;
+
+      const updatedInv: Invoice = {
+        ...inv,
+        amount: targetAmount,
+        currency: nextSymbol,
+        originalAmount: sourceAmount,
+        originalCurrency: sourceSymbol,
+        originalCurrencyCode: sourceCode,
+        fxRate: targetRate,
+        timeline: [
+          {
+            id: `tl-fx-${Date.now()}-${inv.id}`,
+            timestamp: 'Just now',
+            type: 'owner_action',
+            title: `Currency Converted (${displayCode} → ${nextCode})`,
+            description: `Dashboard display updated to ${formatMoney(targetAmount, nextCode)}${sourceCode !== nextCode ? ` (from billed ${formatMoney(sourceAmount, sourceCode)} at 1 ${sourceCode} = ${targetRate.toFixed(4)} ${nextCode})` : ''}.`,
+          },
+          ...inv.timeline,
+        ],
+      };
+      convertedInvoices.push(updatedInv);
+      return updatedInv;
+    });
+
+    const nextPayments = payments.map((p) => {
+      const srcCode =
+        invoiceSourceByKey.get(p.invoiceId) ||
+        invoiceSourceByKey.get(p.invoiceNumber) ||
+        prevCode;
+      if (srcCode === nextCode) return p;
+      const conv = convertCurrencyAmount(p.amount, srcCode, nextCode, snapshot.rates);
+      return conv.converted ? { ...p, amount: conv.amount } : p;
+    });
+
+    const nextFocusItems = focusItems.map((item) => {
+      const srcCode = invoiceSourceByKey.get(item.invoiceId) || prevCode;
+      if (srcCode === nextCode) return item;
+      const conv = convertCurrencyAmount(item.amount, srcCode, nextCode, snapshot.rates);
+      return conv.converted ? { ...item, amount: conv.amount } : item;
+    });
+
+    const nextCustomers: Record<string, CustomerProfile> = {};
+    for (const [custId, cust] of Object.entries(customers)) {
+      const custInvoices = nextInvoices.filter((inv) => inv.customerId === custId);
+      if (custInvoices.length > 0) {
+        const totalOut = custInvoices
+          .filter((inv) => inv.status !== 'paid' && inv.currentStage !== 'Done')
+          .reduce((sum, inv) => sum + inv.amount, 0);
+        const totalPaid = custInvoices
+          .filter((inv) => inv.status === 'paid' || inv.currentStage === 'Done')
+          .reduce((sum, inv) => sum + inv.amount, 0);
+        nextCustomers[custId] = {
+          ...cust,
+          totalOutstanding: Math.round((totalOut + Number.EPSILON) * 100) / 100,
+          totalPaidLifetime: Math.round((totalPaid + Number.EPSILON) * 100) / 100,
+        };
+      } else {
+        const outConv = convertCurrencyAmount(cust.totalOutstanding, prevCode, nextCode, snapshot.rates);
+        const paidConv = convertCurrencyAmount(cust.totalPaidLifetime, prevCode, nextCode, snapshot.rates);
+        nextCustomers[custId] = {
+          ...cust,
+          totalOutstanding: outConv.converted ? outConv.amount : cust.totalOutstanding,
+          totalPaidLifetime: paidConv.converted ? paidConv.amount : cust.totalPaidLifetime,
+        };
+      }
+    }
+
+    setInvoices(nextInvoices);
+    setPayments(nextPayments);
+    setFocusItems(nextFocusItems);
+    setCustomers(nextCustomers);
+
+    const userId = updatedAccount.customer_uid || updatedAccount.id || 'local_user';
+    const userEmail = updatedAccount.email;
+
+    await Promise.all([
+      ...convertedInvoices.map((inv) => saveInvoiceInDb(userId, inv, planTier, userEmail)),
+      ...Object.values(nextCustomers).map((cust) => saveCustomerInDb(userId, cust, planTier, userEmail)),
+      syncFocusItemsInDb(userId, nextFocusItems, planTier, userEmail),
+    ]);
+
+    try {
+      const normalizedEmail = (userEmail || '').toLowerCase().trim();
+      const payKey = `recovr_db_payments_${normalizedEmail || userId || 'guest'}_${planTier}`;
+      localStorage.setItem(payKey, JSON.stringify(nextPayments));
+    } catch {}
+
+    if (convertedInvoices.length > 0) {
+      addToast(
+        'info',
+        `Converted ${convertedInvoices.length} invoice${convertedInvoices.length === 1 ? '' : 's'} to ${nextCode}`,
+        `Applied ${snapshot.source === 'live' ? 'live' : 'baseline'} FX exchange rates.`
+      );
+    }
+  };
+
   return (
     <div className="flex h-screen overflow-hidden bg-[#F8F9FD] dark:bg-[#07080D] text-zinc-900 dark:text-zinc-100 transition-colors duration-150 relative">
       {/* Ambient gradient mesh that shows through the light-mode glass cards */}
@@ -1496,16 +1652,17 @@ export function DashboardView({
                 pendingOwnerItemsCount={focusItems.length}
                 invoices={invoices}
                 payments={verifiedPaymentsList}
+                currency={accountCurrency}
                 onViewLedger={() => navigateToTab('ledger')}
                 onViewChannels={() => navigateToTab('forecast')}
                 onScrollToFocus={() => navigateToTab('focus')}
               />
 
               {/* Distribution-only due-date and settlement intelligence */}
-              <PeakStatsPanel invoices={invoices} payments={verifiedPaymentsList} />
+              <PeakStatsPanel invoices={invoices} payments={verifiedPaymentsList} currency={accountCurrency} />
 
               {/* Action queues built from live ledger and payment data */}
-              <CourseDesignCardsPanel invoices={invoices} payments={verifiedPaymentsList} />
+              <CourseDesignCardsPanel invoices={invoices} payments={verifiedPaymentsList} currency={accountCurrency} />
 
               {/* Customer Table */}
               <LedgerTableBlock
@@ -1559,6 +1716,7 @@ export function DashboardView({
               <TodaysFocusBlock
                 items={focusItems}
                 planTier={planTier}
+                currency={accountCurrency}
                 onActionClick={handleFocusAction}
                 onUpgradePrompt={() => handleUpgradePrompt('growth')}
                 onViewDetails={(item) => {
@@ -1599,7 +1757,7 @@ export function DashboardView({
           {activeTab === 'account' && (
             <AccountProfileView
               user={currentUser || null}
-              onSaved={(account) => onUserUpdated?.(account)}
+              onSaved={handleAccountProfileSaved}
               onToast={addToast}
             />
           )}
@@ -1610,12 +1768,14 @@ export function DashboardView({
               <ForecastAndTeamBlock
                 forecast={mockCashForecast}
                 planTier={planTier}
+                currency={accountCurrency}
                 onUpgradePrompt={() => handleUpgradePrompt('growth')}
               />
 
               <StagesAndChannelsBlock
                 channels={mockChannelPerformances}
                 planTier={planTier}
+                currency={accountCurrency}
                 onUpgradePrompt={() => handleUpgradePrompt('basic')}
                 onFilterByStage={() => {
                   setSelectedBucket('all');

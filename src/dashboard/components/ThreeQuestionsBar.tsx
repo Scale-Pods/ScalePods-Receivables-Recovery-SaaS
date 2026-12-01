@@ -10,7 +10,8 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { InfoHint } from '@/components/ui/info-hint';
-import { formatINR } from '../utils/formatters';
+import { formatMoney } from '../utils/formatters';
+import { getCurrencyCode, getCurrencySymbol } from '../../lib/currency';
 import { Invoice, PaymentRecord } from '../types/dashboard';
 import '../stats-carousel.css';
 
@@ -23,6 +24,7 @@ interface ThreeQuestionsBarProps {
   pendingOwnerItemsCount: number;
   invoices: Invoice[];
   payments: PaymentRecord[];
+  currency?: string;
   onViewLedger: () => void;
   onViewChannels: () => void;
   onScrollToFocus: () => void;
@@ -156,6 +158,7 @@ export const ThreeQuestionsBar: React.FC<ThreeQuestionsBarProps> = ({
   pendingOwnerItemsCount,
   invoices,
   payments,
+  currency = 'INR',
   onViewLedger,
   onViewChannels,
   onScrollToFocus,
@@ -179,11 +182,20 @@ export const ThreeQuestionsBar: React.FC<ThreeQuestionsBarProps> = ({
   const verifiedPayments = payments.filter((payment) => payment.status === 'verified').length;
   const pendingPayments = payments.filter((payment) => payment.status === 'pending').length;
 
+  const currencyIcon =
+    getCurrencyCode(currency) === 'INR' ? (
+      <IndianRupee className="w-3.5 h-3.5" />
+    ) : (
+      <span className="text-[11px] font-bold font-mono leading-none">
+        {getCurrencySymbol(currency)}
+      </span>
+    );
+
   const balanceSlides: StatSlide[] = [
     {
       label: 'Outstanding Balance',
-      value: formatINR(totalOwed),
-      icon: <IndianRupee className="w-3.5 h-3.5" />,
+      value: formatMoney(totalOwed, currency),
+      icon: currencyIcon,
       infoText: "Source: all non-paid, non-Done invoices in the logged-in account's Supabase-backed ledger. Recalculated whenever the ledger changes.",
       footer: (
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -191,14 +203,14 @@ export const ThreeQuestionsBar: React.FC<ThreeQuestionsBarProps> = ({
             <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0" />
             <span className="text-[11px] text-zinc-500 dark:text-zinc-400 font-medium">Overdue</span>
             <span className="font-mono font-bold text-[11px] text-zinc-900 dark:text-zinc-100 tabular-nums">
-              {formatINR(totalOverdue)}
+              {formatMoney(totalOverdue, currency)}
             </span>
           </div>
           <div className={neutralChip}>
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
             <span className="text-[11px] text-zinc-500 dark:text-zinc-400 font-medium">Recovered</span>
             <span className="font-mono font-bold text-[11px] text-emerald-600 dark:text-emerald-400 tabular-nums">
-              {formatINR(totalRecovered)}
+              {formatMoney(totalRecovered, currency)}
             </span>
           </div>
         </div>
@@ -206,7 +218,7 @@ export const ThreeQuestionsBar: React.FC<ThreeQuestionsBarProps> = ({
     },
     {
       label: 'Overdue Exposure',
-      value: formatINR(totalOverdue),
+      value: formatMoney(totalOverdue, currency),
       icon: <AlertCircle className="w-3.5 h-3.5" />,
       infoText: "Source: the same account-scoped ledger. An invoice is overdue when its due date is before today or daysOverdue is greater than zero.",
       footer: (
@@ -220,14 +232,14 @@ export const ThreeQuestionsBar: React.FC<ThreeQuestionsBarProps> = ({
     },
     {
       label: 'Average Active Invoice',
-      value: formatINR(averageActiveInvoice),
+      value: formatMoney(averageActiveInvoice, currency),
       icon: <Activity className="w-3.5 h-3.5" />,
       infoText: 'Calculated as outstanding balance divided by the number of active invoices in the current account ledger; no external estimate is used.',
       footer: (
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500 dark:text-zinc-400 font-mono">
           <span>{activeInvoices.length} active invoices in recovery</span>
           <span className="px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 font-semibold border border-zinc-200/70 dark:border-zinc-700/70">
-            Largest {formatINR(largestOverdue, { compact: true })}
+            Largest {formatMoney(largestOverdue, currency, { compact: true })}
           </span>
         </div>
       ),

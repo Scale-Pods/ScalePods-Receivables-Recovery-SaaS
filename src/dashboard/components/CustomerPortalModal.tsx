@@ -210,7 +210,7 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
                   </div>
                   <div className="flex justify-between text-zinc-500 dark:text-zinc-400">
                     <span>Convenience Fee</span>
-                    <span className="text-emerald-600 dark:text-emerald-400">₹0 (Free)</span>
+                    <span className="text-emerald-600 dark:text-emerald-400">{formatMoney(0, invoice.currency)} (Free)</span>
                   </div>
                   <div className="pt-1.5 border-t border-zinc-200 dark:border-zinc-800 flex justify-between font-bold text-zinc-900 dark:text-white">
                     <span>Total Due</span>
@@ -247,7 +247,7 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
                     className="w-full accent-purple-500 cursor-pointer"
                   />
                   <div className="flex justify-between text-[10px] text-zinc-500 font-mono">
-                    <span>₹1,000 min</span>
+                    <span>{formatMoney(Math.min(1000, invoice.amount), invoice.currency)} min</span>
                     <span>Remaining: {formatMoney(invoice.amount - partAmount, invoice.currency)}</span>
                   </div>
                 </div>

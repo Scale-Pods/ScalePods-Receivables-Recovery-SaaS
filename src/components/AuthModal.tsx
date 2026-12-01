@@ -11,7 +11,8 @@ import {
   Sparkles, 
   CheckCircle2, 
   Image as ImageIcon,
-  Loader2
+  Loader2,
+  Coins
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { UserAccount, STORAGE_KEY_ROLE } from '../types/auth';
@@ -22,6 +23,7 @@ import {
 } from '../lib/supabase';
 import { requestPasswordReset } from '../lib/passwordReset';
 import { validateWorkEmail } from '../lib/workEmailValidator';
+import { CurrencySelect } from './CurrencySelect';
 
 type AuthMode = 'signup' | 'signin' | 'forgot';
 
@@ -57,6 +59,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [password, setPassword] = useState('');
   const [companyName, setCompanyName] = useState('');
   const [companyLogo, setCompanyLogo] = useState<string>('');
+  const [currency, setCurrency] = useState('INR');
+  const [isCurrencyValid, setIsCurrencyValid] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [devResetUrl, setDevResetUrl] = useState('');
@@ -72,6 +76,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   // Reset or initialize on open
   React.useEffect(() => {
     setMode(initialMode);
+    setCurrency('INR');
+    setIsCurrencyValid(true);
     setErrorMsg('');
     setSuccessMsg('');
     setDevResetUrl('');
@@ -167,6 +173,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setErrorMsg('Please upload your company logo.');
         return;
       }
+      if (!isCurrencyValid) {
+        setErrorMsg('Please enter a valid 3-letter ISO currency code (e.g. NZD, BRL, ZAR).');
+        return;
+      }
       if (password.length < 6) {
         setErrorMsg('Password must be at least 6 characters.');
         return;
@@ -180,6 +190,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         fullName: name.trim(),
         companyName: companyName.trim(),
         companyLogo: companyLogo || null,
+        currency,
       });
 
       setIsSubmitting(false);
@@ -233,9 +244,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
       <div 
-        className="w-full max-w-md glass-card rounded-2xl border border-purple-500/30 p-6 sm:p-7 text-white shadow-2xl relative overflow-hidden bg-[#0C0D18]"
+        className="w-full max-w-md my-auto max-h-[92vh] overflow-y-auto overflow-x-hidden glass-card rounded-2xl border border-purple-500/30 p-6 sm:p-7 text-white shadow-2xl relative bg-[#0C0D18]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Decorative Neon Accent */}
@@ -360,6 +371,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     value={companyName}
                     onChange={(e) => setCompanyName(e.target.value)}
                     className="w-full pl-9 pr-3 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-all"
+                  />
+                </div>
+              </div>
+
+              {/* Default Currency */}
+              <div>
+                <label className="block text-xs font-semibold text-zinc-300 mb-1">
+                  Currency <span className="text-purple-400">*</span>
+                </label>
+                <div className="relative">
+                  <Coins className="w-4 h-4 text-zinc-500 absolute left-3 top-2.5 pointer-events-none z-10" />
+                  <CurrencySelect
+                    ariaLabel="Account currency"
+                    value={currency}
+                    onChange={setCurrency}
+                    onValidityChange={(valid) => setIsCurrencyValid(valid)}
+                    selectClassName="w-full pl-9 pr-3 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-all cursor-pointer"
+                    inputClassName="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white placeholder-zinc-500 uppercase font-mono focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-all"
+                    optionClassName="bg-zinc-900 text-white"
                   />
                 </div>
               </div>

@@ -1,13 +1,14 @@
 import React from 'react';
 import { Users, X } from 'lucide-react';
 import { AgeingBucketStats, AgeingBucketId } from '../types/dashboard';
-import { formatINR } from '../utils/formatters';
+import { formatMoney } from '../utils/formatters';
 
 interface AgeingBucketsBlockProps {
   buckets: AgeingBucketStats[];
   selectedBucket: AgeingBucketId;
   onSelectBucket: (bucketId: AgeingBucketId) => void;
   totalReceivables: number;
+  currency?: string;
 }
 
 export const AgeingBucketsBlock: React.FC<AgeingBucketsBlockProps> = ({
@@ -15,6 +16,7 @@ export const AgeingBucketsBlock: React.FC<AgeingBucketsBlockProps> = ({
   selectedBucket,
   onSelectBucket,
   totalReceivables,
+  currency = 'INR',
 }) => {
   return (
     <section className="mb-8">
@@ -58,7 +60,7 @@ export const AgeingBucketsBlock: React.FC<AgeingBucketsBlockProps> = ({
               style={{ width: `${widthPct}%` }}
               className={`${bgClass} h-full cursor-pointer hover:opacity-80 transition-opacity`}
               onClick={() => onSelectBucket(b.id)}
-              title={`${b.name} (${b.daysOverdueLabel}): ${formatINR(b.amount)}`}
+              title={`${b.name} (${b.daysOverdueLabel}): ${formatMoney(b.amount, currency)}`}
             />
           );
         })}
@@ -85,7 +87,7 @@ export const AgeingBucketsBlock: React.FC<AgeingBucketsBlockProps> = ({
               </div>
 
               <div className="text-xl sm:text-2xl font-semibold font-mono tracking-tight text-zinc-900 dark:text-white tabular-nums my-1">
-                {formatINR(bucket.amount)}
+                {formatMoney(bucket.amount, currency)}
               </div>
 
               <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400 pt-2 border-t border-zinc-100 dark:border-zinc-800/80">

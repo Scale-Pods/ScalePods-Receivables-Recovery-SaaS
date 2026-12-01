@@ -5,6 +5,7 @@ import {
   CalendarDays,
   Check,
   ChevronRight,
+  Coins,
   Fingerprint,
   Globe2,
   Mail,
@@ -20,10 +21,12 @@ import {
 import { UserAccount } from '../../types/auth';
 import { updateUserProfileInSupabase } from '../../lib/supabase';
 import { nextPlanExpiry } from '../../lib/planExpiry';
+import { getCurrencyCode, getCurrencyInfo } from '../../lib/currency';
+import { CurrencySelect } from '../../components/CurrencySelect';
 
 interface AccountProfileViewProps {
   user: UserAccount | null;
-  onSaved: (account: UserAccount) => void;
+  onSaved: (account: UserAccount) => void | Promise<void>;
   onToast?: (type: 'success' | 'warning' | 'info', title: string, message?: string) => void;
 }
 
@@ -56,6 +59,8 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
   const [name, setName] = useState(user?.name || '');
   const [companyName, setCompanyName] = useState(user?.companyName || '');
   const [companyLogo, setCompanyLogo] = useState<string | null>(user?.companyLogo || null);
+  const [currency, setCurrency] = useState<string>(getCurrencyCode(user?.currency, 'INR'));
+  const [isCurrencyValid, setIsCurrencyValid] = useState<boolean>(true);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -75,6 +80,8 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
     setName(user.name || '');
     setCompanyName(user.companyName || '');
     setCompanyLogo(user.companyLogo || null);
+    setCurrency(getCurrencyCode(user.currency, 'INR'));
+    setIsCurrencyValid(true);
     setError('');
     setIsEditing(true);
   };
@@ -105,6 +112,10 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
       setError('Full name and company name are required.');
       return;
     }
+    if (!isCurrencyValid) {
+      setError('Please enter a valid 3-letter ISO currency code (e.g. NZD, BRL, ZAR).');
+      return;
+    }
     setIsSaving(true);
     setError('');
     try {
@@ -112,13 +123,14 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
         name,
         companyName,
         companyLogo,
+        currency,
       });
       if (result.error) {
         setError(result.error);
         onToast?.('warning', 'Profile not saved', result.error);
         return;
       }
-      onSaved(result.account);
+      await onSaved(result.account);
       setIsEditing(false);
       onToast?.('success', 'Profile updated', 'Your account details have been saved.');
     } catch (err: any) {
@@ -138,6 +150,9 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
     !Number.isNaN(new Date(planExpiry).getTime()) &&
     new Date(planExpiry).getTime() < Date.now();
 
+  const activeCurrencyCode = getCurrencyCode(user.currency, 'INR');
+  const activeCurrencyInfo = getCurrencyInfo(activeCurrencyCode);
+
   const details = [
     {
       icon: UserRound,
@@ -148,6 +163,13 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
       icon: Building2,
       label: 'Company Name',
       value: user.companyName || '—',
+    },
+    {
+      icon: Coins,
+      label: 'Default Currency',
+      value: activeCurrencyInfo
+        ? `${activeCurrencyInfo.symbol} · ${activeCurrencyInfo.label}`
+        : activeCurrencyCode,
     },
     {
       icon: Mail,
@@ -277,6 +299,26 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
                 className="w-full px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-white focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-all"
               />
             </label>
+            <div className="space-y-1.5 sm:col-span-2">
+              <span className="block text-xs font-semibold text-zinc-600 dark:text-zinc-300">Default Currency</span>
+              <div className="sm:max-w-xs">
+                <CurrencySelect
+                  ariaLabel="Default currency"
+                  value={currency}
+                  onChange={setCurrency}
+                  onValidityChange={(valid) => setIsCurrencyValid(valid)}
+                  selectClassName="w-full px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-white focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-all cursor-pointer"
+                  inputClassName="w-full px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-white uppercase font-mono focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-all"
+                  optionClassName="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white"
+                  helperClassName="text-zinc-500 dark:text-zinc-400"
+                />
+              </div>
+              {currency !== activeCurrencyCode && isCurrencyValid && (
+                <p className="text-[11px] text-purple-600 dark:text-purple-300 font-medium">
+                  Existing invoices in other currencies and dashboard totals will convert from {activeCurrencyCode} to {currency} using live exchange rates when you save.
+                </p>
+              )}
+            </div>
           </div>
 
           <div className="space-y-1.5">
@@ -288,7 +330,7 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
               onChange={handleLogoUpload}
               className="hidden"
             />
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
@@ -316,7 +358,7 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
             </p>
           )}
 
-          <div className="flex items-center gap-2 pt-1">
+          <div className="flex flex-wrap items-center gap-2 pt-1">
             <button
               type="button"
               onClick={handleSave}

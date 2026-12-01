@@ -7,6 +7,7 @@ import {
   getRiskTierFromScore,
   recommendSequenceForRiskScore,
 } from '../src/lib/riskScoring.mjs';
+import { convertAmountWithRates, fetchLiveRates } from './fxRates.js';
 
 const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-4-6';
 const ANTHROPIC_VERSION = '2023-06-01';
@@ -44,6 +45,32 @@ function currencyAliasMatches(text, alias) {
   return new RegExp(`(^|[^A-Z0-9])${escapeRegExp(alias)}(?=$|[^A-Z0-9]|[0-9])`, 'i').test(text);
 }
 
+const SUPPORTED_ISO_CODES = (() => {
+  try {
+    if (typeof Intl.supportedValuesOf === 'function') {
+      return new Set(Intl.supportedValuesOf('currency').map((c) => c.toUpperCase()));
+    }
+  } catch {
+    // Ignore
+  }
+  return null;
+})();
+
+function resolveIsoSymbol(code) {
+  try {
+    const parts = new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: code,
+      currencyDisplay: 'narrowSymbol',
+    }).formatToParts(0);
+    const part = parts.find((p) => p.type === 'currency')?.value?.trim();
+    if (part) return part;
+  } catch {
+    // Fallback
+  }
+  return code;
+}
+
 /** Accepts an ISO code, symbol, label, or an object containing any of them. */
 export function normalizeCurrency(value, fallback = null) {
   if (value === null || value === undefined) return fallback ? normalizeCurrency(fallback) : null;
@@ -65,7 +92,67 @@ export function normalizeCurrency(value, fallback = null) {
   for (const currency of CURRENCIES) {
     if (currency.aliases.some((alias) => currencyAliasMatches(text, alias))) return currency;
   }
+
+  if (/^[A-Z]{3}$/.test(upper) && (!SUPPORTED_ISO_CODES || SUPPORTED_ISO_CODES.has(upper))) {
+    return {
+      code: upper,
+      symbol: resolveIsoSymbol(upper),
+      aliases: [upper.toLowerCase()],
+    };
+  }
+
   return fallback ? normalizeCurrency(fallback) : null;
+}
+
+/**
+ * Converts extracted monetary amounts into the user's account currency using live FX rates.
+ * Leaves amounts untouched if currencies already match or if conversion rates are unavailable.
+ */
+export async function convertExtractedCurrency(extracted, targetCurrencyInput, options = {}) {
+  const target = normalizeCurrency(targetCurrencyInput);
+  if (!target || !extracted) return extracted;
+
+  const source = normalizeCurrency(extracted.currency_code || extracted.currency);
+  if (!source) {
+    return {
+      ...extracted,
+      currency: target.symbol,
+      currency_code: target.code,
+    };
+  }
+  if (source.code === target.code) return extracted;
+
+  const snapshot = options.rates
+    ? { rates: options.rates, source: options.rateSource || 'live', updatedAt: new Date().toISOString() }
+    : await fetchLiveRates();
+
+  const amountVal = Number(extracted.overdue_amount ?? extracted.Final_Amount ?? extracted.running_balance ?? 0);
+  const check = convertAmountWithRates(amountVal, source.code, target.code, snapshot.rates);
+  if (!check.converted) return extracted;
+
+  const scale = (val) => {
+    if (val === null || val === undefined || val === '') return val;
+    const num = Number(val);
+    if (!Number.isFinite(num)) return val;
+    return convertAmountWithRates(num, source.code, target.code, snapshot.rates).amount;
+  };
+
+  return {
+    ...extracted,
+    original_currency: source.symbol,
+    original_currency_code: source.code,
+    original_amount: amountVal,
+    fx_rate: check.rate,
+    fx_source: snapshot.source,
+    fx_updated_at: snapshot.updatedAt,
+    currency: target.symbol,
+    currency_code: target.code,
+    overdue_amount: scale(extracted.overdue_amount),
+    running_balance: scale(extracted.running_balance),
+    debit: scale(extracted.debit),
+    credit: scale(extracted.credit),
+    Final_Amount: scale(extracted.Final_Amount),
+  };
 }
 
 const EXTRACTION_PROMPT = `# SYSTEM PROMPT: INVOICE DATA EXTRACTION AGENT
@@ -614,6 +701,16 @@ export function normalizeExtracted(raw, context = {}) {
     sentiment_score: asNumber(source.sentiment_score),
     intent: asText(source.intent),
     summary: asText(source.summary),
+    ...(source.original_currency_code
+      ? {
+          original_currency: asText(source.original_currency),
+          original_currency_code: asText(source.original_currency_code),
+          original_amount: asNumber(source.original_amount),
+          fx_rate: asNumber(source.fx_rate),
+          fx_source: asText(source.fx_source),
+          fx_updated_at: asText(source.fx_updated_at),
+        }
+      : {}),
   };
 }
 
@@ -961,6 +1058,12 @@ export function buildRecoveryRow({
 }) {
   const first = schedule.firstStep;
   const amount = Number(extracted.overdue_amount || 0);
+  const originalAmount = extracted.original_amount ?? amount;
+  const currencyCode =
+    normalizeCurrency(extracted.currency_code || extracted.currency)?.code || 'INR';
+  const originalCurrencyCode =
+    normalizeCurrency(extracted.original_currency_code || extracted.original_currency || currencyCode)?.code ||
+    currencyCode;
   const startDate =
     normalizeDate(explicitStartDate) ||
     addDaysToDate(extracted.cycle_started_date || context?.cycleStartedDate, 0);
@@ -974,9 +1077,11 @@ export function buildRecoveryRow({
     voucher_no: extracted.voucher_no || null,
     transaction_date: extracted.transaction_date || null,
     oldest_due_date: extracted.oldest_due_date || extracted.transaction_date || null,
-    currency: extracted.currency || '₹',
-    currency_code: extracted.currency_code || 'INR',
+    currency: currencyCode,
     overdue_amount: String(amount),
+    original_amount: String(originalAmount),
+    original_currency: originalCurrencyCode,
+    fx_rate: extracted.fx_rate ?? null,
     running_balance: String(Number(extracted.running_balance ?? amount)),
     debit: String(Number(extracted.debit ?? amount)),
     credit: String(Number(extracted.credit ?? 0)),
@@ -1037,6 +1142,7 @@ async function handleExtract(req, res, env) {
     userTier: asText(body.userTier) || 'free',
     userName: asText(body.userName),
     userCompany: asText(body.userCompany),
+    userCurrency: normalizeCurrency(body.userCurrency ?? body.accountCurrency)?.code || null,
     cycleStartedDate: normalizeDate(body.cycleStartedDate ?? body.cycle_started_date),
   };
 
@@ -1047,7 +1153,10 @@ async function handleExtract(req, res, env) {
   const mediaType = normalizeMediaType(body.fileType, body.fileName);
   const modelText = await callAnthropic(env, base64, mediaType, body.fileName, preparedBlocks);
   const modelJson = parseModelJson(modelText);
-  const extracted = normalizeExtracted(modelJson, context);
+  let extracted = normalizeExtracted(modelJson, context);
+  if (context.userCurrency) {
+    extracted = await convertExtractedCurrency(extracted, context.userCurrency);
+  }
 
   const fallbackSequence = normalizeSequence(body.sequence || DEFAULT_SEQUENCE);
   const secret = getSigningSecret(env);
@@ -1204,7 +1313,34 @@ async function handleApprove(req, res, env) {
     startDate: effectiveStartDate,
   });
 
-  const { data, error } = await supabase.from('recovery_outreach').insert([row]).select().single();
+  const payload = { ...row };
+  let data = null;
+  let error = null;
+
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const resInsert = await supabase.from('recovery_outreach').insert([payload]).select().single();
+    data = resInsert.data;
+    error = resInsert.error;
+    if (!error) break;
+
+    const msg = String(error.message || '');
+    const isMissingCol =
+      error.code === 'PGRST204' ||
+      error.code === '42703' ||
+      msg.toLowerCase().includes('column');
+    if (!isMissingCol) break;
+
+    const match =
+      msg.match(/Could not find the '([^']+)' column/i) ||
+      msg.match(/column "([^"]+)"/i);
+    const missingCol = match?.[1];
+    if (missingCol && missingCol in payload) {
+      delete payload[missingCol];
+      continue;
+    }
+    break;
+  }
+
   if (error) {
     return sendJson(res, 500, {
       success: false,

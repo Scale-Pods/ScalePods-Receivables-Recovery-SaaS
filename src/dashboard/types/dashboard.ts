@@ -124,6 +124,10 @@ export interface Invoice {
   avatarUrl?: string;
   amount: number;
   currency: string;
+  originalAmount?: number;
+  originalCurrency?: string;
+  originalCurrencyCode?: string;
+  fxRate?: number;
   dueDate: string;
   daysOverdue: number;
   bucket: 'early' | '15+' | '30+' | '60+';

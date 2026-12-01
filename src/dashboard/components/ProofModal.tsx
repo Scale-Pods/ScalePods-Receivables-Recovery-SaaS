@@ -1,7 +1,8 @@
 import React from 'react';
 import { X, Check } from 'lucide-react';
 import { Invoice, ProofFile } from '../types/dashboard';
-import { formatINR } from '../utils/formatters';
+import { formatMoney } from '../utils/formatters';
+import { getCurrencyCode } from '../../lib/currency';
 
 interface ProofModalProps {
   invoice: Invoice | null;
@@ -76,7 +77,7 @@ export const ProofModal: React.FC<ProofModalProps> = ({
               <div className="pt-2.5 mt-2.5 border-t border-zinc-200 dark:border-zinc-800 flex items-baseline justify-between">
                 <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">Total Cleared:</span>
                 <span className="text-xl font-bold font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">
-                  {formatINR(proof.amountReported)} INR
+                  {formatMoney(proof.amountReported, invoice.currency)} {getCurrencyCode(invoice.currency)}
                 </span>
               </div>
             </div>
@@ -100,7 +101,7 @@ export const ProofModal: React.FC<ProofModalProps> = ({
             className="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-500 transition-colors flex items-center gap-1.5"
           >
             <Check className="w-4 h-4" />
-            <span>Verify & Mark Paid ({formatINR(proof.amountReported)})</span>
+            <span>Verify & Mark Paid ({formatMoney(proof.amountReported, invoice.currency)})</span>
           </button>
         </div>
 

@@ -15,7 +15,8 @@ export function formatMoney(amount: number, currency?: string | null, options?: 
 
   const info = getCurrencyInfo(currency);
   const code = getCurrencyCode(currency);
-  const symbol = options?.hideSymbol ? '' : getCurrencySymbol(currency);
+  const rawSymbol = options?.hideSymbol ? '' : getCurrencySymbol(currency);
+  const symbol = rawSymbol && rawSymbol === code ? `${rawSymbol} ` : rawSymbol;
   const sign = amount < 0 ? '-' : '';
   const abs = Math.abs(amount);
 

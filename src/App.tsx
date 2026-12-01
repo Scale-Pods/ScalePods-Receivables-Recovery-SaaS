@@ -88,6 +88,9 @@ export function App() {
         ...(remote.connectedEmail && account.connected_email !== remote.connectedEmail
           ? { connected_email: remote.connectedEmail }
           : {}),
+        ...(remote.currency && account.currency !== remote.currency
+          ? { currency: remote.currency }
+          : {}),
         ...(remote.planExpiresAt && account.planExpiresAt !== remote.planExpiresAt
           ? { planExpiresAt: remote.planExpiresAt }
           : {}),

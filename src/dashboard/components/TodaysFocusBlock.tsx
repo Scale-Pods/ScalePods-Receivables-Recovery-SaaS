@@ -5,12 +5,13 @@ import {
   ArrowRight
 } from 'lucide-react';
 import { FocusItem, PlanTier } from '../types/dashboard';
-import { formatINR } from '../utils/formatters';
+import { formatMoney } from '../utils/formatters';
 import { CompanyAvatar } from './CompanyAvatar';
 
 interface TodaysFocusBlockProps {
   items: FocusItem[];
   planTier: PlanTier;
+  currency?: string;
   onActionClick: (item: FocusItem, actionKey: string) => void;
   onUpgradePrompt: () => void;
   onViewDetails: (item: FocusItem) => void;
@@ -19,6 +20,7 @@ interface TodaysFocusBlockProps {
 export const TodaysFocusBlock: React.FC<TodaysFocusBlockProps> = ({
   items,
   planTier,
+  currency = 'INR',
   onActionClick,
   onUpgradePrompt,
   onViewDetails,
@@ -96,7 +98,7 @@ export const TodaysFocusBlock: React.FC<TodaysFocusBlockProps> = ({
                         {item.badgeText}
                       </span>
                       <span className="text-xs font-semibold font-mono text-zinc-900 dark:text-white">
-                        {formatINR(item.amount)}
+                        {formatMoney(item.amount, currency)}
                       </span>
                       <span className="text-zinc-400">•</span>
                       <span className="text-xs text-zinc-700 dark:text-zinc-300 font-medium truncate">

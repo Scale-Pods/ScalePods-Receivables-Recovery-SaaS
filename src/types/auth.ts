@@ -13,6 +13,7 @@ export interface UserAccount {
   planTier: PlanTierType;
   billingCycle: 'monthly' | 'annual';
   planExpiresAt?: string;
+  currency?: string;
   role?: UserRole;
   isOwner?: boolean;
   domain?: string;

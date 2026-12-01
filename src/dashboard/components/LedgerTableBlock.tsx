@@ -20,6 +20,7 @@ import {
 } from '../types/dashboard';
 import { InfoHint } from '@/components/ui/info-hint';
 import { formatMoney } from '../utils/formatters';
+import { getCurrencyCode } from '../../lib/currency';
 import { CompanyAvatar } from './CompanyAvatar';
 import { CustomerRiskExplainerModal } from './CustomerRiskExplainerModal';
 import WhatsAppLogo from '../../components/WhatsAppLogo';
@@ -469,11 +470,18 @@ export const LedgerTableBlock: React.FC<LedgerTableBlockProps> = ({
                         </span>
                       </td>
 
-                      {/* Amount - Clean neutral tabular without INR label */}
+                      {/* Amount - Dashboard currency + optional billed reminder currency */}
                       <td className="py-3.5 px-4 text-right">
-                        <span className="font-mono font-bold text-sm sm:text-base text-zinc-900 dark:text-white tabular-nums">
+                        <div className="font-mono font-bold text-sm sm:text-base text-zinc-900 dark:text-white tabular-nums">
                           {formatMoney(inv.amount, inv.currency)}
-                        </span>
+                        </div>
+                        {inv.originalAmount !== undefined &&
+                          inv.originalCurrencyCode &&
+                          getCurrencyCode(inv.currency) !== inv.originalCurrencyCode && (
+                            <div className="text-[10px] font-mono text-zinc-500 dark:text-zinc-400 tabular-nums mt-0.5">
+                              Billed: {formatMoney(inv.originalAmount, inv.originalCurrencyCode)}
+                            </div>
+                          )}
                       </td>
 
                       {/* Ageing Bucket - Colored badge ONLY */}

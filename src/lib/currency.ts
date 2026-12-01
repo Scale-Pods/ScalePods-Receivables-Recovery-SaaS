@@ -33,6 +33,72 @@ export const CURRENCY_OPTIONS: CurrencyInfo[] = [
 const ASCII_ALIAS = /^[\x00-\x7F]+$/;
 const THREE_LETTER_CODE = /^[A-Z]{3}$/;
 
+export const OTHER_CURRENCY_VALUE = '__OTHER__';
+
+const SUPPORTED_ISO_CODES: Set<string> | null = (() => {
+  try {
+    const fn = (Intl as unknown as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf;
+    if (typeof fn === 'function') {
+      return new Set(fn('currency').map((c) => c.toUpperCase()));
+    }
+  } catch {
+    // Fallback if runtime lacks Intl.supportedValuesOf
+  }
+  return null;
+})();
+
+export function isValidIsoCurrencyCode(value?: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const upper = value.trim().toUpperCase();
+  if (!THREE_LETTER_CODE.test(upper)) return false;
+  if (SUPPORTED_ISO_CODES) return SUPPORTED_ISO_CODES.has(upper);
+  try {
+    new Intl.NumberFormat('en-US', { style: 'currency', currency: upper });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveIsoSymbol(code: string): string {
+  const upper = code.trim().toUpperCase();
+  const preset = CURRENCY_OPTIONS.find((c) => c.code === upper);
+  if (preset) return preset.symbol;
+  try {
+    const parts = new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: upper,
+      currencyDisplay: 'narrowSymbol',
+    }).formatToParts(0);
+    const part = parts.find((p) => p.type === 'currency')?.value?.trim();
+    if (part) return part;
+  } catch {
+    // Fallback below
+  }
+  return upper;
+}
+
+export function getCurrencyLabel(code: string): string {
+  const upper = code.trim().toUpperCase();
+  const preset = CURRENCY_OPTIONS.find((c) => c.code === upper);
+  if (preset) return preset.label;
+  try {
+    const DisplayNamesCtor = (Intl as unknown as { DisplayNames?: new (locales: string[], opts: { type: string }) => { of: (c: string) => string | undefined } }).DisplayNames;
+    if (DisplayNamesCtor) {
+      const name = new DisplayNamesCtor(['en'], { type: 'currency' }).of(upper);
+      if (name && name.toUpperCase() !== upper) return `${upper} — ${name}`;
+    }
+  } catch {
+    // Ignore
+  }
+  return upper;
+}
+
+export function isPresetCurrency(code?: unknown): boolean {
+  const upper = String(code || '').trim().toUpperCase();
+  return CURRENCY_OPTIONS.some((c) => c.code === upper);
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -69,6 +135,15 @@ export function getCurrencyInfo(value?: unknown): CurrencyInfo | null {
 
   for (const currency of CURRENCY_OPTIONS) {
     if (currency.aliases.some((alias) => matchesAlias(text, alias))) return currency;
+  }
+
+  if (isValidIsoCurrencyCode(text)) {
+    return {
+      code: upper,
+      symbol: resolveIsoSymbol(upper),
+      label: getCurrencyLabel(upper),
+      aliases: [upper.toLowerCase()],
+    };
   }
   return null;
 }

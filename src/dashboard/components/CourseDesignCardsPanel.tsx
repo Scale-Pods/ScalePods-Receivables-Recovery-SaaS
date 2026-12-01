@@ -2,12 +2,13 @@ import React, { useMemo } from 'react';
 import { CalendarClock, Sparkles } from 'lucide-react';
 import Card, { type CardData } from '@/components/ui/course-design-cards';
 import type { Invoice, PaymentRecord } from '../types/dashboard';
-import { formatINR } from '../utils/formatters';
+import { formatMoney } from '../utils/formatters';
 import { isClosedInvoice } from '../utils/peakStats';
 
 interface CourseDesignCardsPanelProps {
   invoices: Invoice[];
   payments: PaymentRecord[];
+  currency?: string;
 }
 
 function parseDate(value?: string | null): Date | null {
@@ -73,7 +74,7 @@ function share(part: number, total: number): string {
   return `${(total > 0 ? (part / total) * 100 : 0).toFixed(1)}%`;
 }
 
-export function CourseDesignCardsPanel({ invoices, payments }: CourseDesignCardsPanelProps) {
+export function CourseDesignCardsPanel({ invoices, payments, currency = 'INR' }: CourseDesignCardsPanelProps) {
   const cards = useMemo<CardData[]>(() => {
     const activeInvoices = invoices.filter((invoice) => !isClosedInvoice(invoice));
     const activeTotal = activeInvoices.length;
@@ -116,7 +117,7 @@ export function CourseDesignCardsPanel({ invoices, payments }: CourseDesignCards
         colorClass: 'recovr-purple',
         date: formatCardDate(firstDate(promisedInvoices, (invoice) => invoice.promisedDate)),
         title: 'Promise tracker',
-        description: `${formatINR(sumAmount(promisedInvoices), { compact: true })} across ${promisedInvoices.length} customer promise${promisedInvoices.length === 1 ? '' : 's'}`,
+        description: `${formatMoney(sumAmount(promisedInvoices), currency, { compact: true })} across ${promisedInvoices.length} customer promise${promisedInvoices.length === 1 ? '' : 's'}`,
         progressPercent: share(promisedInvoices.length, activeTotal),
         progressValue: `${promisedInvoices.length}/${activeTotal}`,
         countdownText: `${promisedInvoices.length} tracked`,
@@ -128,7 +129,7 @@ export function CourseDesignCardsPanel({ invoices, payments }: CourseDesignCards
         colorClass: 'recovr-orange',
         date: formatCardDate(firstDate(flaggedInvoices, (invoice) => invoice.dueDate)),
         title: 'Disputes & tickets',
-        description: `${formatINR(sumAmount(flaggedInvoices), { compact: true })} across ${flaggedInvoices.length} flagged account${flaggedInvoices.length === 1 ? '' : 's'}`,
+        description: `${formatMoney(sumAmount(flaggedInvoices), currency, { compact: true })} across ${flaggedInvoices.length} flagged account${flaggedInvoices.length === 1 ? '' : 's'}`,
         progressPercent: share(flaggedInvoices.length, activeTotal),
         progressValue: `${flaggedInvoices.length}/${activeTotal}`,
         countdownText: `${flaggedInvoices.length} flagged`,
@@ -142,7 +143,7 @@ export function CourseDesignCardsPanel({ invoices, payments }: CourseDesignCards
           firstDate(proofReviewInvoices, (invoice) => invoice.proofFile?.uploadDate ?? invoice.dueDate)
         ),
         title: 'Proof verification',
-        description: `${formatINR(sumAmount(proofReviewInvoices), { compact: true })} awaiting review across ${proofReviewInvoices.length} case${proofReviewInvoices.length === 1 ? '' : 's'}`,
+        description: `${formatMoney(sumAmount(proofReviewInvoices), currency, { compact: true })} awaiting review across ${proofReviewInvoices.length} case${proofReviewInvoices.length === 1 ? '' : 's'}`,
         progressPercent: share(proofReviewInvoices.length, activeTotal),
         progressValue: `${proofReviewInvoices.length}/${activeTotal}`,
         countdownText: `${proofReviewInvoices.length} reviews`,
@@ -154,7 +155,7 @@ export function CourseDesignCardsPanel({ invoices, payments }: CourseDesignCards
         colorClass: 'recovr-slate',
         date: formatCardDate(firstDate(stageInvoices, (invoice) => invoice.dueDate)),
         title: 'Cadence stage',
-        description: `${formatINR(sumAmount(stageInvoices), { compact: true })} in ${targetStage} — the most advanced active stage`,
+        description: `${formatMoney(sumAmount(stageInvoices), currency, { compact: true })} in ${targetStage} — the most advanced active stage`,
         progressPercent: share(stageInvoices.length, activeTotal),
         progressValue: `${stageInvoices.length}/${activeTotal}`,
         countdownText: `${stageInvoices.length} in cadence`,
@@ -162,7 +163,7 @@ export function CourseDesignCardsPanel({ invoices, payments }: CourseDesignCards
         ...avatarsFor(stageInvoices),
       },
     ];
-  }, [invoices, payments]);
+  }, [invoices, payments, currency]);
 
   const queueCount = cards.length;
   const activeCount = invoices.filter((invoice) => !isClosedInvoice(invoice)).length;

@@ -139,13 +139,19 @@ function parseOutreachFlow(row: any, dueDate: string): OutreachFlow | undefined 
   };
 }
 
-export function recoveryRowToInvoice(row: any): Invoice {
+export function recoveryRowToInvoice(row: any, defaultCurrency = 'INR'): Invoice {
   const amount = Number(row.overdue_amount || row.debit || row.running_balance || 0);
   const invoiceNumber = row.bill_no || row.voucher_no || `INV-${row.id}`;
   const partyName = row.party_name || 'Valued Debtor';
   const customerEmail = row.email || '';
   const customerPhone = row.phone || '';
-  const currency = getCurrencySymbol(row.currency ?? row.currency_code ?? '₹', '₹');
+  const fallbackSymbol = getCurrencySymbol(defaultCurrency, '₹');
+  const rawDisplayCurrency =
+    (row.currency && /^[A-Z]{3}$/i.test(String(row.currency).trim()) ? row.currency : null) ??
+    row.currency_code ??
+    row.currency ??
+    fallbackSymbol;
+  const currency = getCurrencySymbol(rawDisplayCurrency, fallbackSymbol);
 
   // 1. Calculate Days Overdue & Due Date
   let daysOverdue = 0;
@@ -364,6 +370,19 @@ export function recoveryRowToInvoice(row: any): Invoice {
       ? detectedSeqType
       : recommendSequenceForRiskScore(riskScore);
 
+  const rawOrigCode =
+    (row.original_currency && /^[A-Z]{3}$/i.test(String(row.original_currency).trim())
+      ? row.original_currency
+      : null) ||
+    row.original_currency_code ||
+    row.original_currency;
+  const resolvedOrigCode = rawOrigCode ? getCurrencyCode(rawOrigCode, '') : '';
+  const resolvedOrigSymbol = resolvedOrigCode
+    ? getCurrencySymbol(resolvedOrigCode, resolvedOrigCode)
+    : row.original_currency
+      ? getCurrencySymbol(row.original_currency, String(row.original_currency))
+      : '';
+
   return {
     id: String(row.id),
     invoiceNumber,
@@ -374,6 +393,14 @@ export function recoveryRowToInvoice(row: any): Invoice {
     customerCompany: partyName,
     amount,
     currency,
+    ...(row.original_amount !== null && row.original_amount !== undefined && !isNaN(Number(row.original_amount))
+      ? { originalAmount: Number(row.original_amount) }
+      : {}),
+    ...(resolvedOrigSymbol ? { originalCurrency: resolvedOrigSymbol } : {}),
+    ...(resolvedOrigCode ? { originalCurrencyCode: resolvedOrigCode } : {}),
+    ...(row.fx_rate !== null && row.fx_rate !== undefined && !isNaN(Number(row.fx_rate))
+      ? { fxRate: Number(row.fx_rate) }
+      : {}),
     dueDate: dueDate || new Date().toISOString().split('T')[0],
     daysOverdue,
     bucket,
@@ -405,6 +432,11 @@ export function invoiceToRecoveryRow(
   const clientUid = user?.customer_uid || user?.id || extraProps.customer_uid || null;
   const clientEmail = (user?.email || extraProps.customer_email || '').toLowerCase().trim() || null;
   const clientName = user?.companyName || user?.name || extraProps.customer_name || null;
+  const currencyCode = getCurrencyCode(inv.currency, 'INR');
+  const originalCurrencyCode = getCurrencyCode(
+    inv.originalCurrencyCode || inv.originalCurrency || currencyCode,
+    currencyCode
+  );
 
   return {
     party_name: inv.customerCompany || inv.customerName,
@@ -412,9 +444,11 @@ export function invoiceToRecoveryRow(
     phone: inv.customerPhone,
     bill_no: inv.invoiceNumber,
     voucher_no: extraProps.voucher_no || `VCH-${inv.invoiceNumber}`,
-    currency: getCurrencySymbol(inv.currency, '₹'),
-    currency_code: getCurrencyCode(inv.currency),
+    currency: currencyCode,
     overdue_amount: String(inv.amount),
+    original_amount: String(inv.originalAmount ?? inv.amount),
+    original_currency: originalCurrencyCode,
+    fx_rate: inv.fxRate ?? null,
     running_balance: String(inv.amount),
     debit: String(inv.amount),
     credit: '0',
@@ -612,7 +646,8 @@ export interface DashboardDataResult {
 export async function loadDashboardData(
   userId: string,
   planTier: PlanTier = 'free',
-  userEmail?: string
+  userEmail?: string,
+  defaultCurrency = 'INR'
 ): Promise<DashboardDataResult> {
   const safeUserId = userId || 'local_user';
   const targetTable = getRecoveryTableName(planTier);
@@ -640,7 +675,7 @@ export async function loadDashboardData(
         console.warn(`[DashboardDb] Query on ${targetTable} notice:`, error);
       } else if (rows) {
         // Map rows directly to frontend models
-        const invoices = rows.map(recoveryRowToInvoice);
+        const invoices = rows.map((row) => recoveryRowToInvoice(row, defaultCurrency));
         const customers = recoveryRowsToCustomers(invoices);
         const focusItems = recoveryRowsToFocusItems(invoices, rows);
         const payments = recoveryRowsToPayments(rows);
@@ -706,6 +741,20 @@ export async function loadDashboardData(
   };
 }
 
+function extractMissingColumn(error: any): string | null {
+  if (!error) return null;
+  const msg = String(error.message || '');
+  const isMissingCol =
+    error.code === 'PGRST204' ||
+    error.code === '42703' ||
+    msg.toLowerCase().includes('column');
+  if (!isMissingCol) return null;
+  const match =
+    msg.match(/Could not find the '([^']+)' column/i) ||
+    msg.match(/column "([^"]+)"/i);
+  return match?.[1] || null;
+}
+
 /**
  * Adds a new invoice to the active tier's Supabase table tagged with the client identity
  */
@@ -733,13 +782,28 @@ export async function addInvoiceToDb(
   // 2. Insert into Supabase targetTable
   if (isSupabaseConfigured && supabase) {
     try {
-      const row = invoiceToRecoveryRow(invoice, {
+      const payload = invoiceToRecoveryRow(invoice, {
         customer_uid: safeUserId !== 'local_user' ? safeUserId : null,
         customer_email: normalizedEmail || null,
         customer_name: userName || null,
         plan_tier: planTier,
       });
-      const { data, error } = await supabase.from(targetTable).insert([row]).select().single();
+
+      let data: any = null;
+      let error: any = null;
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        const res = await supabase.from(targetTable).insert([payload]).select().single();
+        data = res.data;
+        error = res.error;
+        if (!error) break;
+        const missingCol = extractMissingColumn(error);
+        if (missingCol && missingCol in payload) {
+          delete payload[missingCol];
+          continue;
+        }
+        break;
+      }
+
       if (error) {
         console.error(`Failed to insert into ${targetTable}:`, error);
       } else if (data) {
@@ -779,27 +843,48 @@ export async function saveInvoiceInDb(
   // 2. Update in Supabase targetTable
   if (isSupabaseConfigured && supabase) {
     try {
+      const currencySymbol = getCurrencySymbol(invoice.currency, '₹');
+      const currencyCode = getCurrencyCode(invoice.currency);
       const updateData: Record<string, any> = {
         status: invoice.status === 'paid' ? 'Paid' : invoice.status === 'paused' ? 'Paused' : 'Active',
         current_stage: invoice.currentStage,
         next_action: invoice.nextScheduledStep,
+        currency: currencySymbol,
+        currency_code: currencyCode,
         overdue_amount: String(invoice.amount),
+        ...(invoice.originalAmount !== undefined ? { original_amount: String(invoice.originalAmount) } : {}),
+        ...(invoice.originalCurrency ? { original_currency: invoice.originalCurrency } : {}),
+        ...(invoice.originalCurrencyCode ? { original_currency_code: invoice.originalCurrencyCode } : {}),
+        ...(invoice.fxRate !== undefined ? { fx_rate: invoice.fxRate } : {}),
+        ...(invoice.status === 'paid' ? { Final_Amount: String(invoice.amount) } : {}),
         updated_at: new Date().toISOString(),
       };
       if (safeUserId !== 'local_user') {
         updateData.customer_uid = safeUserId;
       }
 
-      if (!isNaN(Number(invoice.id))) {
-        await supabase.from(targetTable).update(updateData).eq('id', Number(invoice.id));
-      } else {
-        let q = supabase.from(targetTable).update(updateData).eq('bill_no', invoice.invoiceNumber);
-        if (safeUserId !== 'local_user') {
-          q = q.eq('customer_uid', safeUserId);
-        } else if (normalizedEmail) {
-          q = q.ilike('customer_email', normalizedEmail);
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        let error: any = null;
+        if (!isNaN(Number(invoice.id))) {
+          const res = await supabase.from(targetTable).update(updateData).eq('id', Number(invoice.id));
+          error = res.error;
+        } else {
+          let q = supabase.from(targetTable).update(updateData).eq('bill_no', invoice.invoiceNumber);
+          if (safeUserId !== 'local_user') {
+            q = q.eq('customer_uid', safeUserId);
+          } else if (normalizedEmail) {
+            q = q.ilike('customer_email', normalizedEmail);
+          }
+          const res = await q;
+          error = res.error;
         }
-        await q;
+        if (!error) break;
+        const missingCol = extractMissingColumn(error);
+        if (missingCol && missingCol in updateData) {
+          delete updateData[missingCol];
+          continue;
+        }
+        break;
       }
     } catch (err) {
       console.warn(`Supabase update error on ${targetTable}:`, err);

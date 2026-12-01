@@ -2,6 +2,7 @@ import { createClient } from '@supabase/supabase-js';
 import { UserAccount, PlanTierType, UserRole, STORAGE_KEY_USER, STORAGE_KEY_USERS_DB } from '../types/auth';
 import { hashPassword, verifyPassword } from './security';
 import { validateWorkEmail, getTierSeatLimit, getHighestTier } from './workEmailValidator';
+import { getCurrencyCode } from './currency';
 
 // 1. Read Supabase credentials from Vite environment variables (.env)
 // Supports both VITE_ prefixed and standard SUPABASE_ prefixed variables
@@ -114,9 +115,11 @@ export async function signUpUser(params: {
   fullName: string;
   companyName: string;
   companyLogo?: string | null;
+  currency?: string;
   role?: UserRole;
 }): Promise<{ account: UserAccount | null; error: string | null }> {
-  const { email, password, fullName, companyName, companyLogo, role = 'client' } = params;
+  const { email, password, fullName, companyName, companyLogo, currency, role = 'client' } = params;
+  const normalizedCurrency = getCurrencyCode(currency, 'INR');
   const normalizedEmail = email.trim().toLowerCase();
 
   // Phase 1: Work Email Validation (Filtering Out Personal / Disposable Emails)
@@ -195,32 +198,43 @@ export async function signUpUser(params: {
         Tier: assignedTier,
         companyName: companyName,
         companyLogo: companyLogo || null,
+        currency: normalizedCurrency,
         Role: initialRole,
       };
 
       let createdRow: any = null;
       let insertError: any = null;
 
-      const firstAttempt = await supabase
-        .from('Credentials')
-        .insert([insertPayload])
-        .select()
-        .single();
-
-      createdRow = firstAttempt.data;
-      insertError = firstAttempt.error;
-
-      // Graceful fallback if the "Role" or "role" column has not been added to Credentials table yet
-      if (insertError && (insertError.message?.toLowerCase().includes('column "role"') || insertError.code === '42703')) {
-        delete insertPayload.Role;
-        delete insertPayload.role;
-        const retryAttempt = await supabase
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const res = await supabase
           .from('Credentials')
           .insert([insertPayload])
           .select()
           .single();
-        createdRow = retryAttempt.data;
-        insertError = retryAttempt.error;
+
+        createdRow = res.data;
+        insertError = res.error;
+        if (!insertError) break;
+
+        const msg = (insertError.message || '').toLowerCase();
+        const isMissingCol =
+          insertError.code === '42703' ||
+          insertError.code === 'PGRST204' ||
+          msg.includes('column');
+        if (!isMissingCol) break;
+
+        let stripped = false;
+        if (msg.includes('role') && ('Role' in insertPayload || 'role' in insertPayload)) {
+          delete insertPayload.Role;
+          delete insertPayload.role;
+          stripped = true;
+        }
+        if (msg.includes('currency') && ('currency' in insertPayload || 'Currency' in insertPayload)) {
+          delete insertPayload.currency;
+          delete insertPayload.Currency;
+          stripped = true;
+        }
+        if (!stripped) break;
       }
 
       if (insertError) {
@@ -252,6 +266,7 @@ export async function signUpUser(params: {
         companyLogo: createdRow.companyLogo || undefined,
         planTier: ((createdRow.Tier ?? createdRow.tier)?.toLowerCase() || 'free') as PlanTierType,
         billingCycle: 'monthly',
+        currency: getCurrencyCode(createdRow.currency ?? createdRow.Currency ?? normalizedCurrency, 'INR'),
         role: assignedRole,
         isOwner: isOrgOwner || assignedRole === 'owner',
         domain: rootDomain,
@@ -311,6 +326,7 @@ export async function signUpUser(params: {
       companyLogo: companyLogo || undefined,
       planTier: assignedTier,
       billingCycle: 'monthly',
+      currency: normalizedCurrency,
       role: assignedRole,
       isOwner: isOrgOwner,
       domain: rootDomain,
@@ -388,6 +404,7 @@ export async function signInUser(params: {
         companyLogo: userRow.companyLogo || undefined,
         planTier: ((userRow.Tier ?? userRow.tier)?.toLowerCase() || 'free') as PlanTierType,
         billingCycle: 'monthly',
+        currency: getCurrencyCode(userRow.currency ?? userRow.Currency, 'INR'),
         role: assignedRole,
         createdAt: userRow.created_at || new Date().toISOString(),
       };
@@ -432,6 +449,7 @@ export async function signInUser(params: {
       companyLogo: userRecord.companyLogo || undefined,
       planTier: userRecord.planTier || 'free',
       billingCycle: userRecord.billingCycle || 'monthly',
+      currency: getCurrencyCode(userRecord.currency, 'INR'),
       role: assignedRole,
       createdAt: userRecord.createdAt,
     };
@@ -489,6 +507,7 @@ function accountFromGoogleCredentialRow(row: any, fallbackEmail: string): UserAc
     companyLogo: row.companyLogo || row.company_logo || undefined,
     planTier: ((row.Tier ?? row.tier)?.toLowerCase() || 'free') as PlanTierType,
     billingCycle: row.billingCycle || 'monthly',
+    currency: getCurrencyCode(row.currency ?? row.Currency, 'INR'),
     role: assignedRole,
     isOwner: assignedRole === 'owner',
     domain,
@@ -568,6 +587,7 @@ export async function signInWithGoogleUser(params: {
         companyLogo: existing.companyLogo,
         planTier: existing.planTier || 'free',
         billingCycle: existing.billingCycle || 'monthly',
+        currency: getCurrencyCode(existing.currency, 'INR'),
         role: existing.role || 'client',
         createdAt: existing.createdAt || new Date().toISOString(),
       };
@@ -651,6 +671,7 @@ export interface RemoteAccountState {
   companyName: string | null;
   companyLogo: string | null;
   connectedEmail: string | null;
+  currency: string | null;
   planExpiresAt: string | null;
 }
 
@@ -669,6 +690,7 @@ export async function fetchRemoteAccountState(
       value === undefined || value === null || String(value).trim() === ''
         ? null
         : String(value);
+    const rawCurrency = text(row?.currency ?? row?.Currency);
     return {
       tier: planTiers.includes(tierValue) ? tierValue : null,
       uid: rawUid !== undefined && rawUid !== null ? String(rawUid) : null,
@@ -676,6 +698,7 @@ export async function fetchRemoteAccountState(
       companyName: text(row?.companyName ?? row?.company_name),
       companyLogo: text(row?.companyLogo ?? row?.company_logo),
       connectedEmail: text(row?.connected_email ?? row?.ConnectedEmail),
+      currency: rawCurrency ? getCurrencyCode(rawCurrency, 'INR') : null,
       planExpiresAt: text(
         row?.plan_expires_at ??
         row?.PlanExpiresAt ??
@@ -840,12 +863,13 @@ export async function updatePlanTierInSupabase(
  */
 export async function updateUserProfileInSupabase(
   user: UserAccount,
-  patch: { name: string; companyName: string; companyLogo?: string | null }
+  patch: { name: string; companyName: string; companyLogo?: string | null; currency?: string }
 ): Promise<{ account: UserAccount; error: string | null }> {
   const cleanEmail = (user.email || '').trim().toLowerCase();
   const name = patch.name.trim();
   const companyName = patch.companyName.trim();
   const logo = patch.companyLogo ?? '';
+  const currency = patch.currency ? getCurrencyCode(patch.currency, 'INR') : undefined;
 
   if (!name || !companyName) {
     return { account: user, error: 'Name and company name are required.' };
@@ -854,12 +878,23 @@ export async function updateUserProfileInSupabase(
   if (isSupabaseConfigured && supabase) {
     // Different deployments use different capitalisation for these columns.
     // Try a full payload first, then progressively simpler variants.
-    const payloads = [
-      { Name: name, companyName, companyLogo: logo },
-      { name, company_name: companyName, company_logo: logo },
-      { Name: name, companyName },
-      { name, company_name: companyName },
-    ];
+    const payloads = currency
+      ? [
+          { Name: name, companyName, companyLogo: logo, currency },
+          { name, company_name: companyName, company_logo: logo, currency },
+          { Name: name, companyName, currency },
+          { name, company_name: companyName, currency },
+          { Name: name, companyName, companyLogo: logo },
+          { name, company_name: companyName, company_logo: logo },
+          { Name: name, companyName },
+          { name, company_name: companyName },
+        ]
+      : [
+          { Name: name, companyName, companyLogo: logo },
+          { name, company_name: companyName, company_logo: logo },
+          { Name: name, companyName },
+          { name, company_name: companyName },
+        ];
 
     const filters: Array<{ column: string; operator: 'eq' | 'ilike'; value: string | number }> = [];
     if (cleanEmail) filters.push({ column: 'Email', operator: 'ilike', value: cleanEmail });
@@ -908,6 +943,7 @@ export async function updateUserProfileInSupabase(
     name,
     companyName,
     companyLogo: logo || undefined,
+    ...(currency ? { currency } : {}),
   };
 
   try {

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarClock, ShieldCheck } from 'lucide-react';
 import PeakChart from '@/components/ui/peak-chart';
 import type { Invoice, PaymentRecord } from '../types/dashboard';
-import { formatINR } from '../utils/formatters';
+import { formatMoney } from '../utils/formatters';
 import {
   buildReceivableInsights,
   scaleCurrencyValue,
@@ -13,6 +13,7 @@ import {
 interface PeakStatsPanelProps {
   invoices: Invoice[];
   payments: PaymentRecord[];
+  currency?: string;
 }
 
 const PERIODS = ['Weekly', 'Monthly', 'Yearly'];
@@ -36,12 +37,12 @@ function peakBucket(series: PeakSeries): { amount: number; label: string } {
 }
 
 /** Graph readouts never show more than two decimal places. */
-function formatGraphValue(value: number): string {
+function formatGraphValue(value: number, currency = 'INR'): string {
   const rounded = Math.round((Number(value) || 0) * 100) / 100;
-  return formatINR(rounded, { compact: true });
+  return formatMoney(rounded, currency, { compact: true });
 }
 
-export function PeakStatsPanel({ invoices, payments }: PeakStatsPanelProps) {
+export function PeakStatsPanel({ invoices, payments, currency = 'INR' }: PeakStatsPanelProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [chartWidth, setChartWidth] = useState(320);
   const [period, setPeriod] = useState<PeakPeriod>('Monthly');
@@ -93,6 +94,8 @@ export function PeakStatsPanel({ invoices, payments }: PeakStatsPanelProps) {
   const settlementAnchorLabel = formatAnchorLabel(insights.settlementAnchorDate);
   const periodLabel = period.toLowerCase();
 
+  const formatPeakAmount = (val: number) => formatGraphValue(val, currency);
+
   return (
     <section
       aria-label="Due date and recovery distribution"
@@ -142,7 +145,7 @@ export function PeakStatsPanel({ invoices, payments }: PeakStatsPanelProps) {
           updatedText={`Due-date view · ${anchorLabel}`}
           infoText={`Source: invoice due dates from the logged-in account's ledger. Headline is the largest single ${periodLabel} bucket of open invoice value, not the outstanding total shown above.`}
           trend="none"
-          formatValue={formatGraphValue}
+          formatValue={formatPeakAmount}
         />
         <PeakChart
           width={chartWidth}
@@ -160,7 +163,7 @@ export function PeakStatsPanel({ invoices, payments }: PeakStatsPanelProps) {
           updatedText={`Closed by due date · ${anchorLabel}`}
           infoText={`Source: invoices marked paid or Done, grouped by their original due date. Headline is the largest single ${periodLabel} bucket of closed invoice value, not the closed total shown above.`}
           trend={insights.closedAmount > 0 ? 'up' : 'none'}
-          formatValue={formatGraphValue}
+          formatValue={formatPeakAmount}
         />
         <PeakChart
           width={chartWidth}
@@ -178,7 +181,7 @@ export function PeakStatsPanel({ invoices, payments }: PeakStatsPanelProps) {
           updatedText="Amount by days overdue"
           infoText={`Source: due date and daysOverdue on active ledger invoices. Headline is the largest ${periodLabel} ageing band; the overdue total is shown in the KPI card above.`}
           trend="none"
-          formatValue={formatGraphValue}
+          formatValue={formatPeakAmount}
         />
         <PeakChart
           width={chartWidth}
@@ -196,7 +199,7 @@ export function PeakStatsPanel({ invoices, payments }: PeakStatsPanelProps) {
           updatedText={`Settled by date · ${settlementAnchorLabel}`}
           infoText={`Source: payment records with status = verified and their settledAt date. Headline is the largest ${periodLabel} settlement bucket; pending proofs are counted separately.`}
           trend={insights.verifiedPaymentsAmount > 0 ? 'up' : 'none'}
-          formatValue={formatGraphValue}
+          formatValue={formatPeakAmount}
         />
       </div>
     </section>

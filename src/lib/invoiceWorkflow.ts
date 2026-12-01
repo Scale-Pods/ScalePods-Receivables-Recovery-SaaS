@@ -24,6 +24,12 @@ export interface ExtractedInvoiceDraft {
   currency?: string | null;
   /** ISO 4217 code detected from the invoice (for example INR, USD, EUR). */
   currency_code?: string | null;
+  original_currency?: string | null;
+  original_currency_code?: string | null;
+  original_amount?: number | null;
+  fx_rate?: number | null;
+  fx_source?: string | null;
+  fx_updated_at?: string | null;
   overdue_amount: number | null;
   running_balance: number | null;
   debit: number | null;
@@ -129,6 +135,7 @@ export interface InvoiceExtractionRequest {
   userTier: string;
   userName?: string;
   userCompany?: string;
+  userCurrency?: string;
   cycleStartedDate?: string | null;
   sequence?: unknown[];
   totalDays?: number;

@@ -4,6 +4,7 @@ import {
   addDaysToDate,
   buildRecoveryRow,
   buildStartTodaySchedule,
+  convertExtractedCurrency,
   dueIsTodayOrPast,
   findDuplicate,
   findDuplicateStrict,
@@ -18,6 +19,7 @@ import {
   normalizeSequence,
   parsePaymentTermsDays,
 } from '../server/invoiceWorkflow.js';
+import { convertAmountWithRates } from '../server/fxRates.js';
 import {
   computeDeterministicRisk,
   computeOverdueStatus,
@@ -622,4 +624,66 @@ test('risk tier and sequence recommendations map consistently across thresholds'
   const computed = computeOverdueStatus({ due_date: '2026-11-20' }, '2026-12-01');
   assert.equal(computed.overdueDays, 11);
   assert.equal(computed.daysUntilDue, 0);
+});
+
+test('normalizeCurrency accepts unlisted ISO 4217 codes while rejecting non-currency strings', () => {
+  const nzd = normalizeCurrency('NZD');
+  assert.equal(nzd?.code, 'NZD');
+  assert.ok(Boolean(nzd?.symbol));
+
+  const brl = normalizeCurrency('brl');
+  assert.equal(brl?.code, 'BRL');
+
+  assert.equal(normalizeCurrency('unknown'), null);
+  assert.equal(normalizeCurrency('ZZZ'), null);
+});
+
+test('convertAmountWithRates and convertExtractedCurrency convert USD invoices to user currency', async () => {
+  const rates = { USD: 1, INR: 86.5, EUR: 0.92, NZD: 1.7 };
+  const direct = convertAmountWithRates(100, 'USD', 'INR', rates);
+  assert.equal(direct.converted, true);
+  assert.equal(direct.amount, 8650);
+  assert.equal(direct.rate, 86.5);
+
+  const extracted = normalizeExtracted({
+    currency: 'USD',
+    Final_Amount: 1000,
+    overdue_amount: 1000,
+    running_balance: 1000,
+    debit: 1000,
+    credit: 0,
+    summary: 'Total $1,000 USD',
+  });
+
+  const converted = await convertExtractedCurrency(extracted, 'INR', { rates, rateSource: 'live' });
+  assert.equal(converted.currency_code, 'INR');
+  assert.equal(converted.currency, '₹');
+  assert.equal(converted.overdue_amount, 86500);
+  assert.equal(converted.Final_Amount, 86500);
+  assert.equal(converted.original_currency_code, 'USD');
+  assert.equal(converted.original_amount, 1000);
+  assert.equal(converted.fx_rate, 86.5);
+
+  const unchanged = await convertExtractedCurrency(converted, 'INR', { rates, rateSource: 'live' });
+  assert.equal(unchanged.overdue_amount, 86500);
+
+  const schedule = generateSchedule(
+    normalizeSequence([{ day: 1, stage: 'Friendly', channels: ['email'], headline: 'Day 1 Reminder' }]),
+    '2024-06-12'
+  );
+  const row = buildRecoveryRow({
+    extracted: converted,
+    context: { userEmail: 'owner@scalepods.co', userTier: 'growth' },
+    sequenceInfo: { source: 'Credentials', tier: 'growth' },
+    schedule,
+    risk: { risk_score: 70, risk_reason: 'fx' },
+    startDate: '2024-06-12',
+  });
+  assert.equal(row.overdue_amount, '86500');
+  assert.equal(row.currency, 'INR');
+  assert.equal('currency_code' in row, false);
+  assert.equal(row.original_amount, '1000');
+  assert.equal(row.original_currency, 'USD');
+  assert.equal('original_currency_code' in row, false);
+  assert.equal(row.fx_rate, 86.5);
 });

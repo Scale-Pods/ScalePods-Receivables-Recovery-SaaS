@@ -22,6 +22,7 @@ import {
   OutreachFlow
 } from '../types/dashboard';
 import { formatMoney } from '../utils/formatters';
+import { getCurrencyCode } from '../../lib/currency';
 import { CompanyAvatar } from './CompanyAvatar';
 import { InvoiceOutreachFlow } from './InvoiceOutreachFlow';
 import { readStoredSequence } from '../../lib/invoiceWorkflow';
@@ -202,6 +203,13 @@ export const TimelineDrawer: React.FC<TimelineDrawerProps> = ({
                 <div className="text-2xl font-bold font-mono text-zinc-900 dark:text-white tabular-nums">
                   {formatMoney(invoice.amount, invoice.currency)}
                 </div>
+                {invoice.originalAmount !== undefined &&
+                  invoice.originalCurrencyCode &&
+                  getCurrencyCode(invoice.currency) !== invoice.originalCurrencyCode && (
+                    <div className="text-[11px] font-mono text-purple-600 dark:text-purple-300 mt-0.5">
+                      Reminder bills debtor: {formatMoney(invoice.originalAmount, invoice.originalCurrencyCode)} ({invoice.originalCurrencyCode})
+                    </div>
+                  )}
                 <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
                   Due {invoice.dueDate} • <strong className="text-rose-600 dark:text-rose-400 font-semibold">{invoice.daysOverdue} days overdue</strong>
                 </div>

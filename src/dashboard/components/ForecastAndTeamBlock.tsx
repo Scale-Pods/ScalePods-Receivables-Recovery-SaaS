@@ -9,17 +9,19 @@ import {
 } from 'lucide-react';
 import { CashForecastWeek, PlanTier } from '../types/dashboard';
 import { mockMonthlyRecoveryReport } from '../data/mockData';
-import { formatINR } from '../utils/formatters';
+import { formatMoney } from '../utils/formatters';
 
 interface ForecastAndTeamBlockProps {
   forecast: CashForecastWeek[];
   planTier: PlanTier;
+  currency?: string;
   onUpgradePrompt: () => void;
 }
 
 export const ForecastAndTeamBlock: React.FC<ForecastAndTeamBlockProps> = ({
   forecast,
   planTier,
+  currency = 'INR',
   onUpgradePrompt,
 }) => {
   const isLockedGrowth = planTier === 'free' || planTier === 'basic';
@@ -96,7 +98,7 @@ export const ForecastAndTeamBlock: React.FC<ForecastAndTeamBlockProps> = ({
               4-Week Projected Inflow
             </div>
             <div className="text-xl font-bold font-mono text-zinc-900 dark:text-white mt-1 tabular-nums">
-              {formatINR(totalForecastAmount)}
+              {formatMoney(totalForecastAmount, currency)}
             </div>
             <div className="text-[11px] text-zinc-500 mt-1 flex items-center gap-1">
               <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{totalSettlementsExpected} settlements</span>
@@ -109,7 +111,7 @@ export const ForecastAndTeamBlock: React.FC<ForecastAndTeamBlockProps> = ({
               Confidence-Weighted Cash
             </div>
             <div className="text-xl font-bold font-mono text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums">
-              {formatINR(Math.round(weightedForecast))}
+              {formatMoney(Math.round(weightedForecast), currency)}
             </div>
             <div className="text-[11px] text-zinc-500 mt-1">
               {avgConfidence}% weighted probability
@@ -121,7 +123,7 @@ export const ForecastAndTeamBlock: React.FC<ForecastAndTeamBlockProps> = ({
               Peak Month Velocity
             </div>
             <div className="text-xl font-bold font-mono text-zinc-900 dark:text-white mt-1 tabular-nums">
-              ₹9,24,000
+              {formatMoney(924000, currency)}
             </div>
             <div className="text-[11px] text-zinc-500 mt-1">
               October (78.4% collection rate)
@@ -136,7 +138,7 @@ export const ForecastAndTeamBlock: React.FC<ForecastAndTeamBlockProps> = ({
               94.2%
             </div>
             <div className="text-[11px] text-zinc-500 mt-1">
-              Historical variance ±₹18.4K
+              Historical variance ±{formatMoney(18400, currency, { compact: true })}
             </div>
           </div>
         </div>
@@ -151,7 +153,7 @@ export const ForecastAndTeamBlock: React.FC<ForecastAndTeamBlockProps> = ({
               </span>
             </div>
             <span className="text-xs font-mono font-semibold text-emerald-600 dark:text-emerald-400">
-              Total Inflow: {formatINR(totalForecastAmount)}
+              Total Inflow: {formatMoney(totalForecastAmount, currency)}
             </span>
           </div>
 
@@ -183,7 +185,7 @@ export const ForecastAndTeamBlock: React.FC<ForecastAndTeamBlockProps> = ({
                     {/* Projected Amount */}
                     <div className="my-3">
                       <div className="text-xl font-bold font-mono tracking-tight text-zinc-900 dark:text-white tabular-nums">
-                        {formatINR(fc.projectedAmount)}
+                        {formatMoney(fc.projectedAmount, currency)}
                       </div>
                       <div className="text-[11px] text-zinc-500 dark:text-zinc-400 font-mono mt-0.5">
                         {fc.invoicesCount} expected settlements
@@ -227,7 +229,7 @@ export const ForecastAndTeamBlock: React.FC<ForecastAndTeamBlockProps> = ({
             <div className="flex items-center gap-2">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-mono bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 font-semibold">
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                October Record: ₹9,24,000 (78.4%)
+                October Record: {formatMoney(924000, currency)} (78.4%)
               </span>
             </div>
           </div>
@@ -243,7 +245,7 @@ export const ForecastAndTeamBlock: React.FC<ForecastAndTeamBlockProps> = ({
                 <div key={m.month} className="flex flex-col items-center">
                   {/* Amount Label */}
                   <div className="text-xs font-bold font-mono text-zinc-900 dark:text-white tabular-nums mb-2">
-                    ₹{(m.recovered / 100000).toFixed(1)}L
+                    {formatMoney(m.recovered, currency, { compact: true })}
                   </div>
 
                   {/* Bar Track */}

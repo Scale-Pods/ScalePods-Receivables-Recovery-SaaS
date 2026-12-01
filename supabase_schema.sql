@@ -261,8 +261,10 @@ create index if not exists idx_user_email_integrations_customer on public.user_e
 -- 6.6 Credentials Table Migration
 -- Adds connected_email to track the active outreach mailbox directly on the user's Credentials record
 -- Adds Sequence so the approval workflow can generate dates from the saved cadence.
+-- Adds currency to store the account's preferred ISO currency code (e.g. INR, USD, EUR).
 alter table public."Credentials" add column if not exists connected_email text;
 alter table public."Credentials" add column if not exists "Sequence" text;
+alter table public."Credentials" add column if not exists currency text not null default 'INR';
 
 -- 6.6.1 One-time password reset links
 -- Only the SHA-256 hash of the emailed token is stored here. Serverless reset
@@ -298,9 +300,11 @@ create table if not exists public.recovery_outreach (
   bill_no text,
   voucher_no text,
   transaction_date date,
-  currency text not null default '₹',
-  currency_code text not null default 'INR',
+  currency text not null default 'INR',
   overdue_amount numeric,
+  original_amount numeric,
+  original_currency text,
+  fx_rate numeric,
   running_balance numeric,
   debit numeric,
   credit numeric,
@@ -337,9 +341,11 @@ create table if not exists public.recovery_outreach (
 -- Existing installs that already created recovery_outreach get the approval flag too.
 alter table public.recovery_outreach add column if not exists "Escalation" text;
 
--- Currency detected during invoice extraction (never assumed to be INR).
-alter table public.recovery_outreach add column if not exists currency text not null default '₹';
-alter table public.recovery_outreach add column if not exists currency_code text not null default 'INR';
+-- Currency ISO codes stored on invoices (consistent with Credentials.currency; never assumed to be INR).
+alter table public.recovery_outreach add column if not exists currency text not null default 'INR';
+alter table public.recovery_outreach add column if not exists original_amount numeric;
+alter table public.recovery_outreach add column if not exists original_currency text;
+alter table public.recovery_outreach add column if not exists fx_rate numeric;
 
 -- Payment mode and optional note captured when an invoice is marked paid.
 alter table public.recovery_outreach add column if not exists "Type" text;

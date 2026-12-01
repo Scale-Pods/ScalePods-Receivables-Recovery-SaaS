@@ -1,0 +1,156 @@
+/**
+ * Client-side real-time exchange rate fetcher and conversion utility.
+ * Calls /api/exchange-rates first, with direct public API & baseline fallbacks.
+ */
+
+import { getCurrencyCode } from './currency';
+
+export interface ExchangeRatesSnapshot {
+  base: string;
+  rates: Record<string, number>;
+  source: 'live' | 'fallback';
+  provider?: string;
+  updatedAt: string;
+}
+
+const CLIENT_CACHE_TTL_MS = 10 * 60 * 1000;
+
+const BASELINE_USD_RATES: Record<string, number> = {
+  USD: 1,
+  INR: 85,
+  EUR: 0.92,
+  GBP: 0.79,
+  AED: 3.67,
+  SAR: 3.75,
+  SGD: 1.34,
+  AUD: 1.53,
+  CAD: 1.39,
+  JPY: 152,
+  CNY: 7.24,
+  CHF: 0.88,
+  HKD: 7.78,
+  MYR: 4.42,
+  NZD: 1.68,
+  BRL: 5.8,
+  ZAR: 18.1,
+};
+
+let clientCache: { snapshot: ExchangeRatesSnapshot; fetchedAt: number } | null = null;
+
+export async function fetchLiveExchangeRates(forceRefresh = false): Promise<ExchangeRatesSnapshot> {
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    clientCache &&
+    now - clientCache.fetchedAt < CLIENT_CACHE_TTL_MS &&
+    clientCache.snapshot.source === 'live'
+  ) {
+    return clientCache.snapshot;
+  }
+
+  // 1. Server endpoint (/api/exchange-rates)
+  try {
+    const res = await fetch(forceRefresh ? '/api/exchange-rates?refresh=1' : '/api/exchange-rates', {
+      headers: { Accept: 'application/json' },
+    });
+    if (res.ok) {
+      const json = await res.json();
+      if (json?.rates && typeof json.rates === 'object') {
+        const snapshot: ExchangeRatesSnapshot = {
+          base: json.base || 'USD',
+          rates: json.rates,
+          source: json.source === 'live' ? 'live' : 'fallback',
+          provider: json.provider,
+          updatedAt: json.updatedAt || new Date().toISOString(),
+        };
+        if (snapshot.source === 'live') {
+          clientCache = { snapshot, fetchedAt: now };
+        }
+        return snapshot;
+      }
+    }
+  } catch {
+    // Fall through to direct browser fetch
+  }
+
+  // 2. Direct browser fallback to open.er-api.com
+  try {
+    const res = await fetch('https://open.er-api.com/v6/latest/USD', {
+      headers: { Accept: 'application/json' },
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.rates && typeof data.rates === 'object') {
+        const snapshot: ExchangeRatesSnapshot = {
+          base: 'USD',
+          rates: data.rates,
+          source: 'live',
+          provider: 'open.er-api.com',
+          updatedAt: data.time_last_update_utc || new Date().toISOString(),
+        };
+        clientCache = { snapshot, fetchedAt: now };
+        return snapshot;
+      }
+    }
+  } catch {
+    // Fall through to baseline
+  }
+
+  if (clientCache) return clientCache.snapshot;
+
+  return {
+    base: 'USD',
+    rates: { ...BASELINE_USD_RATES },
+    source: 'fallback',
+    provider: 'baseline',
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function getFxRate(
+  fromCurrency: unknown,
+  toCurrency: unknown,
+  rates: Record<string, number>
+): number | null {
+  const fromCode = getCurrencyCode(fromCurrency, '');
+  const toCode = getCurrencyCode(toCurrency, '');
+  if (!fromCode || !toCode) return null;
+  if (fromCode === toCode) return 1;
+
+  const rFrom = Number(rates[fromCode]);
+  const rTo = Number(rates[toCode]);
+  if (!Number.isFinite(rFrom) || rFrom <= 0 || !Number.isFinite(rTo) || rTo <= 0) {
+    return null;
+  }
+  return rTo / rFrom;
+}
+
+export function convertCurrencyAmount(
+  amount: number,
+  fromCurrency: unknown,
+  toCurrency: unknown,
+  rates: Record<string, number>
+): { amount: number; rate: number; converted: boolean; fromCode: string; toCode: string } {
+  const fromCode = getCurrencyCode(fromCurrency, 'INR');
+  const toCode = getCurrencyCode(toCurrency, 'INR');
+  if (!Number.isFinite(amount)) {
+    return { amount: 0, rate: 1, converted: false, fromCode, toCode };
+  }
+  if (fromCode === toCode) {
+    return { amount, rate: 1, converted: false, fromCode, toCode };
+  }
+
+  const rate = getFxRate(fromCode, toCode, rates);
+  if (rate === null) {
+    return { amount, rate: 1, converted: false, fromCode, toCode };
+  }
+
+  const convertedAmount = Math.round((amount * rate + Number.EPSILON) * 100) / 100;
+  return {
+    amount: convertedAmount,
+    rate,
+    converted: true,
+    fromCode,
+    toCode,
+  };
+}

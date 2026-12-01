@@ -734,6 +734,26 @@
   color: #f4f4f5;
 }
 
+.intake-field-control input.intake-iso-input {
+  height: 26px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(113, 113, 122, 0.35);
+  background: #ffffff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  text-transform: uppercase;
+}
+
+.dark .intake-field-control input.intake-iso-input {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: #18181b;
+}
+
+.intake-field-control input.intake-iso-input:focus {
+  border-color: rgba(124, 58, 237, 0.7);
+}
+
 .intake-field-control input::placeholder {
   color: #a1a1aa;
   font-style: normal;

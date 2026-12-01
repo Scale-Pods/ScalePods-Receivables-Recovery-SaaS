@@ -10,12 +10,13 @@ import {
   ArrowUpRight
 } from 'lucide-react';
 import { ChannelPerformance, PlanTier } from '../types/dashboard';
-import { formatINR } from '../utils/formatters';
+import { formatMoney } from '../utils/formatters';
 import WhatsAppLogo from '../../components/WhatsAppLogo';
 
 interface StagesAndChannelsBlockProps {
   channels: ChannelPerformance[];
   planTier: PlanTier;
+  currency?: string;
   onUpgradePrompt: () => void;
   onFilterByStage?: (stage: string) => void;
 }
@@ -23,6 +24,7 @@ interface StagesAndChannelsBlockProps {
 export const StagesAndChannelsBlock: React.FC<StagesAndChannelsBlockProps> = ({
   channels,
   planTier,
+  currency = 'INR',
   onUpgradePrompt,
   onFilterByStage,
 }) => {
@@ -181,7 +183,7 @@ export const StagesAndChannelsBlock: React.FC<StagesAndChannelsBlockProps> = ({
                     </div>
 
                     <div className="text-base font-bold text-zinc-900 dark:text-white font-mono tabular-nums">
-                      {formatINR(stg.amount)}
+                      {formatMoney(stg.amount, currency)}
                     </div>
 
                     <p className="text-[10px] text-zinc-500 dark:text-zinc-400 mt-1 line-clamp-2 leading-relaxed">
@@ -221,7 +223,7 @@ export const StagesAndChannelsBlock: React.FC<StagesAndChannelsBlockProps> = ({
               </p>
             </div>
             <span className="text-xs font-mono font-semibold text-emerald-600 dark:text-emerald-400">
-              Total Yield: ₹9,24,000
+              Total Yield: {formatMoney(924000, currency)}
             </span>
           </div>
 
@@ -249,7 +251,7 @@ export const StagesAndChannelsBlock: React.FC<StagesAndChannelsBlockProps> = ({
                     </div>
 
                     <span className="text-xs font-bold font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">
-                      {formatINR(chan.recoveredAmount)}
+                      {formatMoney(chan.recoveredAmount, currency)}
                     </span>
                   </div>
 

@@ -843,18 +843,19 @@ export async function saveInvoiceInDb(
   // 2. Update in Supabase targetTable
   if (isSupabaseConfigured && supabase) {
     try {
-      const currencySymbol = getCurrencySymbol(invoice.currency, '₹');
-      const currencyCode = getCurrencyCode(invoice.currency);
+      const currencyCode = getCurrencyCode(invoice.currency, 'INR');
+      const originalCurrencyCode = getCurrencyCode(
+        invoice.originalCurrencyCode || invoice.originalCurrency || currencyCode,
+        currencyCode
+      );
       const updateData: Record<string, any> = {
         status: invoice.status === 'paid' ? 'Paid' : invoice.status === 'paused' ? 'Paused' : 'Active',
         current_stage: invoice.currentStage,
         next_action: invoice.nextScheduledStep,
-        currency: currencySymbol,
-        currency_code: currencyCode,
+        currency: currencyCode,
         overdue_amount: String(invoice.amount),
         ...(invoice.originalAmount !== undefined ? { original_amount: String(invoice.originalAmount) } : {}),
-        ...(invoice.originalCurrency ? { original_currency: invoice.originalCurrency } : {}),
-        ...(invoice.originalCurrencyCode ? { original_currency_code: invoice.originalCurrencyCode } : {}),
+        original_currency: originalCurrencyCode,
         ...(invoice.fxRate !== undefined ? { fx_rate: invoice.fxRate } : {}),
         ...(invoice.status === 'paid' ? { Final_Amount: String(invoice.amount) } : {}),
         updated_at: new Date().toISOString(),

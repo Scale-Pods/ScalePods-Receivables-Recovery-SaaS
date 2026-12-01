@@ -1197,17 +1197,26 @@ export function DashboardView({
         accountCurrencySymbol
       ),
       originalAmount: Number(row.original_amount ?? extracted?.original_amount ?? amount),
-      originalCurrency:
-        row.original_currency ||
-        extracted?.original_currency ||
-        getCurrencySymbol(
-          row.original_currency_code ?? extracted?.original_currency_code ?? row.currency ?? extracted?.currency,
-          accountCurrencySymbol
-        ),
-      originalCurrencyCode:
-        row.original_currency_code ||
-        extracted?.original_currency_code ||
-        getCurrencyCode(row.currency_code ?? extracted?.currency_code ?? row.currency ?? extracted?.currency, accountCurrency),
+      originalCurrency: getCurrencySymbol(
+        row.original_currency_code ??
+          row.original_currency ??
+          extracted?.original_currency_code ??
+          extracted?.original_currency ??
+          row.currency ??
+          extracted?.currency,
+        accountCurrencySymbol
+      ),
+      originalCurrencyCode: getCurrencyCode(
+        row.original_currency_code ??
+          row.original_currency ??
+          extracted?.original_currency_code ??
+          extracted?.original_currency ??
+          row.currency_code ??
+          extracted?.currency_code ??
+          row.currency ??
+          extracted?.currency,
+        accountCurrency
+      ),
       ...(row.fx_rate ?? extracted?.fx_rate
         ? { fxRate: Number(row.fx_rate ?? extracted?.fx_rate) }
         : {}),

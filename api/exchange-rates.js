@@ -7,7 +7,7 @@ function sendJson(res, status, payload) {
   res.end(JSON.stringify(payload));
 }
 
-export default async function handler(req, res) {
+export default async function handler(req, res, env) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Accept, Content-Type');
@@ -25,7 +25,7 @@ export default async function handler(req, res) {
 
   try {
     const forceRefresh = req.url?.includes('refresh=1') || false;
-    const snapshot = await fetchLiveRates({ forceRefresh });
+    const snapshot = await fetchLiveRates({ forceRefresh, env });
     sendJson(res, 200, {
       success: true,
       base: snapshot.base,

@@ -1283,6 +1283,11 @@
     min-height: 520px;
   }
 
+  .intake-workspace-pane.document-pane {
+    height: min(72vh, 640px);
+    min-height: 440px;
+  }
+
   .intake-workspace.has-schedule .schedule-pane {
     min-height: 360px;
   }

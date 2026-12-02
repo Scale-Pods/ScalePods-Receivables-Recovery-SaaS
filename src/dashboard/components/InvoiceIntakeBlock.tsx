@@ -805,16 +805,20 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
 
     try {
       let approvalPreview = preview;
-      const previewCode = getCurrencyCode(preview.currencyCode || preview.currency, accountCurrency);
-      if (previewCode !== accountCurrency && preview.amount !== null) {
+      const previewDisplayCode = getCurrencyCode(preview.currencyCode || preview.currency, accountCurrency);
+      const previewBilledCode = preview.originalCurrencyCode
+        ? getCurrencyCode(preview.originalCurrencyCode, previewDisplayCode)
+        : previewDisplayCode;
+      if (previewBilledCode !== accountCurrency && previewDisplayCode !== accountCurrency && preview.amount !== null) {
+        const sourceAmt = Number(preview.originalAmount ?? preview.amount);
         const snapshot = await fetchLiveExchangeRates();
-        const conv = convertCurrencyAmount(Number(preview.amount), previewCode, accountCurrency, snapshot.rates);
+        const conv = convertCurrencyAmount(sourceAmt, previewBilledCode, accountCurrency, snapshot.rates);
         if (conv.converted) {
           approvalPreview = {
             ...preview,
-            originalCurrency: preview.currency,
-            originalCurrencyCode: previewCode,
-            originalAmount: Number(preview.amount),
+            originalCurrency: getCurrencySymbol(previewBilledCode, previewBilledCode),
+            originalCurrencyCode: previewBilledCode,
+            originalAmount: sourceAmt,
             fxRate: conv.rate,
             fxSource: snapshot.source,
             amount: conv.amount,
@@ -1527,7 +1531,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
           </div>
         )}
 
-        <div className="relative flex-1 min-h-0">
+        <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
           <InvoiceDocumentViewer
             documentUrl={documentUrl}
             isPdf={isPdf}
@@ -1980,29 +1984,91 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                         inputRef: phoneFieldRef,
                       })}
                       <div className="intake-field">
-                        <span className="intake-field-label">Currency</span>
+                        <span className="intake-field-label">
+                          {scannedResult.originalCurrencyCode ? 'Billed Currency' : 'Invoice Currency'}
+                        </span>
                         <div className="intake-field-control">
                           <CurrencySelect
                             ariaLabel="Invoice currency"
                             compact
                             showSymbolInOption={false}
-                            value={scannedResult.currencyCode || getCurrencyCode(scannedResult.currency, accountCurrency)}
+                            value={
+                              scannedResult.originalCurrencyCode ||
+                              scannedResult.currencyCode ||
+                              getCurrencyCode(scannedResult.currency, accountCurrency)
+                            }
                             selectClassName="w-full h-6 min-w-0 bg-transparent border-0 outline-none text-[11px] font-semibold text-zinc-900 dark:text-white cursor-pointer"
                             inputClassName="intake-iso-input w-full min-w-0 text-zinc-900 dark:text-white focus:outline-none"
                             optionClassName="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white"
-                            onChange={(code) => {
-                              const info = getCurrencyInfo(code);
+                            onChange={async (code) => {
+                              const nextBilledCode = getCurrencyCode(code, accountCurrency);
+                              const nextBilledSymbol = getCurrencySymbol(nextBilledCode, nextBilledCode);
+                              const rawSource =
+                                scannedResult.originalAmount !== null && scannedResult.originalAmount !== undefined
+                                  ? Number(scannedResult.originalAmount)
+                                  : scannedResult.amount !== null && scannedResult.amount !== undefined
+                                    ? Number(scannedResult.amount)
+                                    : null;
+
+                              if (nextBilledCode === accountCurrency) {
+                                setScannedResult((prev) => ({
+                                  ...prev,
+                                  currency: accountCurrencySymbol,
+                                  currencyCode: accountCurrency,
+                                  amount:
+                                    prev.originalAmount !== null && prev.originalAmount !== undefined
+                                      ? Number(prev.originalAmount)
+                                      : prev.amount,
+                                  originalCurrency: null,
+                                  originalCurrencyCode: null,
+                                  originalAmount: null,
+                                  fxRate: null,
+                                  fxSource: null,
+                                }));
+                                return;
+                              }
+
                               setScannedResult((prev) => ({
                                 ...prev,
-                                currency: info?.symbol || getCurrencySymbol(code, accountCurrencySymbol),
-                                currencyCode: code,
+                                originalCurrency: nextBilledSymbol,
+                                originalCurrencyCode: nextBilledCode,
+                                originalAmount:
+                                  prev.originalAmount !== null && prev.originalAmount !== undefined
+                                    ? Number(prev.originalAmount)
+                                    : prev.amount,
                               }));
+
+                              if (rawSource === null || !Number.isFinite(rawSource)) return;
+
+                              try {
+                                const snapshot = await fetchLiveExchangeRates();
+                                const conv = convertCurrencyAmount(rawSource, nextBilledCode, accountCurrency, snapshot.rates);
+                                if (conv.converted) {
+                                  setScannedResult((prev) => {
+                                    const activeBilled = prev.originalCurrencyCode || prev.currencyCode;
+                                    if (activeBilled !== nextBilledCode) return prev;
+                                    return {
+                                      ...prev,
+                                      currency: accountCurrencySymbol,
+                                      currencyCode: accountCurrency,
+                                      amount: conv.amount,
+                                      originalCurrency: nextBilledSymbol,
+                                      originalCurrencyCode: nextBilledCode,
+                                      originalAmount: rawSource,
+                                      fxRate: conv.rate,
+                                      fxSource: snapshot.source,
+                                    };
+                                  });
+                                }
+                              } catch (err) {
+                                console.warn('Preview FX conversion unavailable:', err);
+                              }
                             }}
                           />
                         </div>
                       </div>
                       {renderExtractField({
-                        label: 'Amount',
+                        label: scannedResult.originalCurrencyCode ? `Amount (${accountCurrency})` : 'Amount',
                         value: scannedResult.amount,
                         placeholder: 'Add payable amount',
                         onChange: (e) => setScannedResult({ ...scannedResult, amount: e.target.value ? Number(e.target.value) : null }),

@@ -55,7 +55,7 @@ import { CustomerRiskModal } from './components/CustomerRiskModal';
 import { NotificationToast, ToastMessage } from './components/NotificationToast';
 import { formatMoney } from './utils/formatters';
 import { getCurrencyCode, getCurrencySymbol } from '../lib/currency';
-import { convertCurrencyAmount, fetchLiveExchangeRates } from '../lib/fxRates';
+import { convertCurrencyAmount, fetchLiveExchangeRates, revalueOpenForeignInvoices } from '../lib/fxRates';
 import { AccountProfileView } from './components/AccountProfileView';
 import { UserAccount } from '../types/auth';
 import { type InvoiceApprovalResult } from '../lib/invoiceWorkflow';
@@ -194,18 +194,66 @@ export function DashboardView({
         const userEmail = currentUser?.email;
         const res = await loadDashboardData(userId, planTier, userEmail, accountCurrency);
         if (isMounted) {
-          setInvoices(res.invoices);
-          setCustomers(res.customers);
+          let loadedInvoices = res.invoices || [];
+          const loadedCustomers = { ...(res.customers || {}) };
+          let loadedFocus = res.focusItems || [];
+
+          const hasOpenForeignInvoices = loadedInvoices.some((inv: Invoice) => {
+            if (inv.status === 'paid' || inv.currentStage === 'Done') return false;
+            const displayCode = getCurrencyCode(inv.currency, accountCurrency);
+            const origCode = inv.originalCurrencyCode
+              ? getCurrencyCode(inv.originalCurrencyCode, displayCode)
+              : displayCode;
+            return origCode !== accountCurrency || displayCode !== accountCurrency;
+          });
+
+          if (hasOpenForeignInvoices) {
+            try {
+              const snapshot = await fetchLiveExchangeRates();
+              const revalued = revalueOpenForeignInvoices(loadedInvoices, accountCurrency, snapshot.rates);
+              if (revalued.updatedCount > 0) {
+                loadedInvoices = revalued.invoices;
+                const amountByInvNo = new Map<string, number>();
+                for (const inv of loadedInvoices) {
+                  if (inv.status !== 'paid' && inv.currentStage !== 'Done' && inv.invoiceNumber) {
+                    amountByInvNo.set(inv.invoiceNumber, inv.amount);
+                  }
+                }
+                loadedFocus = loadedFocus.map((item: FocusItem) =>
+                  amountByInvNo.has(item.invoiceId)
+                    ? { ...item, amount: amountByInvNo.get(item.invoiceId)! }
+                    : item
+                );
+                for (const [custId, cust] of Object.entries(loadedCustomers)) {
+                  const custOpenTotal = loadedInvoices
+                    .filter((inv: Invoice) => inv.customerId === custId && inv.status !== 'paid' && inv.currentStage !== 'Done')
+                    .reduce((sum: number, inv: Invoice) => sum + Number(inv.amount || 0), 0);
+                  const hasCustInvoices = loadedInvoices.some((inv: Invoice) => inv.customerId === custId);
+                  if (hasCustInvoices) {
+                    loadedCustomers[custId] = {
+                      ...cust,
+                      totalOutstanding: Math.round((custOpenTotal + Number.EPSILON) * 100) / 100,
+                    };
+                  }
+                }
+              }
+            } catch (fxErr) {
+              console.warn('Daily FX revaluation skipped:', fxErr);
+            }
+          }
+
+          setInvoices(loadedInvoices);
+          setCustomers(loadedCustomers);
           
           // Approvals only contain rows that have a value in recovery_outreach."Escalation"
           const escalationInvoiceIds = new Set(
-            (res.invoices || []).filter((inv: Invoice) => Boolean(inv.escalation)).map((inv: Invoice) => inv.invoiceNumber)
+            loadedInvoices.filter((inv: Invoice) => Boolean(inv.escalation)).map((inv: Invoice) => inv.invoiceNumber)
           );
-          const baseFocus = (res.focusItems || []).filter(
+          const baseFocus = loadedFocus.filter(
             (f: FocusItem) => f.type !== 'approval' || escalationInvoiceIds.has(f.invoiceId)
           );
           const existingIds = new Set(baseFocus.map((f: FocusItem) => f.invoiceId));
-          const escalationItems: FocusItem[] = (res.invoices || [])
+          const escalationItems: FocusItem[] = loadedInvoices
             .filter((inv: Invoice) => Boolean(inv.escalation) && !existingIds.has(inv.invoiceNumber))
             .map((inv: Invoice) => ({
               id: `foc-esc-${inv.id}`,

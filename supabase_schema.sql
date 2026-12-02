@@ -593,3 +593,19 @@ create trigger trg_block_client_plan_limit_truncate
 before truncate on public.recovery_plan_limits
 for each statement execute function public.block_client_plan_limit_writes();
 
+-- 8. Daily USD-based exchange rates synced on schedule (e.g. via n8n)
+-- Stores one row keyed by base = 'USD' with a JSONB rates map read by the FE and API.
+create table if not exists public.exchange_rates (
+  base text primary key,
+  rates jsonb not null,
+  updated_at timestamptz not null default timezone('utc'::text, now())
+);
+
+alter table public.exchange_rates enable row level security;
+
+drop policy if exists "Allow public read of exchange_rates" on public.exchange_rates;
+create policy "Allow public read of exchange_rates"
+  on public.exchange_rates for select
+  to anon, authenticated
+  using (true);
+

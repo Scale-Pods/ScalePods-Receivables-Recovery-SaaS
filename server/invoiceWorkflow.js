@@ -124,7 +124,7 @@ export async function convertExtractedCurrency(extracted, targetCurrencyInput, o
 
   const snapshot = options.rates
     ? { rates: options.rates, source: options.rateSource || 'live', updatedAt: new Date().toISOString() }
-    : await fetchLiveRates();
+    : await fetchLiveRates({ env: options.env });
 
   const amountVal = Number(extracted.overdue_amount ?? extracted.Final_Amount ?? extracted.running_balance ?? 0);
   const check = convertAmountWithRates(amountVal, source.code, target.code, snapshot.rates);
@@ -1155,7 +1155,7 @@ async function handleExtract(req, res, env) {
   const modelJson = parseModelJson(modelText);
   let extracted = normalizeExtracted(modelJson, context);
   if (context.userCurrency) {
-    extracted = await convertExtractedCurrency(extracted, context.userCurrency);
+    extracted = await convertExtractedCurrency(extracted, context.userCurrency, { env });
   }
 
   const fallbackSequence = normalizeSequence(body.sequence || DEFAULT_SEQUENCE);

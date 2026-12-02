@@ -192,17 +192,17 @@ function chatImagePlugin(): Plugin {
   }
 }
 
-function exchangeRatesPlugin(): Plugin {
+function exchangeRatesPlugin(env: Record<string, string>): Plugin {
   return {
     name: 'exchange-rates-dev-middleware',
     configureServer(server) {
       server.middlewares.use('/api/exchange-rates', async (req, res) => {
-        await exchangeRatesHandler(req, res)
+        await exchangeRatesHandler(req, res, env)
       })
     },
     configurePreviewServer(server) {
       server.middlewares.use('/api/exchange-rates', async (req, res) => {
-        await exchangeRatesHandler(req, res)
+        await exchangeRatesHandler(req, res, env)
       })
     },
   }
@@ -231,7 +231,7 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
 
   return {
-    plugins: [react(), googleTokenExchangePlugin(env), planLimitsPlugin(env), passwordResetPlugin(env), aiChatPlugin(env), chatImagePlugin(), exchangeRatesPlugin(), invoiceWorkflowPlugin(env)],
+    plugins: [react(), googleTokenExchangePlugin(env), planLimitsPlugin(env), passwordResetPlugin(env), aiChatPlugin(env), chatImagePlugin(), exchangeRatesPlugin(env), invoiceWorkflowPlugin(env)],
     resolve: {
       alias: [
         // Keep generated/copied UI primitives at the requested root-level /components/ui path.

@@ -1,9 +1,12 @@
 /**
  * Client-side real-time exchange rate fetcher and conversion utility.
- * Calls /api/exchange-rates first, with direct public API & baseline fallbacks.
+ * Reads Supabase exchange_rates (synced daily) first, falling back to
+ * /api/exchange-rates, public open.er-api.com, and static baseline rates.
  */
 
-import { getCurrencyCode } from './currency';
+import { getCurrencyCode, getCurrencySymbol } from './currency';
+import { isSupabaseConfigured, supabase } from './supabase';
+import type { Invoice } from '../dashboard/types/dashboard';
 
 export interface ExchangeRatesSnapshot {
   base: string;
@@ -37,6 +40,27 @@ const BASELINE_USD_RATES: Record<string, number> = {
 
 let clientCache: { snapshot: ExchangeRatesSnapshot; fetchedAt: number } | null = null;
 
+function normalizeClientRates(rawRates: unknown): Record<string, number> {
+  const normalized: Record<string, number> = { USD: 1 };
+  let parsed = rawRates;
+  if (typeof parsed === 'string') {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      return normalized;
+    }
+  }
+  if (!parsed || typeof parsed !== 'object') return normalized;
+  for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
+    const code = String(key || '').trim().toUpperCase();
+    const rate = Number(val);
+    if (/^[A-Z]{3}$/.test(code) && Number.isFinite(rate) && rate > 0) {
+      normalized[code] = rate;
+    }
+  }
+  return normalized;
+}
+
 export async function fetchLiveExchangeRates(forceRefresh = false): Promise<ExchangeRatesSnapshot> {
   const now = Date.now();
   if (
@@ -48,7 +72,34 @@ export async function fetchLiveExchangeRates(forceRefresh = false): Promise<Exch
     return clientCache.snapshot;
   }
 
-  // 1. Server endpoint (/api/exchange-rates)
+  // 1. Supabase daily exchange_rates table (populated by scheduled n8n sync)
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('exchange_rates')
+        .select('base, rates, updated_at')
+        .eq('base', 'USD')
+        .maybeSingle();
+      if (!error && data?.rates) {
+        const rates = normalizeClientRates(data.rates);
+        if (Object.keys(rates).length > 1) {
+          const snapshot: ExchangeRatesSnapshot = {
+            base: data.base || 'USD',
+            rates,
+            source: 'live',
+            provider: 'supabase:exchange_rates',
+            updatedAt: data.updated_at || new Date().toISOString(),
+          };
+          clientCache = { snapshot, fetchedAt: now };
+          return snapshot;
+        }
+      }
+    } catch {
+      // Fall through to /api/exchange-rates
+    }
+  }
+
+  // 2. Server endpoint (/api/exchange-rates)
   try {
     const res = await fetch(forceRefresh ? '/api/exchange-rates?refresh=1' : '/api/exchange-rates', {
       headers: { Accept: 'application/json' },
@@ -58,7 +109,7 @@ export async function fetchLiveExchangeRates(forceRefresh = false): Promise<Exch
       if (json?.rates && typeof json.rates === 'object') {
         const snapshot: ExchangeRatesSnapshot = {
           base: json.base || 'USD',
-          rates: json.rates,
+          rates: normalizeClientRates(json.rates),
           source: json.source === 'live' ? 'live' : 'fallback',
           provider: json.provider,
           updatedAt: json.updatedAt || new Date().toISOString(),
@@ -73,7 +124,7 @@ export async function fetchLiveExchangeRates(forceRefresh = false): Promise<Exch
     // Fall through to direct browser fetch
   }
 
-  // 2. Direct browser fallback to open.er-api.com
+  // 3. Direct browser fallback to open.er-api.com
   try {
     const res = await fetch('https://open.er-api.com/v6/latest/USD', {
       headers: { Accept: 'application/json' },
@@ -83,7 +134,7 @@ export async function fetchLiveExchangeRates(forceRefresh = false): Promise<Exch
       if (data?.rates && typeof data.rates === 'object') {
         const snapshot: ExchangeRatesSnapshot = {
           base: 'USD',
-          rates: data.rates,
+          rates: normalizeClientRates(data.rates),
           source: 'live',
           provider: 'open.er-api.com',
           updatedAt: data.time_last_update_utc || new Date().toISOString(),
@@ -153,4 +204,72 @@ export function convertCurrencyAmount(
     fromCode,
     toCode,
   };
+}
+
+/**
+ * Recalculates open cross-currency invoices for dashboard display using daily
+ * rates, while leaving settled/paid invoices frozen at their collected amount.
+ */
+export function revalueOpenForeignInvoices(
+  invoices: Invoice[],
+  targetCurrencyInput: unknown,
+  rates: Record<string, number>
+): { invoices: Invoice[]; updatedCount: number } {
+  const targetCode = getCurrencyCode(targetCurrencyInput, 'INR');
+  const targetSymbol = getCurrencySymbol(targetCode, targetCode);
+  let updatedCount = 0;
+
+  const nextInvoices = invoices.map((inv) => {
+    const isPaid = inv.status === 'paid' || inv.currentStage === 'Done';
+    if (isPaid) return inv;
+
+    const displayCode = getCurrencyCode(inv.currency, targetCode);
+    const sourceCode = getCurrencyCode(
+      inv.originalCurrencyCode || inv.originalCurrency || displayCode,
+      displayCode
+    );
+    const sourceAmount =
+      inv.originalAmount !== undefined && Number.isFinite(Number(inv.originalAmount))
+        ? Number(inv.originalAmount)
+        : Number(inv.amount || 0);
+
+    // Same billed & target currency with mismatched display currency (e.g. legacy row)
+    if (sourceCode === targetCode) {
+      if (displayCode === targetCode) return inv;
+      updatedCount += 1;
+      return {
+        ...inv,
+        amount: sourceAmount,
+        currency: targetSymbol,
+        originalAmount: sourceAmount,
+        originalCurrency: getCurrencySymbol(sourceCode, sourceCode),
+        originalCurrencyCode: sourceCode,
+        fxRate: 1,
+      };
+    }
+
+    const conv = convertCurrencyAmount(sourceAmount, sourceCode, targetCode, rates);
+    if (!conv.converted) return inv;
+
+    if (
+      inv.amount === conv.amount &&
+      displayCode === targetCode &&
+      inv.fxRate === conv.rate
+    ) {
+      return inv;
+    }
+
+    updatedCount += 1;
+    return {
+      ...inv,
+      amount: conv.amount,
+      currency: targetSymbol,
+      originalAmount: sourceAmount,
+      originalCurrency: inv.originalCurrency || getCurrencySymbol(sourceCode, sourceCode),
+      originalCurrencyCode: sourceCode,
+      fxRate: conv.rate,
+    };
+  });
+
+  return { invoices: nextInvoices, updatedCount };
 }

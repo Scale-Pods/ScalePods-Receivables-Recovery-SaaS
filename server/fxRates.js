@@ -49,8 +49,16 @@ let cachedSnapshot = null;
 
 function normalizeRateMap(rawRates) {
   const normalized = { USD: 1 };
-  if (!rawRates || typeof rawRates !== 'object') return normalized;
-  for (const [key, val] of Object.entries(rawRates)) {
+  let parsed = rawRates;
+  if (typeof parsed === 'string') {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      return normalized;
+    }
+  }
+  if (!parsed || typeof parsed !== 'object') return normalized;
+  for (const [key, val] of Object.entries(parsed)) {
     const code = String(key || '').trim().toUpperCase();
     const rate = Number(val);
     if (/^[A-Z]{3}$/.test(code) && Number.isFinite(rate) && rate > 0) {
@@ -58,6 +66,55 @@ function normalizeRateMap(rawRates) {
     }
   }
   return normalized;
+}
+
+function readEnvVar(env, name) {
+  if (env && typeof env[name] === 'string' && env[name].trim()) return env[name].trim();
+  if (typeof process !== 'undefined' && typeof process.env?.[name] === 'string' && process.env[name].trim()) {
+    return process.env[name].trim();
+  }
+  return '';
+}
+
+async function fetchRatesFromSupabase(env, fetcher = fetch) {
+  const supabaseUrl = (readEnvVar(env, 'SUPABASE_URL') || readEnvVar(env, 'VITE_SUPABASE_URL')).replace(/\/+$/, '');
+  const supabaseKey =
+    readEnvVar(env, 'SUPABASE_SERVICE_ROLE_KEY') ||
+    readEnvVar(env, 'VITE_SUPABASE_ANON_KEY') ||
+    readEnvVar(env, 'SUPABASE_ANON_KEY');
+  if (!supabaseUrl || !supabaseKey) return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    const res = await fetcher(
+      `${supabaseUrl}/rest/v1/exchange_rates?base=eq.USD&select=base,rates,updated_at&limit=1`,
+      {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          apikey: supabaseKey,
+          Authorization: `Bearer ${supabaseKey}`,
+        },
+        signal: controller.signal,
+      }
+    );
+    if (!res.ok) return null;
+    const rows = await res.json();
+    const row = Array.isArray(rows) ? rows[0] : rows;
+    if (!row?.rates) return null;
+    const rates = normalizeRateMap(row.rates);
+    if (Object.keys(rates).length <= 1) return null;
+    return {
+      base: row.base || 'USD',
+      rates,
+      source: 'live',
+      provider: 'supabase:exchange_rates',
+      updatedAt: row.updated_at || new Date().toISOString(),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function fetchJsonWithTimeout(url, timeoutMs = 4500) {
@@ -77,7 +134,7 @@ async function fetchJsonWithTimeout(url, timeoutMs = 4500) {
 }
 
 export async function fetchLiveRates(options = {}) {
-  const { forceRefresh = false } = options;
+  const { forceRefresh = false, env, fetcher = fetch } = options;
   const now = Date.now();
   if (
     !forceRefresh &&
@@ -88,7 +145,18 @@ export async function fetchLiveRates(options = {}) {
     return cachedSnapshot;
   }
 
-  // Primary: open.er-api.com (supports 160+ world currencies including INR, AED, SAR, SGD, NZD, etc.)
+  // Primary: Supabase daily exchange_rates table (populated by scheduled n8n sync)
+  try {
+    const sbSnapshot = await fetchRatesFromSupabase(env, fetcher);
+    if (sbSnapshot) {
+      cachedSnapshot = { ...sbSnapshot, fetchedAt: now };
+      return cachedSnapshot;
+    }
+  } catch (err) {
+    console.warn('[fxRates] Supabase exchange_rates read unavailable:', err?.message || err);
+  }
+
+  // Secondary: open.er-api.com (supports 160+ world currencies including INR, AED, SAR, SGD, NZD, etc.)
   try {
     const data = await fetchJsonWithTimeout('https://open.er-api.com/v6/latest/USD');
     if (data?.rates && typeof data.rates === 'object') {

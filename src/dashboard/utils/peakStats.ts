@@ -1,4 +1,5 @@
 import type { Invoice, PaymentRecord } from '../types/dashboard';
+import { getCurrencyCode } from '../../lib/currency';
 
 export type PeakPeriod = 'Weekly' | 'Monthly' | 'Yearly';
 
@@ -315,13 +316,31 @@ export function buildReceivableInsights(invoices: Invoice[], payments: PaymentRe
   };
 }
 
-export function scaleCurrencyValue(value: number): { value: number; suffix: string; decimals: number } {
+export function scaleCurrencyValue(
+  value: number,
+  currency = 'INR'
+): { value: number; suffix: string; decimals: number } {
   const absolute = Math.abs(value);
-  if (absolute >= 10000000) {
-    return { value: Number((value / 10000000).toFixed(2)), suffix: 'Cr', decimals: 2 };
+  const code = getCurrencyCode(currency);
+
+  if (code === 'INR') {
+    if (absolute >= 10000000) {
+      return { value: Number((value / 10000000).toFixed(2)), suffix: 'Cr', decimals: 2 };
+    }
+    if (absolute >= 100000) {
+      return { value: Number((value / 100000).toFixed(2)), suffix: 'L', decimals: 2 };
+    }
+    if (absolute >= 1000) {
+      return { value: Number((value / 1000).toFixed(0)), suffix: 'k', decimals: 0 };
+    }
+    return { value: Math.round(value), suffix: '', decimals: 0 };
   }
-  if (absolute >= 100000) {
-    return { value: Number((value / 100000).toFixed(2)), suffix: 'L', decimals: 2 };
+
+  if (absolute >= 1000000000) {
+    return { value: Number((value / 1000000000).toFixed(1)), suffix: 'B', decimals: 1 };
+  }
+  if (absolute >= 1000000) {
+    return { value: Number((value / 1000000).toFixed(1)), suffix: 'M', decimals: 1 };
   }
   if (absolute >= 1000) {
     return { value: Number((value / 1000).toFixed(0)), suffix: 'k', decimals: 0 };

@@ -85,10 +85,10 @@ export function PeakStatsPanel({ invoices, payments, currency = 'INR' }: PeakSta
   const overduePeak = peakBucket(currentOverdueSeries);
   const settlementPeak = peakBucket(currentSettlementSeries);
 
-  const openScale = scaleCurrencyValue(openPeak.amount);
-  const closedScale = scaleCurrencyValue(closedPeak.amount);
-  const overdueScale = scaleCurrencyValue(overduePeak.amount);
-  const settlementScale = scaleCurrencyValue(settlementPeak.amount);
+  const openScale = scaleCurrencyValue(openPeak.amount, currency);
+  const closedScale = scaleCurrencyValue(closedPeak.amount, currency);
+  const overdueScale = scaleCurrencyValue(overduePeak.amount, currency);
+  const settlementScale = scaleCurrencyValue(settlementPeak.amount, currency);
 
   const anchorLabel = formatAnchorLabel(insights.anchorDate);
   const settlementAnchorLabel = formatAnchorLabel(insights.settlementAnchorDate);

@@ -19,7 +19,7 @@ import {
   normalizeSequence,
   parsePaymentTermsDays,
 } from '../server/invoiceWorkflow.js';
-import { convertAmountWithRates } from '../server/fxRates.js';
+import { convertAmountWithRates, fetchLiveRates } from '../server/fxRates.js';
 import {
   computeDeterministicRisk,
   computeOverdueStatus,
@@ -686,4 +686,39 @@ test('convertAmountWithRates and convertExtractedCurrency convert USD invoices t
   assert.equal(row.original_currency, 'USD');
   assert.equal('original_currency_code' in row, false);
   assert.equal(row.fx_rate, 86.5);
+});
+
+test('fetchLiveRates reads daily USD rates from Supabase exchange_rates before external APIs', async () => {
+  const calls = [];
+  const fakeFetcher = async (url, init) => {
+    calls.push({ url: String(url), headers: init?.headers || {} });
+    return {
+      ok: true,
+      async json() {
+        return [
+          {
+            base: 'USD',
+            rates: { USD: 1, INR: 87.25, EUR: 0.91 },
+            updated_at: '2026-12-02T01:00:00Z',
+          },
+        ];
+      },
+    };
+  };
+
+  const snapshot = await fetchLiveRates({
+    forceRefresh: true,
+    env: {
+      SUPABASE_URL: 'https://demo.supabase.co',
+      VITE_SUPABASE_ANON_KEY: 'anon-key',
+    },
+    fetcher: fakeFetcher,
+  });
+
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].url.includes('/rest/v1/exchange_rates?base=eq.USD'));
+  assert.equal(snapshot.source, 'live');
+  assert.equal(snapshot.provider, 'supabase:exchange_rates');
+  assert.equal(snapshot.rates.INR, 87.25);
+  assert.equal(snapshot.updatedAt, '2026-12-02T01:00:00Z');
 });

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { 
   Lock, 
   ArrowRight, 
@@ -7,32 +7,41 @@ import {
   CheckCircle2, 
   Sparkles
 } from 'lucide-react';
-import { CashForecastWeek, PlanTier } from '../types/dashboard';
-import { mockMonthlyRecoveryReport } from '../data/mockData';
+import { Invoice, PaymentRecord, PlanTier } from '../types/dashboard';
 import { formatMoney } from '../utils/formatters';
+import { buildCashForecastFromLedger } from '../utils/cashForecast.mjs';
 
 interface ForecastAndTeamBlockProps {
-  forecast: CashForecastWeek[];
+  invoices: Invoice[];
+  payments?: PaymentRecord[];
   planTier: PlanTier;
   currency?: string;
   onUpgradePrompt: () => void;
 }
 
 export const ForecastAndTeamBlock: React.FC<ForecastAndTeamBlockProps> = ({
-  forecast,
+  invoices,
+  payments = [],
   planTier,
   currency = 'INR',
   onUpgradePrompt,
 }) => {
   const isLockedGrowth = planTier === 'free' || planTier === 'basic';
-  const isEnterprise = planTier === 'enterprise';
 
-  const totalForecastAmount = forecast.reduce((sum, f) => sum + f.projectedAmount, 0);
-  const totalSettlementsExpected = forecast.reduce((sum, f) => sum + f.invoicesCount, 0);
-  const weightedForecast = forecast.reduce((sum, f) => sum + (f.projectedAmount * (f.confidencePct / 100)), 0);
-  const avgConfidence = Math.round(
-    forecast.reduce((sum, f) => sum + f.confidencePct, 0) / (forecast.length || 1)
+  const summary = useMemo(
+    () =>
+      buildCashForecastFromLedger(invoices, payments, {
+        formatCompact: (amt) => formatMoney(amt, currency, { compact: true }),
+      }),
+    [invoices, payments, currency]
   );
+
+  const forecast = summary.weeks;
+  const totalForecastAmount = summary.totalProjectedAmount;
+  const totalSettlementsExpected = summary.totalExpectedSettlements;
+  const weightedForecast = summary.weightedForecastAmount;
+  const avgConfidence = summary.weightedConfidencePct;
+  const maxMonthlyRecovered = Math.max(...summary.monthlyHistory.map((m) => m.recovered), 1);
 
   return (
     <div className="space-y-6">
@@ -48,7 +57,7 @@ export const ForecastAndTeamBlock: React.FC<ForecastAndTeamBlockProps> = ({
             </h2>
           </div>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-            Machine learning cash-inflow predictions, confidence intervals, and recovery velocity trajectory.
+            Projected 28-day cash inflow, confidence-weighted receivables, and monthly collection trajectory from your live ledger.
           </p>
         </div>
 
@@ -120,25 +129,27 @@ export const ForecastAndTeamBlock: React.FC<ForecastAndTeamBlockProps> = ({
 
           <div className="dashboard-card p-4">
             <div className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">
-              Peak Month Velocity
+              Peak Month Recovered
             </div>
             <div className="text-xl font-bold font-mono text-zinc-900 dark:text-white mt-1 tabular-nums">
-              {formatMoney(924000, currency)}
+              {formatMoney(summary.peakMonth.recovered, currency)}
             </div>
             <div className="text-[11px] text-zinc-500 mt-1">
-              October (78.4% collection rate)
+              {summary.peakMonth.recovered > 0
+                ? `${summary.peakMonth.fullMonth} (${summary.peakMonth.rate}% collection rate)`
+                : 'No settled invoices in last 5 months'}
             </div>
           </div>
 
           <div className="dashboard-card p-4">
             <div className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">
-              Prediction Accuracy
+              Collection Rate
             </div>
             <div className="text-xl font-bold font-mono text-blue-600 dark:text-blue-400 mt-1 tabular-nums">
-              94.2%
+              {summary.portfolioCollectionPct}%
             </div>
             <div className="text-[11px] text-zinc-500 mt-1">
-              Historical variance ±{formatMoney(18400, currency, { compact: true })}
+              {summary.settledCount} of {summary.totalInvoicesCount} invoices • {formatMoney(summary.totalRecovered, currency, { compact: true })} collected
             </div>
           </div>
         </div>
@@ -173,7 +184,7 @@ export const ForecastAndTeamBlock: React.FC<ForecastAndTeamBlockProps> = ({
                           Week {weekNumber}
                         </span>
                         <div className="text-[10px] text-zinc-400 font-mono">
-                          {fc.dateRange || fc.weekLabel.split('(')[1]?.replace(')', '') || '7 days'}
+                          {fc.rangeLabel || fc.dateRange || '7 days'}
                         </div>
                       </div>
 
@@ -188,7 +199,7 @@ export const ForecastAndTeamBlock: React.FC<ForecastAndTeamBlockProps> = ({
                         {formatMoney(fc.projectedAmount, currency)}
                       </div>
                       <div className="text-[11px] text-zinc-500 dark:text-zinc-400 font-mono mt-0.5">
-                        {fc.invoicesCount} expected settlements
+                        {fc.invoicesCount} expected {fc.invoicesCount === 1 ? 'settlement' : 'settlements'}
                       </div>
                     </div>
                   </div>
@@ -199,14 +210,21 @@ export const ForecastAndTeamBlock: React.FC<ForecastAndTeamBlockProps> = ({
                       Expected Payers
                     </div>
                     <div className="space-y-1">
-                      {fc.highPayerNames.slice(0, 2).map((payer, idx) => (
-                        <div
-                          key={idx}
-                          className="px-2 py-1 rounded-md bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200/60 dark:border-zinc-800 text-[11px] font-mono text-zinc-700 dark:text-zinc-300 truncate"
-                        >
-                          {payer}
+                      {fc.highPayerNames.length > 0 ? (
+                        fc.highPayerNames.slice(0, 2).map((payer, idx) => (
+                          <div
+                            key={idx}
+                            className="px-2 py-1 rounded-md bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200/60 dark:border-zinc-800 text-[11px] font-mono text-zinc-700 dark:text-zinc-300 truncate"
+                            title={payer}
+                          >
+                            {payer}
+                          </div>
+                        ))
+                      ) : (
+                        <div className="px-2 py-1 rounded-md bg-zinc-50/70 dark:bg-zinc-900/40 border border-zinc-200/50 dark:border-zinc-800/70 text-[11px] font-mono text-zinc-400 dark:text-zinc-500">
+                          No open dues in window
                         </div>
-                      ))}
+                      )}
                     </div>
                   </div>
                 </div>
@@ -223,26 +241,30 @@ export const ForecastAndTeamBlock: React.FC<ForecastAndTeamBlockProps> = ({
                 Monthly Recovery Velocity & Trajectory
               </h3>
               <p className="text-[11px] text-zinc-500 mt-0.5">
-                Month-on-month cash recovered with benchmark collection efficiency targets.
+                Actual settled cash recovered per month from verified payments and closed invoices.
               </p>
             </div>
             <div className="flex items-center gap-2">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-mono bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 font-semibold">
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                October Record: {formatMoney(924000, currency)} (78.4%)
+                {summary.peakMonth.recovered > 0
+                  ? `${summary.peakMonth.fullMonth} Record: ${formatMoney(summary.peakMonth.recovered, currency)} (${summary.peakMonth.rate}%)`
+                  : `5-Month Total: ${formatMoney(0, currency)}`}
               </span>
             </div>
           </div>
 
           {/* Bar Chart Visualization */}
           <div className="grid grid-cols-5 gap-3 sm:gap-6 pt-4 pb-2">
-            {mockMonthlyRecoveryReport.map((m) => {
-              const maxScale = 1000000;
-              const heightPct = Math.min(100, Math.round((m.recovered / maxScale) * 100));
-              const isPeak = m.month === 'Oct';
+            {summary.monthlyHistory.map((m) => {
+              const heightPct =
+                m.recovered > 0
+                  ? Math.max(6, Math.min(100, Math.round((m.recovered / maxMonthlyRecovered) * 100)))
+                  : 0;
+              const isPeak = summary.peakMonth.recovered > 0 && m.key === summary.peakMonth.key;
 
               return (
-                <div key={m.month} className="flex flex-col items-center">
+                <div key={m.key} className="flex flex-col items-center">
                   {/* Amount Label */}
                   <div className="text-xs font-bold font-mono text-zinc-900 dark:text-white tabular-nums mb-2">
                     {formatMoney(m.recovered, currency, { compact: true })}

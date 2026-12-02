@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { 
   Mail, 
   PhoneCall, 
@@ -9,12 +9,19 @@ import {
   CheckCircle2,
   ArrowUpRight
 } from 'lucide-react';
-import { ChannelPerformance, PlanTier } from '../types/dashboard';
+import { ChannelType, Invoice, PaymentRecord, PlanTier } from '../types/dashboard';
 import { formatMoney } from '../utils/formatters';
 import WhatsAppLogo from '../../components/WhatsAppLogo';
+import {
+  buildChannelAnalytics,
+  buildStageFunnelFromInvoices,
+  type ChannelTelemetryMap,
+} from '../utils/pipelineAnalytics.mjs';
 
 interface StagesAndChannelsBlockProps {
-  channels: ChannelPerformance[];
+  invoices: Invoice[];
+  payments?: PaymentRecord[];
+  channelTelemetry?: ChannelTelemetryMap | null;
   planTier: PlanTier;
   currency?: string;
   onUpgradePrompt: () => void;
@@ -22,7 +29,9 @@ interface StagesAndChannelsBlockProps {
 }
 
 export const StagesAndChannelsBlock: React.FC<StagesAndChannelsBlockProps> = ({
-  channels,
+  invoices,
+  payments = [],
+  channelTelemetry = null,
   planTier,
   currency = 'INR',
   onUpgradePrompt,
@@ -30,50 +39,13 @@ export const StagesAndChannelsBlock: React.FC<StagesAndChannelsBlockProps> = ({
 }) => {
   const isLocked = planTier === 'free';
 
-  const stages = [
-    {
-      id: 'Friendly',
-      name: '1. Friendly',
-      description: 'Polite reminder & 1-click Pay link',
-      count: 42,
-      amount: 1443000,
-      activePercent: 30,
-    },
-    {
-      id: 'Firm',
-      name: '2. Firm Notice',
-      description: 'Overdue warning & plan offer',
-      count: 28,
-      amount: 1125000,
-      activePercent: 55,
-    },
-    {
-      id: 'Escalation',
-      name: '3. Escalation',
-      description: 'Direct CFO nudge & Voice AI bot',
-      count: 12,
-      amount: 522000,
-      activePercent: 75,
-    },
-    {
-      id: 'Executive Hold',
-      name: '4. Executive Hold',
-      description: 'Executive review & structured settlement',
-      count: 4,
-      amount: 271000,
-      activePercent: 90,
-    },
-    {
-      id: 'Done',
-      name: '5. Settled / Done',
-      description: 'Payment verified & receipt issued',
-      count: 56,
-      amount: 924000,
-      activePercent: 100,
-    },
-  ];
+  const stages = useMemo(() => buildStageFunnelFromInvoices(invoices), [invoices]);
+  const { channels, totalYield } = useMemo(
+    () => buildChannelAnalytics(invoices, payments, channelTelemetry),
+    [invoices, payments, channelTelemetry]
+  );
 
-  const getChannelIcon = (type: ChannelPerformance['channel']) => {
+  const getChannelIcon = (type: ChannelType) => {
     switch (type) {
       case 'email':
         return <Mail className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />;
@@ -153,7 +125,7 @@ export const StagesAndChannelsBlock: React.FC<StagesAndChannelsBlockProps> = ({
               </p>
             </div>
             <span className="text-xs font-mono font-semibold text-zinc-900 dark:text-white">
-              5 Stages • 142 Total Invoices
+              5 Stages • {invoices.length} Total {invoices.length === 1 ? 'Invoice' : 'Invoices'}
             </span>
           </div>
 
@@ -223,7 +195,7 @@ export const StagesAndChannelsBlock: React.FC<StagesAndChannelsBlockProps> = ({
               </p>
             </div>
             <span className="text-xs font-mono font-semibold text-emerald-600 dark:text-emerald-400">
-              Total Yield: {formatMoney(924000, currency)}
+              Total Yield: {formatMoney(totalYield, currency)}
             </span>
           </div>
 
@@ -245,7 +217,7 @@ export const StagesAndChannelsBlock: React.FC<StagesAndChannelsBlockProps> = ({
                           {chan.name.replace('Smart Cadence', 'Smart Outreach')}
                         </h4>
                         <span className="text-[10px] font-mono text-zinc-500">
-                          {chan.activeWorkflows} active workflows
+                          {chan.activeWorkflows} active {chan.activeWorkflows === 1 ? 'workflow' : 'workflows'}
                         </span>
                       </div>
                     </div>
@@ -286,7 +258,7 @@ export const StagesAndChannelsBlock: React.FC<StagesAndChannelsBlockProps> = ({
 
                 {/* Footer Metrics */}
                 <div className="flex items-center justify-between text-[11px] text-zinc-500 font-mono pt-3 mt-2 border-t border-zinc-100 dark:border-zinc-800">
-                  <span>Avg {chan.avgResponseHours}h response</span>
+                  <span>{chan.scheduledCount} scheduled</span>
                   <span className="text-zinc-700 dark:text-zinc-300 font-medium">{chan.deliveredPct}% delivered</span>
                 </div>
               </div>

@@ -23,6 +23,10 @@ import {
   recommendSequenceForRiskScore,
 } from './riskScoring.mjs';
 import { getInvoiceSequenceType } from './sequenceType';
+import {
+  extractChannelTelemetryFromRows,
+  type ChannelTelemetryMap,
+} from '../dashboard/utils/pipelineAnalytics.mjs';
 
 // --------------------------------------------------------------------------
 // Consolidated Recovery Outreach Table
@@ -637,6 +641,7 @@ export interface DashboardDataResult {
   customers: Record<string, CustomerProfile>;
   focusItems: FocusItem[];
   payments: PaymentRecord[];
+  channelTelemetry?: ChannelTelemetryMap;
   isCloud: boolean;
 }
 
@@ -679,6 +684,7 @@ export async function loadDashboardData(
         const customers = recoveryRowsToCustomers(invoices);
         const focusItems = recoveryRowsToFocusItems(invoices, rows);
         const payments = recoveryRowsToPayments(rows);
+        const channelTelemetry = extractChannelTelemetryFromRows(rows);
 
         // Cache locally for offline speed
         localStorage.setItem(getInvoicesKey(safeUserId, planTier, normalizedEmail), JSON.stringify(invoices));
@@ -691,6 +697,7 @@ export async function loadDashboardData(
           customers,
           focusItems,
           payments,
+          channelTelemetry,
           isCloud: true,
         };
       }

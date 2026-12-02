@@ -3,9 +3,7 @@ import confetti from 'canvas-confetti';
 import { 
   mockBusinessEntities, 
   mockKeyMetrics, 
-  mockAgeingBuckets, 
-  mockChannelPerformances, 
-  mockCashForecast 
+  mockAgeingBuckets
 } from './data/mockData';
 import { 
   PlanTier, 
@@ -56,6 +54,7 @@ import { NotificationToast, ToastMessage } from './components/NotificationToast'
 import { formatMoney } from './utils/formatters';
 import { getCurrencyCode, getCurrencySymbol } from '../lib/currency';
 import { convertCurrencyAmount, fetchLiveExchangeRates, revalueOpenForeignInvoices } from '../lib/fxRates';
+import type { ChannelTelemetryMap } from './utils/pipelineAnalytics.mjs';
 import { AccountProfileView } from './components/AccountProfileView';
 import { UserAccount } from '../types/auth';
 import { type InvoiceApprovalResult } from '../lib/invoiceWorkflow';
@@ -179,6 +178,7 @@ export function DashboardView({
   const [customers, setCustomers] = useState<Record<string, CustomerProfile>>({});
   const [focusItems, setFocusItems] = useState<FocusItem[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [channelTelemetry, setChannelTelemetry] = useState<ChannelTelemetryMap | null>(null);
   const [selectedBucket, setSelectedBucket] = useState<AgeingBucketId>('all');
   const [keyMetrics] = useState(mockKeyMetrics);
   const [isCloudDb, setIsCloudDb] = useState<boolean>(false);
@@ -281,6 +281,7 @@ export function DashboardView({
 
           setFocusItems([...escalationItems, ...baseFocus]);
           setPayments(res.payments);
+          setChannelTelemetry(res.channelTelemetry ?? null);
           setIsCloudDb(res.isCloud);
         }
       } catch (err) {
@@ -1823,14 +1824,17 @@ export function DashboardView({
           {activeTab === 'forecast' && (
             <div className="space-y-6">
               <ForecastAndTeamBlock
-                forecast={mockCashForecast}
+                invoices={invoices}
+                payments={verifiedPaymentsList}
                 planTier={planTier}
                 currency={accountCurrency}
                 onUpgradePrompt={() => handleUpgradePrompt('growth')}
               />
 
               <StagesAndChannelsBlock
-                channels={mockChannelPerformances}
+                invoices={invoices}
+                payments={verifiedPaymentsList}
+                channelTelemetry={channelTelemetry}
                 planTier={planTier}
                 currency={accountCurrency}
                 onUpgradePrompt={() => handleUpgradePrompt('basic')}

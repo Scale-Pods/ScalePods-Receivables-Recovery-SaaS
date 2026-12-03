@@ -124,6 +124,10 @@ export interface Invoice {
   avatarUrl?: string;
   amount: number;
   currency: string;
+  /** Cumulative amount already collected toward this invoice via partial payments. */
+  paidAmount?: number;
+  /** Individual payment tranches (partial + final) so each retains its own method, date, and note. */
+  paymentHistory?: PaymentTranche[];
   originalAmount?: number;
   originalCurrency?: string;
   originalCurrencyCode?: string;
@@ -154,6 +158,8 @@ export interface Invoice {
   hasDispute: boolean;
   disputeReason?: string;
   promisedDate?: string;
+  pauseUntil?: string;
+  pauseReason?: string;
   settlementOffer?: {
     discountPct: number;
     discountedAmount: number;
@@ -270,6 +276,16 @@ export const PAYMENT_TYPE_OPTIONS: { value: PaymentType; label: string; descript
   { value: 'Cheque', label: 'Cheque', description: 'Cheque payment' },
 ];
 
+export interface PaymentTranche {
+  id: string;
+  amount: number;
+  paymentMethod: string;
+  paymentNote?: string;
+  bankReference?: string;
+  settledAt: string;
+  isPartial?: boolean;
+}
+
 export interface PaymentRecord {
   id: string;
   invoiceId: string;
@@ -283,5 +299,17 @@ export interface PaymentRecord {
   bankReference: string;
   proofUrl?: string;
   status: 'verified' | 'pending';
+  /** True when this payment settled part of an invoice that still has an open balance. */
+  isPartial?: boolean;
   settledAt: string;
+}
+
+export type SettlementMode = 'full' | 'partial';
+
+export interface MarkPaidConfirmation {
+  mode: SettlementMode;
+  paidNow: number;
+  promisedDate?: string;
+  paymentType: PaymentType;
+  note: string;
 }

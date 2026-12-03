@@ -356,7 +356,7 @@ export function AIChatWidget({ uid }: { uid?: string }) {
         {open ? (
           <div
             className={cn(
-              "pointer-events-none fixed inset-x-3 z-50 flex justify-end sm:inset-x-auto sm:right-6",
+              "pointer-events-none fixed inset-x-3 z-40 flex justify-end sm:inset-x-auto sm:right-6",
               expanded ? "bottom-[84px] sm:bottom-6" : "bottom-[92px] sm:bottom-24",
             )}
           >
@@ -526,7 +526,7 @@ export function AIChatWidget({ uid }: { uid?: string }) {
         whileHover={{ scale: 1.06 }}
         whileTap={{ scale: 0.92 }}
         transition={{ type: "spring", bounce: 0.4, duration: 0.35 }}
-        className="group fixed bottom-5 right-5 z-50 flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-br from-violet-600 to-purple-700 text-white shadow-[0_12px_32px_-8px_rgba(124,58,237,0.65)] ring-1 ring-white/25 transition-shadow hover:shadow-[0_16px_40px_-8px_rgba(124,58,237,0.8)]"
+        className="group fixed bottom-5 right-5 z-40 flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-br from-violet-600 to-purple-700 text-white shadow-[0_12px_32px_-8px_rgba(124,58,237,0.65)] ring-1 ring-white/25 transition-shadow hover:shadow-[0_16px_40px_-8px_rgba(124,58,237,0.8)]"
       >
         <span className="pointer-events-none absolute right-16 hidden whitespace-nowrap rounded-lg bg-neutral-900 px-2.5 py-1.5 text-xs font-medium text-white opacity-0 shadow-lg transition-opacity group-hover:opacity-100 dark:bg-white dark:text-neutral-900 sm:block">
           Chat with Sia

@@ -4,6 +4,7 @@ import {
   CustomerProfile, 
   FocusItem, 
   PaymentRecord,
+  PaymentTranche,
   PlanTier,
   InvoiceStatus,
   CustomerRiskTier,
@@ -57,6 +58,112 @@ export function getEscalationValue(row: any): string {
   const raw = row?.Escalation ?? row?.escalation;
   if (raw === null || raw === undefined) return '';
   return String(raw).trim();
+}
+
+function normalizePaymentHistory(raw: unknown): PaymentTranche[] {
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(parsed)) return [];
+  const tranches: PaymentTranche[] = [];
+  for (let i = 0; i < parsed.length; i += 1) {
+    const item = parsed[i];
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, any>;
+    const amount = Number(rec.amount);
+    if (!Number.isFinite(amount) || amount <= 0) continue;
+    tranches.push({
+      id: String(rec.id || `tranche-${i + 1}`),
+      amount,
+      paymentMethod: String(rec.paymentMethod || 'Bank Settlement'),
+      ...(rec.paymentNote ? { paymentNote: String(rec.paymentNote) } : {}),
+      ...(rec.bankReference ? { bankReference: String(rec.bankReference) } : {}),
+      settledAt: String(rec.settledAt || new Date().toISOString()),
+      ...(rec.isPartial !== undefined ? { isPartial: Boolean(rec.isPartial) } : {}),
+    });
+  }
+  return tranches;
+}
+
+function formatDistinctPaymentTypes(
+  history: PaymentTranche[] | undefined,
+  fallbackType?: string | null
+): string | null {
+  const seen = new Set<string>();
+  const methods: string[] = [];
+  for (const entry of history || []) {
+    const m = String(entry.paymentMethod || '').trim();
+    if (!m || seen.has(m.toLowerCase())) continue;
+    seen.add(m.toLowerCase());
+    methods.push(m);
+  }
+  if (methods.length > 0) return methods.join(', ');
+  const fb = String(fallbackType || '').trim();
+  return fb || null;
+}
+
+function formatCombinedPaymentNotes(
+  history: PaymentTranche[] | undefined,
+  fallbackNote?: string | null
+): string | null {
+  const entries = history || [];
+  const withNotes = entries.filter((e) => String(e.paymentNote || '').trim().length > 0);
+  if (withNotes.length === 0) {
+    const fb = String(fallbackNote || '').trim();
+    return fb || null;
+  }
+  if (entries.length <= 1 && withNotes.length === 1) {
+    return String(withNotes[0].paymentNote).trim();
+  }
+  return withNotes
+    .map((e) => `${e.paymentMethod}: ${String(e.paymentNote).trim()}`)
+    .join(' | ');
+}
+
+function getTodayIsoLocal(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function autoResumeExpiredPauses(invoices: Invoice[]): {
+  invoices: Invoice[];
+  resumed: Invoice[];
+} {
+  const todayIso = getTodayIsoLocal();
+  const resumed: Invoice[] = [];
+  const nextInvoices = invoices.map((inv) => {
+    if (inv.status !== 'paused' || !inv.pauseUntil || inv.pauseUntil >= todayIso) {
+      return inv;
+    }
+    const resumedStatus: InvoiceStatus = inv.promisedDate ? 'promise' : 'active';
+    const nextInv: Invoice = {
+      ...inv,
+      status: resumedStatus,
+      pauseUntil: undefined,
+      pauseReason: undefined,
+      timeline: [
+        {
+          id: `evt-autoresume-${inv.id}-${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          type: 'owner_action',
+          title: 'Outreach Auto-Resumed',
+          description: `Scheduled hold ended (${inv.pauseUntil}); cadence restored to ${resumedStatus === 'promise' ? 'Promised' : 'Active'}.`,
+        },
+        ...inv.timeline,
+      ],
+    };
+    resumed.push(nextInv);
+    return nextInv;
+  });
+  return { invoices: nextInvoices, resumed };
 }
 
 function normalizeConfigDate(value: unknown): string {
@@ -349,13 +456,40 @@ export function recoveryRowToInvoice(row: any, defaultCurrency = 'INR'): Invoice
       description: row.summary || `Intent registered: ${row.intent}`,
     });
   }
-  if ((status === 'paid' || row.closed?.toLowerCase() === 'yes') && (row.Payment_Date || row.Final_Amount)) {
+  const paymentHistory = normalizePaymentHistory(row.payment_history);
+  if (paymentHistory.length > 0) {
+    paymentHistory.forEach((entry, idx) => {
+      timeline.push({
+        id: entry.id || `evt-pay-${row.id}-${idx}`,
+        timestamp: entry.settledAt || row.Payment_Date || new Date().toISOString(),
+        type: 'payment_verified',
+        title: entry.isPartial
+          ? `Partial Payment (${entry.paymentMethod})`
+          : `Payment Recorded (${entry.paymentMethod})`,
+        description: `Received ${currency}${Number(entry.amount).toLocaleString('en-IN')} via ${entry.paymentMethod}${entry.paymentNote ? `. Note: ${entry.paymentNote}` : ''}`,
+      });
+    });
+  } else if ((status === 'paid' || row.closed?.toLowerCase() === 'yes') && (row.Payment_Date || row.Final_Amount)) {
     timeline.push({
       id: `evt-pay-${row.id}`,
       timestamp: row.Payment_Date || new Date().toISOString(),
       type: 'payment_verified',
       title: 'Payment Recorded',
       description: `Received Final Amount ${currency}${Number(row.Final_Amount || amount).toLocaleString('en-IN')}`,
+    });
+  }
+
+  const pauseUntilValue = row.pause_until
+    ? normalizeConfigDate(row.pause_until) || String(row.pause_until).slice(0, 10)
+    : undefined;
+  const pauseReasonValue = String(row.pause_reason || '').trim() || undefined;
+  if (status === 'paused' && (pauseUntilValue || pauseReasonValue)) {
+    timeline.push({
+      id: `evt-pause-${row.id}`,
+      timestamp: row.updated_at || new Date().toISOString(),
+      type: 'owner_action',
+      title: `Outreach Paused${pauseUntilValue ? ` (until ${pauseUntilValue})` : ''}`,
+      description: pauseReasonValue || 'Outreach paused by owner.',
     });
   }
 
@@ -387,6 +521,19 @@ export function recoveryRowToInvoice(row: any, defaultCurrency = 'INR'): Invoice
       ? getCurrencySymbol(row.original_currency, String(row.original_currency))
       : '';
 
+  const isPaidRow = status === 'paid' || rawClosed === 'yes' || rawClosed === 'true';
+  const paidCredit = Number(row.credit);
+  const historyTotal = paymentHistory.reduce((sum, entry) => sum + entry.amount, 0);
+  const paidAmount =
+    !isPaidRow && Number.isFinite(paidCredit) && paidCredit > 0
+      ? paidCredit
+      : isPaidRow && Number(row.Final_Amount) > 0
+        ? Number(row.Final_Amount)
+        : historyTotal > 0
+          ? historyTotal
+          : undefined;
+  const promisedDateValue = row.promised_date || row.Payment_Date || undefined;
+
   return {
     id: String(row.id),
     invoiceNumber,
@@ -397,6 +544,8 @@ export function recoveryRowToInvoice(row: any, defaultCurrency = 'INR'): Invoice
     customerCompany: partyName,
     amount,
     currency,
+    ...(paidAmount !== undefined ? { paidAmount } : {}),
+    ...(paymentHistory.length > 0 ? { paymentHistory } : {}),
     ...(row.original_amount !== null && row.original_amount !== undefined && !isNaN(Number(row.original_amount))
       ? { originalAmount: Number(row.original_amount) }
       : {}),
@@ -422,7 +571,9 @@ export function recoveryRowToInvoice(row: any, defaultCurrency = 'INR'): Invoice
     hasTicket: false,
     hasDispute: Boolean(row.dispute === 'yes' || row.dispute === 'true'),
     disputeReason: row.dispute_reason || (row.dispute === 'yes' ? 'Dispute flagged during recovery' : undefined),
-    promisedDate: row.Payment_Date,
+    promisedDate: promisedDateValue,
+    ...(pauseUntilValue ? { pauseUntil: pauseUntilValue } : {}),
+    ...(pauseReasonValue ? { pauseReason: pauseReasonValue } : {}),
     timeline,
     outreachSequence,
   };
@@ -453,7 +604,7 @@ export function invoiceToRecoveryRow(
     original_amount: String(inv.originalAmount ?? inv.amount),
     original_currency: originalCurrencyCode,
     fx_rate: inv.fxRate ?? null,
-    running_balance: String(inv.amount),
+    running_balance: inv.status === 'paid' ? '0' : String(inv.amount),
     debit: String(inv.amount),
     credit: '0',
     current_stage: inv.currentStage,
@@ -612,10 +763,29 @@ export function recoveryRowsToPayments(rawRows: any[]): PaymentRecord[] {
 
   for (const r of rawRows) {
     const isPaid = r.status?.toLowerCase() === 'paid' || r.closed?.toLowerCase() === 'yes';
-    if (isPaid) {
+    const creditAmt = Number(r.credit || 0);
+    const history = normalizePaymentHistory(r.payment_history);
+    if (history.length > 0) {
+      history.forEach((entry, idx) => {
+        payments.push({
+          id: entry.id || `pay-${r.id}-${idx}`,
+          invoiceId: String(r.id),
+          invoiceNumber: r.bill_no || r.voucher_no || `INV-${r.id}`,
+          customerName: r.party_name || r.customer_name || 'Customer',
+          customerCompany: r.party_name || r.customer_name || 'Customer',
+          amount: entry.amount,
+          paymentMethod: entry.paymentMethod || r.Type || 'Bank Settlement',
+          paymentNote: entry.paymentNote || undefined,
+          bankReference: entry.bankReference || r.voucher_no || `REF-${r.id}`,
+          status: 'verified',
+          ...(isPaid ? {} : { isPartial: true }),
+          settledAt: entry.settledAt || r.Payment_Date || r.updated_at || new Date().toISOString(),
+        });
+      });
+    } else if (isPaid) {
       payments.push({
         id: `pay-${r.id}`,
-        invoiceId: `inv-${r.id}`,
+        invoiceId: String(r.id),
         invoiceNumber: r.bill_no || r.voucher_no || `INV-${r.id}`,
         customerName: r.party_name || r.customer_name || 'Customer',
         customerCompany: r.party_name || r.customer_name || 'Customer',
@@ -625,6 +795,21 @@ export function recoveryRowsToPayments(rawRows: any[]): PaymentRecord[] {
         bankReference: r.voucher_no || `REF-${r.id}`,
         status: 'verified',
         settledAt: r.Payment_Date || r.updated_at || new Date().toISOString(),
+      });
+    } else if (Number.isFinite(creditAmt) && creditAmt > 0) {
+      payments.push({
+        id: `pay-partial-${r.id}`,
+        invoiceId: String(r.id),
+        invoiceNumber: r.bill_no || r.voucher_no || `INV-${r.id}`,
+        customerName: r.party_name || r.customer_name || 'Customer',
+        customerCompany: r.party_name || r.customer_name || 'Customer',
+        amount: creditAmt,
+        paymentMethod: r.Type || 'Partial Payment',
+        paymentNote: r.Note || undefined,
+        bankReference: r.voucher_no || `PART-${r.id}`,
+        status: 'verified',
+        isPartial: true,
+        settledAt: r.updated_at || new Date().toISOString(),
       });
     }
   }
@@ -679,8 +864,14 @@ export async function loadDashboardData(
       if (error) {
         console.warn(`[DashboardDb] Query on ${targetTable} notice:`, error);
       } else if (rows) {
-        // Map rows directly to frontend models
-        const invoices = rows.map((row) => recoveryRowToInvoice(row, defaultCurrency));
+        // Map rows directly to frontend models and auto-resume any expired holds
+        const mappedInvoices = rows.map((row) => recoveryRowToInvoice(row, defaultCurrency));
+        const { invoices, resumed } = autoResumeExpiredPauses(mappedInvoices);
+        if (resumed.length > 0) {
+          void Promise.all(
+            resumed.map((inv) => saveInvoiceInDb(safeUserId, inv, planTier, userEmail))
+          );
+        }
         const customers = recoveryRowsToCustomers(invoices);
         const focusItems = recoveryRowsToFocusItems(invoices, rows);
         const payments = recoveryRowsToPayments(rows);
@@ -714,7 +905,12 @@ export async function loadDashboardData(
     const rawPayments = localStorage.getItem(getPaymentsKey(safeUserId, planTier, normalizedEmail));
 
     if (rawInvoices && rawCustomers) {
-      const parsedInvoices: Invoice[] = JSON.parse(rawInvoices);
+      const { invoices: parsedInvoices, resumed: localResumed } = autoResumeExpiredPauses(
+        JSON.parse(rawInvoices)
+      );
+      if (localResumed.length > 0) {
+        localStorage.setItem(getInvoicesKey(safeUserId, planTier, normalizedEmail), JSON.stringify(parsedInvoices));
+      }
       const openInvoiceIds = new Set(
         parsedInvoices
           .filter((inv) => inv.status !== 'paid' && inv.currentStage !== 'Done')
@@ -723,7 +919,7 @@ export async function loadDashboardData(
       );
       const rawPaymentsList: PaymentRecord[] = rawPayments ? JSON.parse(rawPayments) : [];
       const cleanPayments = rawPaymentsList.filter(
-        (p) => !openInvoiceIds.has(p.invoiceId) && !openInvoiceIds.has(p.invoiceNumber)
+        (p) => Boolean(p.isPartial) || (!openInvoiceIds.has(p.invoiceId) && !openInvoiceIds.has(p.invoiceNumber))
       );
 
       return {
@@ -822,6 +1018,40 @@ export async function addInvoiceToDb(
   }
 }
 
+async function updateRecoveryRowWithRetry(
+  targetTable: string,
+  invoice: Pick<Invoice, 'id' | 'invoiceNumber'>,
+  initialData: Record<string, any>,
+  safeUserId: string,
+  normalizedEmail: string
+): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) return;
+  const payload = { ...initialData };
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    let error: any = null;
+    if (!isNaN(Number(invoice.id))) {
+      const res = await supabase.from(targetTable).update(payload).eq('id', Number(invoice.id));
+      error = res.error;
+    } else {
+      let q = supabase.from(targetTable).update(payload).eq('bill_no', invoice.invoiceNumber);
+      if (safeUserId !== 'local_user') {
+        q = q.eq('customer_uid', safeUserId);
+      } else if (normalizedEmail) {
+        q = q.ilike('customer_email', normalizedEmail);
+      }
+      const res = await q;
+      error = res.error;
+    }
+    if (!error) break;
+    const missingCol = extractMissingColumn(error);
+    if (missingCol && missingCol in payload) {
+      delete payload[missingCol];
+      continue;
+    }
+    break;
+  }
+}
+
 /**
  * Saves or updates an invoice in the active tier's Supabase table
  */
@@ -855,45 +1085,36 @@ export async function saveInvoiceInDb(
         invoice.originalCurrencyCode || invoice.originalCurrency || currencyCode,
         currencyCode
       );
+      const isPaid = invoice.status === 'paid';
       const updateData: Record<string, any> = {
-        status: invoice.status === 'paid' ? 'Paid' : invoice.status === 'paused' ? 'Paused' : 'Active',
+        status: isPaid ? 'Paid' : invoice.status === 'paused' ? 'Paused' : invoice.status === 'promise' ? 'Promise' : 'Active',
         current_stage: invoice.currentStage,
         next_action: invoice.nextScheduledStep,
         currency: currencyCode,
         overdue_amount: String(invoice.amount),
+        running_balance: isPaid ? '0' : String(invoice.amount),
+        ...(invoice.paidAmount !== undefined ? { credit: String(invoice.paidAmount) } : {}),
+        ...(invoice.paymentHistory?.length
+          ? {
+              payment_history: invoice.paymentHistory,
+              Type: formatDistinctPaymentTypes(invoice.paymentHistory),
+              Note: formatCombinedPaymentNotes(invoice.paymentHistory),
+            }
+          : {}),
         ...(invoice.originalAmount !== undefined ? { original_amount: String(invoice.originalAmount) } : {}),
         original_currency: originalCurrencyCode,
         ...(invoice.fxRate !== undefined ? { fx_rate: invoice.fxRate } : {}),
-        ...(invoice.status === 'paid' ? { Final_Amount: String(invoice.amount) } : {}),
+        ...(invoice.promisedDate !== undefined ? { promised_date: invoice.promisedDate || null } : {}),
+        pause_until: invoice.status === 'paused' ? (invoice.pauseUntil || null) : null,
+        pause_reason: invoice.status === 'paused' ? (invoice.pauseReason || null) : null,
+        ...(isPaid ? { Final_Amount: String(invoice.paidAmount ?? invoice.amount) } : {}),
         updated_at: new Date().toISOString(),
       };
       if (safeUserId !== 'local_user') {
         updateData.customer_uid = safeUserId;
       }
 
-      for (let attempt = 0; attempt < 8; attempt += 1) {
-        let error: any = null;
-        if (!isNaN(Number(invoice.id))) {
-          const res = await supabase.from(targetTable).update(updateData).eq('id', Number(invoice.id));
-          error = res.error;
-        } else {
-          let q = supabase.from(targetTable).update(updateData).eq('bill_no', invoice.invoiceNumber);
-          if (safeUserId !== 'local_user') {
-            q = q.eq('customer_uid', safeUserId);
-          } else if (normalizedEmail) {
-            q = q.ilike('customer_email', normalizedEmail);
-          }
-          const res = await q;
-          error = res.error;
-        }
-        if (!error) break;
-        const missingCol = extractMissingColumn(error);
-        if (missingCol && missingCol in updateData) {
-          delete updateData[missingCol];
-          continue;
-        }
-        break;
-      }
+      await updateRecoveryRowWithRetry(targetTable, invoice, updateData, safeUserId, normalizedEmail);
     } catch (err) {
       console.warn(`Supabase update error on ${targetTable}:`, err);
     }
@@ -940,28 +1161,126 @@ export async function recordPaymentInDb(
   // 2. Update in Supabase targetTable
   if (isSupabaseConfigured && supabase) {
     try {
-      const updateData = {
+      const settledTotal = updatedInvoice.paidAmount ?? payment.amount;
+      const history: PaymentTranche[] =
+        updatedInvoice.paymentHistory && updatedInvoice.paymentHistory.length > 0
+          ? updatedInvoice.paymentHistory
+          : [
+              {
+                id: payment.id,
+                amount: payment.amount,
+                paymentMethod: payment.paymentMethod,
+                ...(payment.paymentNote ? { paymentNote: payment.paymentNote } : {}),
+                ...(payment.bankReference ? { bankReference: payment.bankReference } : {}),
+                settledAt: payment.settledAt || new Date().toISOString(),
+                isPartial: false,
+              },
+            ];
+      const updateData: Record<string, any> = {
         status: 'Paid',
         closed: 'yes',
-        Final_Amount: String(payment.amount),
+        overdue_amount: String(settledTotal),
+        running_balance: '0',
+        credit: String(settledTotal),
+        Final_Amount: String(settledTotal),
         Payment_Date: payment.settledAt || new Date().toISOString(),
-        Type: payment.paymentMethod || null,
-        Note: payment.paymentNote || null,
+        promised_date: null,
+        pause_until: null,
+        pause_reason: null,
+        payment_history: history,
+        Type: formatDistinctPaymentTypes(history, payment.paymentMethod),
+        Note: formatCombinedPaymentNotes(history, payment.paymentNote),
         current_stage: 'Done',
         updated_at: new Date().toISOString(),
       };
 
-      if (!isNaN(Number(updatedInvoice.id))) {
-        await supabase.from(targetTable).update(updateData).eq('id', Number(updatedInvoice.id));
-      } else {
-        let q = supabase.from(targetTable).update(updateData).eq('bill_no', updatedInvoice.invoiceNumber);
-        if (normalizedEmail) {
-          q = q.ilike('customer_email', normalizedEmail);
-        }
-        await q;
-      }
+      await updateRecoveryRowWithRetry(targetTable, updatedInvoice, updateData, safeUserId, normalizedEmail);
     } catch (cloudErr) {
       console.warn(`Supabase payment sync note on ${targetTable}:`, cloudErr);
+    }
+  }
+}
+
+/**
+ * Records a partial payment while keeping remaining balance open on the ledger.
+ */
+export async function recordPartialPaymentInDb(
+  userId: string,
+  payment: PaymentRecord | null,
+  updatedInvoice: Invoice,
+  updatedCustomer?: CustomerProfile,
+  planTier: PlanTier = 'free',
+  userEmail?: string
+): Promise<void> {
+  const safeUserId = userId || 'local_user';
+  const targetTable = getRecoveryTableName(planTier);
+  const normalizedEmail = (userEmail || '').toLowerCase().trim();
+
+  // 1. Update Local Cache
+  try {
+    if (payment) {
+      const existingPaymentsRaw = localStorage.getItem(getPaymentsKey(safeUserId, planTier, normalizedEmail)) || '[]';
+      const payments: PaymentRecord[] = JSON.parse(existingPaymentsRaw);
+      payments.unshift(payment);
+      localStorage.setItem(getPaymentsKey(safeUserId, planTier, normalizedEmail), JSON.stringify(payments));
+    }
+
+    const existingInvoicesRaw = localStorage.getItem(getInvoicesKey(safeUserId, planTier, normalizedEmail)) || '[]';
+    const invoices: Invoice[] = JSON.parse(existingInvoicesRaw);
+    const updatedInvoices = invoices.map((inv) => (inv.id === updatedInvoice.id ? updatedInvoice : inv));
+    localStorage.setItem(getInvoicesKey(safeUserId, planTier, normalizedEmail), JSON.stringify(updatedInvoices));
+
+    if (updatedCustomer) {
+      const existingCustomersRaw = localStorage.getItem(getCustomersKey(safeUserId, planTier, normalizedEmail)) || '{}';
+      const customers: Record<string, CustomerProfile> = JSON.parse(existingCustomersRaw);
+      customers[updatedCustomer.id] = updatedCustomer;
+      localStorage.setItem(getCustomersKey(safeUserId, planTier, normalizedEmail), JSON.stringify(customers));
+    }
+  } catch (err) {
+    console.warn('Local partial payment cache update error:', err);
+  }
+
+  // 2. Update in Supabase targetTable
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const history: PaymentTranche[] =
+        updatedInvoice.paymentHistory && updatedInvoice.paymentHistory.length > 0
+          ? updatedInvoice.paymentHistory
+          : payment
+            ? [
+                {
+                  id: payment.id,
+                  amount: payment.amount,
+                  paymentMethod: payment.paymentMethod,
+                  ...(payment.paymentNote ? { paymentNote: payment.paymentNote } : {}),
+                  ...(payment.bankReference ? { bankReference: payment.bankReference } : {}),
+                  settledAt: payment.settledAt || new Date().toISOString(),
+                  isPartial: true,
+                },
+              ]
+            : [];
+      const updateData: Record<string, any> = {
+        status: updatedInvoice.status === 'promise' ? 'Promise' : 'Active',
+        closed: 'no',
+        overdue_amount: String(updatedInvoice.amount),
+        running_balance: String(updatedInvoice.amount),
+        ...(updatedInvoice.originalAmount !== undefined
+          ? { original_amount: String(updatedInvoice.originalAmount) }
+          : {}),
+        credit: String(updatedInvoice.paidAmount ?? 0),
+        Payment_Date: updatedInvoice.promisedDate || null,
+        promised_date: updatedInvoice.promisedDate || null,
+        pause_until: null,
+        pause_reason: null,
+        payment_history: history,
+        Type: formatDistinctPaymentTypes(history, payment?.paymentMethod),
+        Note: formatCombinedPaymentNotes(history, payment?.paymentNote),
+        updated_at: new Date().toISOString(),
+      };
+
+      await updateRecoveryRowWithRetry(targetTable, updatedInvoice, updateData, safeUserId, normalizedEmail);
+    } catch (cloudErr) {
+      console.warn(`Supabase partial payment sync note on ${targetTable}:`, cloudErr);
     }
   }
 }

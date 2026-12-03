@@ -199,10 +199,28 @@ export const TimelineDrawer: React.FC<TimelineDrawerProps> = ({
             {/* Overview Card */}
             <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/80 dark:bg-zinc-900/40 p-4 flex items-center justify-between shadow-xs">
               <div>
-                <span className="text-[11px] font-mono uppercase font-semibold text-zinc-500 dark:text-zinc-400">Amount Due</span>
+                <span className="text-[11px] font-mono uppercase font-semibold text-zinc-500 dark:text-zinc-400">
+                  {isPaid ? 'Total Settled' : 'Amount Due'}
+                </span>
                 <div className="text-2xl font-bold font-mono text-zinc-900 dark:text-white tabular-nums">
                   {formatMoney(invoice.amount, invoice.currency)}
                 </div>
+                {!isPaid && (invoice.paidAmount ?? 0) > 0 && (
+                  <div className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 mt-0.5">
+                    Paid so far: {formatMoney(invoice.paidAmount || 0, invoice.currency)}
+                  </div>
+                )}
+                {!isPaid && invoice.promisedDate && (
+                  <div className="text-[11px] font-mono text-amber-600 dark:text-amber-400 mt-0.5">
+                    Promised balance date: {invoice.promisedDate}
+                  </div>
+                )}
+                {!isPaid && invoice.status === 'paused' && (invoice.pauseUntil || invoice.pauseReason) && (
+                  <div className="text-[11px] font-mono text-amber-600 dark:text-amber-400 mt-0.5">
+                    Outreach paused{invoice.pauseUntil ? ` until ${invoice.pauseUntil}` : ''}
+                    {invoice.pauseReason ? ` — ${invoice.pauseReason}` : ''}
+                  </div>
+                )}
                 {invoice.originalAmount !== undefined &&
                   invoice.originalCurrencyCode &&
                   getCurrencyCode(invoice.currency) !== invoice.originalCurrencyCode && (

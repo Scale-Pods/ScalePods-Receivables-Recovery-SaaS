@@ -232,6 +232,20 @@ export function revalueOpenForeignInvoices(
       inv.originalAmount !== undefined && Number.isFinite(Number(inv.originalAmount))
         ? Number(inv.originalAmount)
         : Number(inv.amount || 0);
+    let nextPaidAmount = inv.paidAmount;
+    let nextPaymentHistory = inv.paymentHistory;
+    if (displayCode !== targetCode) {
+      if (inv.paidAmount !== undefined && inv.paidAmount > 0) {
+        const paidConv = convertCurrencyAmount(inv.paidAmount, displayCode, targetCode, rates);
+        if (paidConv.converted) nextPaidAmount = paidConv.amount;
+      }
+      if (inv.paymentHistory?.length) {
+        nextPaymentHistory = inv.paymentHistory.map((entry) => {
+          const entryConv = convertCurrencyAmount(entry.amount, displayCode, targetCode, rates);
+          return entryConv.converted ? { ...entry, amount: entryConv.amount } : entry;
+        });
+      }
+    }
 
     // Same billed & target currency with mismatched display currency (e.g. legacy row)
     if (sourceCode === targetCode) {
@@ -240,6 +254,8 @@ export function revalueOpenForeignInvoices(
       return {
         ...inv,
         amount: sourceAmount,
+        paidAmount: nextPaidAmount,
+        ...(nextPaymentHistory ? { paymentHistory: nextPaymentHistory } : {}),
         currency: targetSymbol,
         originalAmount: sourceAmount,
         originalCurrency: getCurrencySymbol(sourceCode, sourceCode),
@@ -253,6 +269,8 @@ export function revalueOpenForeignInvoices(
 
     if (
       inv.amount === conv.amount &&
+      nextPaidAmount === inv.paidAmount &&
+      nextPaymentHistory === inv.paymentHistory &&
       displayCode === targetCode &&
       inv.fxRate === conv.rate
     ) {
@@ -263,6 +281,8 @@ export function revalueOpenForeignInvoices(
     return {
       ...inv,
       amount: conv.amount,
+      paidAmount: nextPaidAmount,
+      ...(nextPaymentHistory ? { paymentHistory: nextPaymentHistory } : {}),
       currency: targetSymbol,
       originalAmount: sourceAmount,
       originalCurrency: inv.originalCurrency || getCurrencySymbol(sourceCode, sourceCode),

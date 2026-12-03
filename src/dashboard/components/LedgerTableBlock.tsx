@@ -213,7 +213,7 @@ export const LedgerTableBlock: React.FC<LedgerTableBlockProps> = ({
       return (
         <span className="inline-flex items-center gap-1.5 text-xs text-zinc-700 dark:text-zinc-300 font-medium">
           <span className="w-2 h-2 rounded-full bg-zinc-400" />
-          <span>3-Day Hold</span>
+          <span>Paused</span>
         </span>
       );
     }
@@ -352,7 +352,7 @@ export const LedgerTableBlock: React.FC<LedgerTableBlockProps> = ({
             >
               <option value="all">All Active States</option>
               <option value="active">Active</option>
-              <option value="paused">3-Day Hold</option>
+              <option value="paused">Paused / Hold</option>
               <option value="disputed">Disputed</option>
               <option value="promise">Promised</option>
             </select>
@@ -475,6 +475,17 @@ export const LedgerTableBlock: React.FC<LedgerTableBlockProps> = ({
                         <div className="font-mono font-bold text-sm sm:text-base text-zinc-900 dark:text-white tabular-nums">
                           {formatMoney(inv.amount, inv.currency)}
                         </div>
+                        {!isPaid && (inv.paidAmount ?? 0) > 0 && (() => {
+                          const methods = Array.from(
+                            new Set((inv.paymentHistory || []).map((p) => p.paymentMethod).filter(Boolean))
+                          );
+                          return (
+                            <div className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
+                              Paid: {formatMoney(inv.paidAmount || 0, inv.currency)}
+                              {methods.length > 0 ? ` (${methods.join(', ')})` : ''}
+                            </div>
+                          );
+                        })()}
                         {inv.originalAmount !== undefined &&
                           inv.originalCurrencyCode &&
                           getCurrencyCode(inv.currency) !== inv.originalCurrencyCode && (
@@ -501,27 +512,65 @@ export const LedgerTableBlock: React.FC<LedgerTableBlockProps> = ({
 
                       {/* Recovery State - Clean neutral text + indicator dot */}
                       <td className="py-3.5 px-4">
-                        {getStatusBadge(inv.status, inv.currentStage)}
+                        <div>
+                          {getStatusBadge(inv.status, inv.currentStage)}
+                          {!isPaid && inv.promisedDate && (
+                            <div className="text-[10px] font-mono text-amber-600 dark:text-amber-400 mt-0.5">
+                              Promised: {formatLedgerDate(inv.promisedDate)}
+                            </div>
+                          )}
+                          {!isPaid && inv.status === 'paused' && inv.pauseUntil && (
+                            <div
+                              className="text-[10px] font-mono text-zinc-500 dark:text-zinc-400 mt-0.5"
+                              title={inv.pauseReason}
+                            >
+                              Until: {formatLedgerDate(inv.pauseUntil)}
+                            </div>
+                          )}
+                        </div>
                       </td>
 
                       {/* Last Touch or Payment Settlement Record */}
                       <td className="py-3.5 px-4">
-                        {isPaid ? (
-                          <div>
-                            <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>{payments.find((p) => p.invoiceId === inv.id || p.invoiceNumber === inv.invoiceNumber)?.paymentMethod || 'Bank Wire (RTGS)'}</span>
-                            </div>
-                            <div className="text-[11px] text-zinc-500 font-mono mt-0.5 truncate">
-                              Ref: {payments.find((p) => p.invoiceId === inv.id || p.invoiceNumber === inv.invoiceNumber)?.bankReference || 'Confirmed & Cleared'}
-                            </div>
-                            {payments.find((p) => p.invoiceId === inv.id || p.invoiceNumber === inv.invoiceNumber)?.paymentNote && (
-                              <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 truncate" title={payments.find((p) => p.invoiceId === inv.id || p.invoiceNumber === inv.invoiceNumber)?.paymentNote}>
-                                Note: {payments.find((p) => p.invoiceId === inv.id || p.invoiceNumber === inv.invoiceNumber)?.paymentNote}
+                        {isPaid ? (() => {
+                          const invPayments = payments.filter(
+                            (p) => p.invoiceId === inv.id || p.invoiceNumber === inv.invoiceNumber
+                          );
+                          const distinctMethods = Array.from(
+                            new Set(invPayments.map((p) => p.paymentMethod).filter(Boolean))
+                          );
+                          const methodLabel =
+                            distinctMethods.length > 0
+                              ? `${distinctMethods.join(', ')}${invPayments.length > 1 ? ` (${invPayments.length}x)` : ''}`
+                              : 'Bank Wire (RTGS)';
+                          const latestRef = invPayments[0]?.bankReference || 'Confirmed & Cleared';
+                          const combinedNotes = invPayments
+                            .map((p) =>
+                              p.paymentNote
+                                ? invPayments.length > 1
+                                  ? `${p.paymentMethod}: ${p.paymentNote}`
+                                  : p.paymentNote
+                                : ''
+                            )
+                            .filter(Boolean)
+                            .join(' | ');
+                          return (
+                            <div>
+                              <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                <span>{methodLabel}</span>
                               </div>
-                            )}
-                          </div>
-                        ) : (
+                              <div className="text-[11px] text-zinc-500 font-mono mt-0.5 truncate">
+                                Ref: {latestRef}
+                              </div>
+                              {combinedNotes && (
+                                <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 truncate" title={combinedNotes}>
+                                  Note: {combinedNotes}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })() : (
                           <div>
                             <div className="flex items-center gap-2 text-zinc-700 dark:text-zinc-300">
                               {getChannelIcon(inv.lastTouch.channel)}

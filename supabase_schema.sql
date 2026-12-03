@@ -347,9 +347,13 @@ alter table public.recovery_outreach add column if not exists original_amount nu
 alter table public.recovery_outreach add column if not exists original_currency text;
 alter table public.recovery_outreach add column if not exists fx_rate numeric;
 
--- Payment mode and optional note captured when an invoice is marked paid.
+-- Payment mode, promised date, and optional note captured when an invoice is marked paid / partially paid.
 alter table public.recovery_outreach add column if not exists "Type" text;
 alter table public.recovery_outreach add column if not exists "Note" text;
+alter table public.recovery_outreach add column if not exists promised_date date;
+alter table public.recovery_outreach add column if not exists payment_history jsonb default '[]'::jsonb;
+alter table public.recovery_outreach add column if not exists pause_until date;
+alter table public.recovery_outreach add column if not exists pause_reason text;
 
 -- Channel scheduling columns used by the approval-time date generator.
 do $$

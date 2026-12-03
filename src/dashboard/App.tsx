@@ -9,18 +9,22 @@ import {
   PlanTier, 
   AgeingBucketId, 
   Invoice, 
+  InvoiceStatus,
   CustomerProfile, 
   CustomerRiskTier,
   CadenceIntensity,
   FocusItem,
   BusinessEntity,
   PaymentRecord,
-  PaymentType
+  PaymentTranche,
+  PaymentType,
+  MarkPaidConfirmation
 } from './types/dashboard';
 
 import { 
   loadDashboardData, 
   recordPaymentInDb, 
+  recordPartialPaymentInDb,
   saveInvoiceInDb, 
   addInvoiceToDb, 
   saveCustomerInDb, 
@@ -428,13 +432,13 @@ export function DashboardView({
       .filter(Boolean)
   ), [invoices]);
 
-  // Verified / Collected Payments (excludes any phantom payment linked to an open invoice)
+  // Verified / Collected Payments (keeps explicit partial payments on open invoices, excludes phantom unflagged entries)
   const verifiedPaymentsList = React.useMemo(() => (
     payments.filter(
       (p) =>
         (p.status === 'verified' || !p.status) &&
-        !openInvoiceKeys.has(p.invoiceId) &&
-        !openInvoiceKeys.has(p.invoiceNumber)
+        (Boolean(p.isPartial) ||
+          (!openInvoiceKeys.has(p.invoiceId) && !openInvoiceKeys.has(p.invoiceNumber)))
     )
   ), [payments, openInvoiceKeys]);
 
@@ -486,98 +490,289 @@ export function DashboardView({
     };
   });
 
-  // Persists the settlement once the owner has chosen the payment type and note.
-  const completeMarkPaid = (invoice: Invoice, paymentType: PaymentType, note: string) => {
+  // Persists full or partial settlements once the owner confirms in MarkPaidModal.
+  const completeMarkPaid = (invoice: Invoice, confirmation: MarkPaidConfirmation) => {
+    const previousAmount = Math.max(0, Number(invoice.amount || 0));
+    const previousPaid = Math.max(0, Number(invoice.paidAmount || 0));
+    const requestedPaidNow = Math.max(0, Math.min(previousAmount, Number(confirmation.paidNow || 0)));
+    const isFullSettlement =
+      confirmation.mode === 'full' || requestedPaidNow >= previousAmount - 0.005;
+    const paidNow = isFullSettlement
+      ? previousAmount
+      : Math.round((requestedPaidNow + Number.EPSILON) * 100) / 100;
+    const remainingBalance = isFullSettlement
+      ? 0
+      : Math.max(0, Math.round((previousAmount - paidNow + Number.EPSILON) * 100) / 100);
+    const cumulativePaid = Math.round((previousPaid + paidNow + Number.EPSILON) * 100) / 100;
+    const nextPromisedDate = confirmation.promisedDate?.trim() || undefined;
+    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+    const userEmail = currentUser?.email;
+    const settledAt = new Date().toISOString();
+    const bankReference = invoice.proofFile?.bankReference || `UTR-${Date.now().toString().slice(-8)}`;
+    const paymentId = `pay-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+
+    const baseHistory: PaymentTranche[] = invoice.paymentHistory?.length
+      ? [...invoice.paymentHistory]
+      : previousPaid > 0
+        ? [
+            {
+              id: `pay-prior-${invoice.id}`,
+              amount: previousPaid,
+              paymentMethod: 'Prior Partial Payment',
+              settledAt: invoice.dueDate || settledAt,
+              isPartial: true,
+            },
+          ]
+        : [];
+    const newTranche: PaymentTranche | null =
+      paidNow > 0
+        ? {
+            id: paymentId,
+            amount: paidNow,
+            paymentMethod: confirmation.paymentType,
+            ...(confirmation.note ? { paymentNote: confirmation.note } : {}),
+            bankReference,
+            settledAt,
+            isPartial: !isFullSettlement,
+          }
+        : null;
+    const nextHistory = newTranche ? [...baseHistory, newTranche] : baseHistory;
+
     let updatedInv: Invoice = { ...invoice };
-    setInvoices((prev) =>
-      prev.map((inv) => {
-        if (inv.id === invoice.id) {
+
+    if (isFullSettlement) {
+      const scaledFullOriginal =
+        invoice.originalAmount !== undefined && previousAmount > 0 && previousPaid > 0
+          ? Math.round(
+              (invoice.originalAmount * (cumulativePaid / previousAmount) + Number.EPSILON) * 100
+            ) / 100
+          : invoice.originalAmount;
+
+      setInvoices((prev) =>
+        prev.map((inv) => {
+          if (inv.id !== invoice.id) return inv;
+          const desc =
+            previousPaid > 0
+              ? `Final balance of ${formatMoney(paidNow, inv.currency)} received via ${confirmation.paymentType} (total collected: ${formatMoney(cumulativePaid, inv.currency)}). Invoice leaves ${inv.bucket.toUpperCase()} bucket.${confirmation.note ? ` Note: ${confirmation.note}` : ''}`
+              : `Payment of ${formatMoney(paidNow, inv.currency)} received via ${confirmation.paymentType}. Invoice leaves ${inv.bucket.toUpperCase()} bucket.${confirmation.note ? ` Note: ${confirmation.note}` : ''}`;
+
           updatedInv = {
             ...inv,
+            amount: cumulativePaid,
+            paidAmount: cumulativePaid,
+            paymentHistory: nextHistory,
+            originalAmount: scaledFullOriginal,
             status: 'paid',
             currentStage: 'Done',
+            promisedDate: undefined,
+            pauseUntil: undefined,
+            pauseReason: undefined,
             timeline: [
               {
                 id: `t-${Date.now()}`,
                 timestamp: 'Just now',
                 type: 'payment_verified',
                 title: 'Payment Received — Leaves Bucket',
-                description: `Payment of ${formatMoney(inv.amount, inv.currency)} received via ${paymentType}. Invoice leaves ${inv.bucket.toUpperCase()} bucket.${note ? ` Note: ${note}` : ''}`,
+                description: desc,
               },
               ...inv.timeline,
             ],
           };
           return updatedInv;
+        })
+      );
+
+      let updatedCust: CustomerProfile | undefined;
+      setCustomers((prev) => {
+        const cust = prev[invoice.customerId];
+        if (!cust) return prev;
+        if (cust.isLockedByOwner) {
+          updatedCust = {
+            ...cust,
+            totalOutstanding: Math.max(0, Math.round((cust.totalOutstanding - paidNow + Number.EPSILON) * 100) / 100),
+            totalPaidLifetime: cust.totalPaidLifetime + paidNow,
+            lastUpdatedAfterPayment: `Payment of ${formatMoney(paidNow, invoice.currency)} received. Retained locked tier.`,
+          };
+        } else {
+          const newScore = Math.min(100, cust.riskScore + 6);
+          const newTier: CustomerRiskTier = newScore >= 80 ? 'reliable' : newScore >= 55 ? 'watch' : 'high_risk';
+          const newCadence: CadenceIntensity = newTier === 'reliable' ? 'light' : newTier === 'watch' ? 'standard' : 'intensive';
+          updatedCust = {
+            ...cust,
+            riskScore: newScore,
+            riskTier: newTier,
+            cadence: newCadence,
+            totalOutstanding: Math.max(0, Math.round((cust.totalOutstanding - paidNow + Number.EPSILON) * 100) / 100),
+            totalPaidLifetime: cust.totalPaidLifetime + paidNow,
+            lastUpdatedAfterPayment: `Updated after ${formatMoney(paidNow, invoice.currency)} payment (+6 pts for payment clearance).`,
+          };
         }
-        return inv;
+        return {
+          ...prev,
+          [invoice.customerId]: updatedCust,
+        };
+      });
+
+      const paymentRecord: PaymentRecord = {
+        id: paymentId,
+        invoiceId: invoice.id,
+        invoiceNumber: invoice.invoiceNumber,
+        customerName: invoice.customerName,
+        customerCompany: invoice.customerCompany,
+        amount: paidNow,
+        paymentMethod: confirmation.paymentType,
+        paymentNote: confirmation.note || undefined,
+        bankReference,
+        proofUrl: invoice.proofFile?.filename,
+        status: 'verified',
+        settledAt,
+      };
+
+      setPayments((prev) => [paymentRecord, ...prev]);
+
+      const remainingFocus = focusItems.filter((item) => item.invoiceId !== invoice.invoiceNumber);
+      setFocusItems(remainingFocus);
+
+      recordPaymentInDb(userId, paymentRecord, updatedInv, updatedCust, planTier, userEmail);
+      syncFocusItemsInDb(userId, remainingFocus, planTier, userEmail);
+
+      if (selectedInvoiceForTimeline?.id === invoice.id) {
+        setSelectedInvoiceForTimeline(updatedInv);
+      }
+
+      triggerConfetti();
+      addToast(
+        'success',
+        `Payment Recorded: ${formatMoney(paidNow, invoice.currency)}`,
+        `${confirmation.paymentType} saved to ledger. #${invoice.invoiceNumber} archived to Settled. Bank UTR: ${paymentRecord.bankReference}`
+      );
+      return;
+    }
+
+    // Partial payment: keep remaining balance open on the ledger
+    const scaledRemainingOriginal =
+      invoice.originalAmount !== undefined && previousAmount > 0
+        ? Math.round(
+            (invoice.originalAmount * (remainingBalance / previousAmount) + Number.EPSILON) * 100
+          ) / 100
+        : invoice.originalAmount;
+    const nextStatus: InvoiceStatus = nextPromisedDate ? 'promise' : 'active';
+
+    setInvoices((prev) =>
+      prev.map((inv) => {
+        if (inv.id !== invoice.id) return inv;
+        const timelineTitle = `Partial Payment Received (${formatMoney(paidNow, inv.currency)})`;
+
+        const parts: string[] = [
+          `Collected ${formatMoney(paidNow, inv.currency)} via ${confirmation.paymentType}.`,
+          `Remaining balance on ledger: ${formatMoney(remainingBalance, inv.currency)}.`,
+        ];
+        if (nextPromisedDate) {
+          parts.push(`Promised payment date: ${nextPromisedDate}.`);
+        }
+        if (confirmation.note) {
+          parts.push(`Note: ${confirmation.note}`);
+        }
+
+        updatedInv = {
+          ...inv,
+          amount: remainingBalance,
+          paidAmount: cumulativePaid,
+          paymentHistory: nextHistory,
+          originalAmount: scaledRemainingOriginal,
+          status: nextStatus,
+          promisedDate: nextPromisedDate,
+          pauseUntil: undefined,
+          pauseReason: undefined,
+          timeline: [
+            {
+              id: `t-${Date.now()}`,
+              timestamp: 'Just now',
+              type: 'payment_verified',
+              title: timelineTitle,
+              description: parts.join(' '),
+            },
+            ...inv.timeline,
+          ],
+        };
+        return updatedInv;
       })
     );
 
-    // Update customer risk after payment
     let updatedCust: CustomerProfile | undefined;
-    setCustomers((prev) => {
-      const cust = prev[invoice.customerId];
-      if (!cust) return prev;
-      if (cust.isLockedByOwner) {
-        updatedCust = {
-          ...cust,
-          totalPaidLifetime: cust.totalPaidLifetime + invoice.amount,
-          lastUpdatedAfterPayment: `Payment of ${formatMoney(invoice.amount, invoice.currency)} received. Retained locked tier.`,
+    if (paidNow > 0) {
+      setCustomers((prev) => {
+        const cust = prev[invoice.customerId];
+        if (!cust) return prev;
+        if (cust.isLockedByOwner) {
+          updatedCust = {
+            ...cust,
+            totalOutstanding: Math.max(0, Math.round((cust.totalOutstanding - paidNow + Number.EPSILON) * 100) / 100),
+            totalPaidLifetime: cust.totalPaidLifetime + paidNow,
+            lastUpdatedAfterPayment: `Partial payment of ${formatMoney(paidNow, invoice.currency)} received. Retained locked tier.`,
+          };
+        } else {
+          const newScore = Math.min(100, cust.riskScore + 3);
+          const newTier: CustomerRiskTier = newScore >= 80 ? 'reliable' : newScore >= 55 ? 'watch' : 'high_risk';
+          const newCadence: CadenceIntensity = newTier === 'reliable' ? 'light' : newTier === 'watch' ? 'standard' : 'intensive';
+          updatedCust = {
+            ...cust,
+            riskScore: newScore,
+            riskTier: newTier,
+            cadence: newCadence,
+            totalOutstanding: Math.max(0, Math.round((cust.totalOutstanding - paidNow + Number.EPSILON) * 100) / 100),
+            totalPaidLifetime: cust.totalPaidLifetime + paidNow,
+            lastUpdatedAfterPayment: `Partial payment of ${formatMoney(paidNow, invoice.currency)} received (+3 pts). Balance: ${formatMoney(remainingBalance, invoice.currency)}.`,
+          };
+        }
+        return {
+          ...prev,
+          [invoice.customerId]: updatedCust,
         };
-      } else {
-        const newScore = Math.min(100, cust.riskScore + 6);
-        const newTier: CustomerRiskTier = newScore >= 80 ? 'reliable' : newScore >= 55 ? 'watch' : 'high_risk';
-        const newCadence: CadenceIntensity = newTier === 'reliable' ? 'light' : newTier === 'watch' ? 'standard' : 'intensive';
-        updatedCust = {
-          ...cust,
-          riskScore: newScore,
-          riskTier: newTier,
-          cadence: newCadence,
-          totalPaidLifetime: cust.totalPaidLifetime + invoice.amount,
-          lastUpdatedAfterPayment: `Updated after ${formatMoney(invoice.amount, invoice.currency)} payment (+6 pts for payment clearance).`,
-        };
-      }
-      return {
-        ...prev,
-        [invoice.customerId]: updatedCust,
+      });
+    }
+
+    let partPayment: PaymentRecord | null = null;
+    if (paidNow > 0) {
+      partPayment = {
+        id: paymentId,
+        invoiceId: invoice.id,
+        invoiceNumber: invoice.invoiceNumber,
+        customerName: invoice.customerName,
+        customerCompany: invoice.customerCompany,
+        amount: paidNow,
+        paymentMethod: confirmation.paymentType,
+        paymentNote: confirmation.note || undefined,
+        bankReference,
+        proofUrl: invoice.proofFile?.filename,
+        status: 'verified',
+        isPartial: true,
+        settledAt,
       };
-    });
+      setPayments((prev) => [partPayment as PaymentRecord, ...prev]);
+    }
 
-    const paymentRecord: PaymentRecord = {
-      id: `pay-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-      invoiceId: invoice.id,
-      invoiceNumber: invoice.invoiceNumber,
-      customerName: invoice.customerName,
-      customerCompany: invoice.customerCompany,
-      amount: invoice.amount,
-      paymentMethod: paymentType,
-      paymentNote: note || undefined,
-      bankReference: invoice.proofFile?.bankReference || `UTR-${Date.now().toString().slice(-8)}`,
-      proofUrl: invoice.proofFile?.filename,
-      status: 'verified',
-      settledAt: new Date().toISOString(),
-    };
+    const updatedFocus = focusItems.map((item) =>
+      item.invoiceId === invoice.invoiceNumber
+        ? { ...item, amount: remainingBalance }
+        : item
+    );
+    const focusChanged = updatedFocus.some((item, idx) => item !== focusItems[idx]);
+    if (focusChanged) {
+      setFocusItems(updatedFocus);
+      syncFocusItemsInDb(userId, updatedFocus, planTier, userEmail);
+    }
 
-    setPayments((prev) => [paymentRecord, ...prev]);
-
-    const remainingFocus = focusItems.filter((item) => item.invoiceId !== invoice.invoiceNumber);
-    setFocusItems(remainingFocus);
-
-    // Persist Payment, Invoice & Customer to Database
-    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
-    const userEmail = currentUser?.email;
-    recordPaymentInDb(userId, paymentRecord, updatedInv, updatedCust, planTier, userEmail);
-    syncFocusItemsInDb(userId, remainingFocus, planTier, userEmail);
+    recordPartialPaymentInDb(userId, partPayment, updatedInv, updatedCust, planTier, userEmail);
 
     if (selectedInvoiceForTimeline?.id === invoice.id) {
       setSelectedInvoiceForTimeline(updatedInv);
     }
 
-    triggerConfetti();
     addToast(
       'success',
-      `Payment Recorded: ${formatMoney(invoice.amount, invoice.currency)}`,
-      `${paymentType} saved to ledger. #${invoice.invoiceNumber} archived to Settled. Bank UTR: ${paymentRecord.bankReference}`
+      `Partial Payment Recorded: ${formatMoney(paidNow, invoice.currency)}`,
+      `Remaining balance ${formatMoney(remainingBalance, invoice.currency)} stays open on #${invoice.invoiceNumber}${nextPromisedDate ? ` (promised ${nextPromisedDate})` : ''}.`
     );
   };
 
@@ -586,8 +781,8 @@ export function DashboardView({
     setSelectedInvoiceForMarkPaid(invoice);
   };
 
-  const handleConfirmMarkPaid = (invoice: Invoice, paymentType: PaymentType, note: string) => {
-    completeMarkPaid(invoice, paymentType, note);
+  const handleConfirmMarkPaid = (invoice: Invoice, confirmation: MarkPaidConfirmation) => {
+    completeMarkPaid(invoice, confirmation);
     setSelectedInvoiceForMarkPaid(null);
   };
 
@@ -601,23 +796,37 @@ export function DashboardView({
     setSelectedInvoiceForProof(null);
   };
 
+  const computePauseUntilDate = (durationLabel: string): string => {
+    const match = durationLabel.match(/(\d+)/);
+    const days = match ? Math.max(1, Number(match[1])) : 7;
+    const target = new Date();
+    target.setDate(target.getDate() + days);
+    const y = target.getFullYear();
+    const m = String(target.getMonth() + 1).padStart(2, '0');
+    const d = String(target.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  };
+
   // Owner Action 3: Pause / Resume
   const handleTogglePause = (invoice: Invoice) => {
     if (invoice.status === 'paused') {
+      const resumedStatus: InvoiceStatus = invoice.promisedDate ? 'promise' : 'active';
       let updatedInv: Invoice = { ...invoice };
       setInvoices((prev) =>
         prev.map((inv) => {
           if (inv.id === invoice.id) {
             updatedInv = {
               ...inv,
-              status: 'active',
+              status: inv.promisedDate ? 'promise' : 'active',
+              pauseUntil: undefined,
+              pauseReason: undefined,
               timeline: [
                 {
                   id: `t-${Date.now()}`,
                   timestamp: 'Just now',
                   type: 'owner_action',
                   title: 'Outreach Cadence Resumed',
-                  description: 'Owner resumed automated sequence.',
+                  description: `Owner resumed automated sequence (status restored to ${resumedStatus === 'promise' ? 'Promised' : 'Active'}).`,
                 },
                 ...inv.timeline,
               ],
@@ -627,6 +836,9 @@ export function DashboardView({
           return inv;
         })
       );
+      if (selectedInvoiceForTimeline?.id === invoice.id) {
+        setSelectedInvoiceForTimeline(updatedInv);
+      }
       const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
       saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
       addToast('info', 'Outreach Resumed', `Active dunning resumed for ${invoice.customerCompany}.`);
@@ -636,6 +848,7 @@ export function DashboardView({
   };
 
   const handleConfirmPause = (invoice: Invoice, reason: string, duration: string) => {
+    const pauseUntil = computePauseUntilDate(duration);
     let updatedInv: Invoice = { ...invoice };
     setInvoices((prev) =>
       prev.map((inv) => {
@@ -643,12 +856,14 @@ export function DashboardView({
           updatedInv = {
             ...inv,
             status: 'paused',
+            pauseUntil,
+            pauseReason: reason,
             timeline: [
               {
                 id: `t-${Date.now()}`,
                 timestamp: 'Just now',
                 type: 'owner_action',
-                title: `Outreach Paused (${duration})`,
+                title: `Outreach Paused (${duration} · until ${pauseUntil})`,
                 description: `Owner paused touches: ${reason}.`,
               },
               ...inv.timeline,
@@ -659,10 +874,13 @@ export function DashboardView({
         return inv;
       })
     );
+    if (selectedInvoiceForTimeline?.id === invoice.id) {
+      setSelectedInvoiceForTimeline(updatedInv);
+    }
     const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
     saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
     setSelectedInvoiceForPause(null);
-    addToast('warning', `Outreach Paused (${duration})`, `${invoice.customerCompany}: ${reason}`);
+    addToast('warning', `Outreach Paused (${duration})`, `${invoice.customerCompany}: ${reason} (until ${pauseUntil})`);
   };
 
   // Owner Action 4: Resend Notice
@@ -1339,90 +1557,60 @@ export function DashboardView({
 
   // Customer Portal: Payment simulation
   const handleCustomerPaymentSuccess = (invoice: Invoice, amountPaid: number, method: string) => {
+    const portalPaymentType: PaymentType = method.toLowerCase().includes('upi') ? 'UPI' : 'Bank Transfer';
     if (amountPaid >= invoice.amount) {
       // The portal already knows the Razorpay method, so skip the manual picker.
-      const portalPaymentType: PaymentType = method.toLowerCase().includes('upi') ? 'UPI' : 'Bank Transfer';
-      completeMarkPaid(
-        invoice,
-        portalPaymentType,
-        `Full payment of ${formatMoney(amountPaid, invoice.currency)} received via Razorpay (${method}).`
-      );
+      completeMarkPaid(invoice, {
+        mode: 'full',
+        paidNow: invoice.amount,
+        paymentType: portalPaymentType,
+        note: `Full payment of ${formatMoney(amountPaid, invoice.currency)} received via Razorpay (${method}).`,
+      });
       addToast(
         'success',
         'Full Payment Cleared via Razorpay',
         `${formatMoney(amountPaid, invoice.currency)} confirmed via ${method}. Outstanding: ${getCurrencySymbol(invoice.currency)}0.`
       );
-    } else {
-      const newBalance = invoice.amount - amountPaid;
-      let updatedInv: Invoice = { ...invoice };
-      setInvoices((prev) =>
-        prev.map((inv) => {
-          if (inv.id === invoice.id) {
-            updatedInv = {
-              ...inv,
-              amount: newBalance,
-              timeline: [
-                {
-                  id: `tl-${Date.now()}`,
-                  timestamp: 'Just now',
-                  type: 'payment_verified',
-                  title: `Part Payment Received (${formatMoney(amountPaid, invoice.currency)})`,
-                  description: `Customer paid ${formatMoney(amountPaid, invoice.currency)} via Razorpay (${method}). Outreach paused for 3 days; remaining balance: ${formatMoney(newBalance, invoice.currency)}.`,
-                },
-                ...inv.timeline,
-              ],
-            };
-            return updatedInv;
-          }
-          return inv;
-        })
-      );
-
-      const partPayment: PaymentRecord = {
-        id: `pay-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-        invoiceId: invoice.id,
-        invoiceNumber: invoice.invoiceNumber,
-        customerName: invoice.customerName,
-        customerCompany: invoice.customerCompany,
-        amount: amountPaid,
-        paymentMethod: method.toLowerCase().includes('upi') ? 'UPI' : 'Bank Transfer',
-        paymentNote: `Part payment of ${formatMoney(amountPaid, invoice.currency)} received via Razorpay (${method}).`,
-        bankReference: `RZP-${Date.now().toString().slice(-8)}`,
-        status: 'verified',
-        settledAt: new Date().toISOString(),
-      };
-      setPayments((prev) => [partPayment, ...prev]);
-
-      const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
-      saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
-      recordPaymentInDb(userId, partPayment, updatedInv, undefined, planTier, currentUser?.email);
-
-      addToast('info', 'Part Payment Recorded', `${formatMoney(amountPaid, invoice.currency)} recorded in database. Remaining balance: ${formatMoney(newBalance, invoice.currency)}.`);
+    } else if (amountPaid > 0) {
+      completeMarkPaid(invoice, {
+        mode: 'partial',
+        paidNow: amountPaid,
+        promisedDate: invoice.promisedDate,
+        paymentType: portalPaymentType,
+        note: `Part payment of ${formatMoney(amountPaid, invoice.currency)} received via Razorpay (${method}).`,
+      });
     }
   };
 
   // Customer Portal: "I Have Paid" 3-day hold
   const handleReportPaidHold = (invoice: Invoice, proofNotes: string) => {
+    const pauseUntil = computePauseUntilDate('3 days');
+    const pauseReason = proofNotes || '3-day verification hold pending bank check';
+    let updatedInv: Invoice = { ...invoice };
     setInvoices((prev) =>
-      prev.map((inv) =>
-        inv.id === invoice.id
-          ? {
-              ...inv,
-              status: 'paused',
-              timeline: [
-                {
-                  id: `tl-${Date.now()}`,
-                  timestamp: 'Just now',
-                  type: 'customer_reply',
-                  title: 'Customer Reported "I Have Paid" — 3-Day Verification Hold',
-                  description: `${proofNotes}. Reminders paused for 3 working days pending owner bank check.`,
-                },
-                ...inv.timeline,
-              ],
-            }
-          : inv
-      )
+      prev.map((inv) => {
+        if (inv.id !== invoice.id) return inv;
+        updatedInv = {
+          ...inv,
+          status: 'paused',
+          pauseUntil,
+          pauseReason,
+          timeline: [
+            {
+              id: `tl-${Date.now()}`,
+              timestamp: 'Just now',
+              type: 'customer_reply',
+              title: 'Customer Reported "I Have Paid" — 3-Day Verification Hold',
+              description: `${proofNotes}. Reminders paused until ${pauseUntil} pending owner bank check.`,
+            },
+            ...inv.timeline,
+          ],
+        };
+        return updatedInv;
+      })
     );
+    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+    saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
 
     setFocusItems((prev) => [
       {
@@ -1543,10 +1731,26 @@ export function DashboardView({
 
       const targetAmount = sourceCode === nextCode ? sourceAmount : conv.amount;
       const targetRate = sourceCode === nextCode ? 1 : conv.rate;
+      let nextPaidAmount = inv.paidAmount;
+      let nextPaymentHistory = inv.paymentHistory;
+      if (displayCode !== nextCode) {
+        if (inv.paidAmount !== undefined && inv.paidAmount > 0) {
+          const paidConv = convertCurrencyAmount(inv.paidAmount, displayCode, nextCode, snapshot.rates);
+          if (paidConv.converted) nextPaidAmount = paidConv.amount;
+        }
+        if (inv.paymentHistory?.length) {
+          nextPaymentHistory = inv.paymentHistory.map((entry) => {
+            const entryConv = convertCurrencyAmount(entry.amount, displayCode, nextCode, snapshot.rates);
+            return entryConv.converted ? { ...entry, amount: entryConv.amount } : entry;
+          });
+        }
+      }
 
       const updatedInv: Invoice = {
         ...inv,
         amount: targetAmount,
+        paidAmount: nextPaidAmount,
+        ...(nextPaymentHistory ? { paymentHistory: nextPaymentHistory } : {}),
         currency: nextSymbol,
         originalAmount: sourceAmount,
         originalCurrency: sourceSymbol,
@@ -1591,9 +1795,10 @@ export function DashboardView({
         const totalOut = custInvoices
           .filter((inv) => inv.status !== 'paid' && inv.currentStage !== 'Done')
           .reduce((sum, inv) => sum + inv.amount, 0);
-        const totalPaid = custInvoices
-          .filter((inv) => inv.status === 'paid' || inv.currentStage === 'Done')
-          .reduce((sum, inv) => sum + inv.amount, 0);
+        const totalPaid = custInvoices.reduce((sum, inv) => {
+          const isSettled = inv.status === 'paid' || inv.currentStage === 'Done';
+          return sum + (isSettled ? inv.amount : Number(inv.paidAmount || 0));
+        }, 0);
         nextCustomers[custId] = {
           ...cust,
           totalOutstanding: Math.round((totalOut + Number.EPSILON) * 100) / 100,

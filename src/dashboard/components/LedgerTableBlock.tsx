@@ -475,17 +475,11 @@ export const LedgerTableBlock: React.FC<LedgerTableBlockProps> = ({
                         <div className="font-mono font-bold text-sm sm:text-base text-zinc-900 dark:text-white tabular-nums">
                           {formatMoney(inv.amount, inv.currency)}
                         </div>
-                        {!isPaid && (inv.paidAmount ?? 0) > 0 && (() => {
-                          const methods = Array.from(
-                            new Set((inv.paymentHistory || []).map((p) => p.paymentMethod).filter(Boolean))
-                          );
-                          return (
-                            <div className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
-                              Paid: {formatMoney(inv.paidAmount || 0, inv.currency)}
-                              {methods.length > 0 ? ` (${methods.join(', ')})` : ''}
-                            </div>
-                          );
-                        })()}
+                        {!isPaid && (inv.paidAmount ?? 0) > 0 && (
+                          <div className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
+                            Paid: {formatMoney(inv.paidAmount || 0, inv.currency)}
+                          </div>
+                        )}
                         {inv.originalAmount !== undefined &&
                           inv.originalCurrencyCode &&
                           getCurrencyCode(inv.currency) !== inv.originalCurrencyCode && (

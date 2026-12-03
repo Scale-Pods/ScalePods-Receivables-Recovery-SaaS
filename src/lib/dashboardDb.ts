@@ -450,9 +450,11 @@ export function recoveryRowToInvoice(row: any, defaultCurrency = 'INR'): Invoice
   if (row.intent || row.summary) {
     timeline.push({
       id: `evt-ai-summary-${row.id}`,
-      timestamp: row.updated_at || new Date().toISOString(),
+      timestamp: row.intent
+        ? row.updated_at || row.created_at || new Date().toISOString()
+        : row.created_at || row.transaction_date || row.updated_at || new Date().toISOString(),
       type: 'customer_reply',
-      title: row.intent ? `AI Debtor Intent: ${row.intent}` : 'AI Interaction Summary',
+      title: row.intent ? `AI Debtor Intent: ${row.intent}` : 'AI Invoice Summary',
       description: row.summary || `Intent registered: ${row.intent}`,
     });
   }

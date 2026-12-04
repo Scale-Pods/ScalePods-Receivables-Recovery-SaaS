@@ -174,7 +174,14 @@ async function postJson<T>(url: string, payload: unknown): Promise<T> {
     if (response.status === 413) {
       throw new Error('Invoice is too large to upload even after compression. Try a smaller file or fewer pages.');
     }
-    throw new Error(data?.message || data?.error || `Request failed (${response.status})`);
+    const error = Object.assign(
+      new Error(data?.message || data?.error || `Request failed (${response.status})`),
+      {
+        status: response.status,
+        code: typeof data?.code === 'string' ? data.code : undefined,
+      }
+    );
+    throw error;
   }
   return data as T;
 }

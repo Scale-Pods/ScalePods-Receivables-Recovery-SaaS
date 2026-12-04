@@ -8,9 +8,9 @@ import {
   recommendSequenceForRiskScore,
 } from '../src/lib/riskScoring.mjs';
 import { convertAmountWithRates, fetchLiveRates } from './fxRates.js';
+import { loadAiCredentials } from './aiCredentials.js';
+import { requestModelText } from './aiProvider.js';
 
-const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-4-6';
-const ANTHROPIC_VERSION = '2023-06-01';
 const DRAFT_TTL_MS = 30 * 60 * 1000;
 // Serverless platforms (e.g. Vercel) cap request bodies at ~4.5 MB. Base64
 // inflates file bytes by ~33%, so keep the accepted file size well below that.
@@ -458,43 +458,23 @@ export function normalizePreparedBlocks(value) {
   return blocks.length ? blocks : null;
 }
 
-async function callAnthropic(env, base64, mediaType, fileName, preparedBlocks = null) {
-  const apiKey = envValue(env, 'ANTHROPIC_API_KEY') || envValue(env, 'VITE_ANTHROPIC_API_KEY');
-  if (!apiKey) {
-    throw new Error('ANTHROPIC_API_KEY is not configured on the server.');
+async function callInvoiceModel(aiConfig, base64, mediaType, fileName, preparedBlocks = null) {
+  if (!aiConfig?.apiKey) {
+    throw new Error(
+      'No AI API key is configured. Connect an AI provider (model + API key) in Configure Channels before uploading invoices.'
+    );
   }
 
-  const model = envValue(env, 'ANTHROPIC_MODEL') || DEFAULT_ANTHROPIC_MODEL;
   const blocks = preparedBlocks || buildDocumentBlocks(base64, mediaType, fileName);
 
-  const response = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: {
-      'x-api-key': apiKey,
-      'anthropic-version': ANTHROPIC_VERSION,
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify({
-      model,
-      max_tokens: 2500,
-      messages: [{ role: 'user', content: [...blocks, { type: 'text', text: EXTRACTION_PROMPT }] }],
-    }),
+  return requestModelText({
+    provider: aiConfig.provider,
+    model: aiConfig.model,
+    apiKey: aiConfig.apiKey,
+    blocks,
+    prompt: EXTRACTION_PROMPT,
+    maxTokens: 2500,
   });
-
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const message = data?.error?.message || data?.message || `Anthropic request failed (${response.status})`;
-    throw new Error(message);
-  }
-
-  const text = (data?.content || [])
-    .filter((block) => block?.type === 'text' && typeof block.text === 'string')
-    .map((block) => block.text)
-    .join('\n')
-    .trim();
-
-  if (!text) throw new Error('Anthropic returned an empty extraction response.');
-  return text;
 }
 
 function parseModelJson(text) {
@@ -906,9 +886,8 @@ async function loadSequence(supabase, context, fallback) {
   };
 }
 
-async function callAnthropicRisk(env, extracted, history, baseline) {
-  const apiKey = envValue(env, 'ANTHROPIC_API_KEY') || envValue(env, 'VITE_ANTHROPIC_API_KEY');
-  if (!apiKey) return null;
+async function callRiskModel(aiConfig, extracted, history, baseline) {
+  if (!aiConfig?.apiKey) return null;
 
   const payload = {
     today: todayInKolkata(),
@@ -943,35 +922,15 @@ async function callAnthropicRisk(env, extracted, history, baseline) {
     })),
   };
 
-  const response = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: {
-      'x-api-key': apiKey,
-      'anthropic-version': ANTHROPIC_VERSION,
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: envValue(env, 'ANTHROPIC_MODEL') || DEFAULT_ANTHROPIC_MODEL,
-      max_tokens: 300,
-      temperature: 0,
-      messages: [
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: `${RISK_PROMPT}\n\nFacts:\n${JSON.stringify(payload)}` },
-          ],
-        },
-      ],
-    }),
+  const text = await requestModelText({
+    provider: aiConfig.provider,
+    model: aiConfig.model,
+    apiKey: aiConfig.apiKey,
+    blocks: [],
+    prompt: `${RISK_PROMPT}\n\nFacts:\n${JSON.stringify(payload)}`,
+    maxTokens: 300,
+    temperature: 0,
   });
-
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data?.error?.message || `Risk request failed (${response.status})`);
-
-  const text = (data?.content || [])
-    .filter((block) => block?.type === 'text')
-    .map((block) => block.text)
-    .join('\n');
   const parsed = parseModelJson(text);
   const score = asNumber(parsed?.risk_score);
 
@@ -981,7 +940,7 @@ async function callAnthropicRisk(env, extracted, history, baseline) {
   };
 }
 
-async function calculateRisk(supabase, extracted, env, options = {}) {
+async function calculateRisk(supabase, extracted, options = {}) {
   let history = [];
   if (supabase && extracted.gstin) {
     const { data, error } = await supabase
@@ -1020,7 +979,7 @@ async function calculateRisk(supabase, extracted, env, options = {}) {
   }
 
   try {
-    const aiRisk = await callAnthropicRisk(env, extracted, history, baseline);
+    const aiRisk = await callRiskModel(options.aiConfig, extracted, history, baseline);
     if (aiRisk?.risk_score !== null && aiRisk?.risk_score !== undefined && aiRisk?.risk_reason) {
       const boundedScore = clampRiskScore(
         Math.max(baseline.risk_score - 6, Math.min(baseline.risk_score + 6, aiRisk.risk_score))
@@ -1151,7 +1110,23 @@ async function handleExtract(req, res, env) {
   // document (or leaves them blank for the user to fill in on the review card).
 
   const mediaType = normalizeMediaType(body.fileType, body.fileName);
-  const modelText = await callAnthropic(env, base64, mediaType, body.fileName, preparedBlocks);
+
+  // Extraction only runs on the client's own AI account. A missing model or
+  // key locks the uploader instead of silently using a shared server key.
+  const aiConfig = await loadAiCredentials(env, {
+    uid: context.customer_uid,
+    email: context.userEmail,
+  });
+  if (!aiConfig?.apiKey || !aiConfig?.model) {
+    const error = new Error(
+      'Connect an AI provider (model + API key) in Configure Channels before uploading invoices.'
+    );
+    error.statusCode = 428;
+    error.code = 'AI_NOT_CONFIGURED';
+    throw error;
+  }
+
+  const modelText = await callInvoiceModel(aiConfig, base64, mediaType, body.fileName, preparedBlocks);
   const modelJson = parseModelJson(modelText);
   let extracted = normalizeExtracted(modelJson, context);
   if (context.userCurrency) {
@@ -1191,7 +1166,7 @@ async function handleExtract(req, res, env) {
   }
 
   try {
-    risk = await calculateRisk(supabase, extracted, env);
+    risk = await calculateRisk(supabase, extracted, { aiConfig });
   } catch (error) {
     console.warn('Risk preview unavailable:', error.message);
     const fallbackRisk = computeDeterministicRisk(extracted, [], { today: todayInKolkata() });
@@ -1296,13 +1271,24 @@ async function handleApprove(req, res, env) {
     asText(baseExtracted.summary) === asText(extracted.summary) &&
     asText(baseExtracted.dispute) === asText(extracted.dispute) &&
     asText(baseExtracted.sentiment) === asText(extracted.sentiment);
+  let aiConfig = null;
+  try {
+    // Risk scoring uses the client's key when available; otherwise the
+    // deterministic score is used. Approval never blocks on AI setup because
+    // the invoice was already extracted with a connected key.
+    aiConfig = await loadAiCredentials(env, {
+      uid: draft.context?.customer_uid,
+      email: draft.context?.userEmail,
+    });
+  } catch (error) {
+    console.warn('Saved AI credentials unavailable for risk scoring:', error.message);
+  }
   const risk = await calculateRisk(
     supabase,
     extracted,
-    env,
     qualitativeUnchanged && draft.aiRiskDelta !== undefined
-      ? { reuseAiDelta: draft.aiRiskDelta }
-      : {}
+      ? { reuseAiDelta: draft.aiRiskDelta, aiConfig }
+      : { aiConfig }
   );
   const row = buildRecoveryRow({
     extracted,
@@ -1418,8 +1404,10 @@ export function createInvoiceWorkflowHandler(action) {
       return sendJson(res, 404, { success: false, message: 'Unknown workflow action' });
     } catch (error) {
       console.error(`Invoice workflow (${action}) error:`, error);
-      return sendJson(res, 500, {
+      const status = Number(error?.statusCode) || 500;
+      return sendJson(res, status, {
         success: false,
+        ...(error?.code ? { code: error.code } : {}),
         message: error?.message || 'Invoice workflow failed.',
       });
     }

@@ -83,19 +83,65 @@ The `PeakChart` component lives at `components/ui/peak-chart.tsx`; its source de
 
 The n8n invoice path is now implemented in-code:
 
-1. `POST /api/invoice-extract` receives the uploaded binary (base64) plus customer/contact context and extracts invoice fields with Anthropic. This endpoint **never writes to Supabase**.
+1. `POST /api/invoice-extract` receives the uploaded binary (base64) plus customer/contact context and extracts invoice fields with the account's connected AI model (OpenAI, Anthropic, or Google Gemini). If the account has no model/key it returns `428 AI_NOT_CONFIGURED` and the UI opens Configure Channels instead of extracting. This endpoint **never writes to Supabase**.
 2. The dashboard shows an editable preview with the extracted data, a short-lived signed draft token, and a read-only channel-by-channel schedule preview. Saved sequences can include pre-due touches (negative `day` values): each selected week repeats the plan's mix — Free 3 emails, Basic 2 emails + 1 WhatsApp, Growth/Enterprise email + WhatsApp + call. The rest of the schedule starts on the day after the due date and recalculates immediately when the due date is corrected. It uses the saved `Credentials.Sequence` when available, otherwise the locally saved/default cadence.
 3. `POST /api/invoice-approve` verifies the token, applies preview edits, re-derives the start date from the edited due date, fetches the customer's saved `Credentials.Sequence`, generates `start_date + (day - 1)` dates and channel counters (`email_N_date`, `wa_N_date`, `call_N_date`), checks duplicates by `gstin + bill_no` scoped to the logged-in account (`customer_uid`, falling back to `customer_email`), and only then inserts into `recovery_outreach`.
 4. `POST /api/sequence-save` stores the cadence chosen in Sequence Studio — including any pre-due reachouts selected under “Pre-due date reachouts” — into `Credentials.Sequence`. Studio shows the finalized sequence as a flowchart in the right-hand column.
 
+### Per-account AI model & key
+
+Open **Configure Channels → AI Assistant** to select a provider, model and API key for
+that login. `POST /api/ai-credentials` encrypts the key with AES-256-GCM and stores it
+in `Credentials.ai_key` alongside `Credentials.ai_model`; the browser never receives
+the key back (only a `••••1234` hint). Invoice extraction, risk scoring, and the
+assistant relay use these credentials, so a client's own provider account is used for
+their documents and agent replies.
+
+**Invoice uploads stay locked until the account connects a model and key.** If an
+upload is attempted without AI credentials, the intake screen shows a “Connect AI to
+unlock invoice uploads” panel and opens Configure Channels. The API enforces the same
+rule with `428 AI_NOT_CONFIGURED`; there is no shared server-wide AI fallback key.
+
+### Per-account DialNexa call key and voice
+
+Open **Configure Channels → Voice Calls** and paste the DialNexa API key. Press
+**Load voices** to fetch the workspace catalogue through
+`POST /api/dialnexa-voices` (the key is used for that request only and is never
+persisted by the voice endpoint). Audition voices with the play button, then
+press **Finalize & connect**.
+
+Only the finalize step calls `POST /api/call-credentials`. It encrypts the key
+with the same AES-256-GCM helper and stores it in `Credentials.call_key`, stores
+the chosen voice in `Credentials.call_voice`, and then posts the user details,
+plaintext key, and voice to `N8N_CALL_WEBHOOK_URL` exactly once so the calling
+workflow can provision that account. The browser never receives the key back,
+only a `••••1234` hint. Fetching or auditioning voices never writes credentials
+and never calls the webhook.
+
+The save succeeds even if the webhook is temporarily unreachable; the response
+reports `webhookSent: false` and the UI shows a warning. Accounts that already
+have a saved key can finalize a voice without re-entering the key (`GET
+/api/dialnexa-voices` loads the catalogue with the stored key).
+
+Standard `/v1/voices` entries do not include preview audio, so the browser uses
+an approximate speech preview and labels it as such. If DialNexa returns a
+`recording` sample URL, that audio is played instead.
+
 Required server env vars (see `.env.example`):
 
 ```env
-ANTHROPIC_API_KEY=...
-ANTHROPIC_MODEL=claude-sonnet-4-6
+AI_CREDENTIALS_SECRET=a-long-random-value-that-stays-stable
 SUPABASE_URL=...
 SUPABASE_SERVICE_ROLE_KEY=...
 DRAFT_SIGNING_SECRET=a-long-random-value
+N8N_CALL_WEBHOOK_URL=https://n8n.srv1711190.hstgr.cloud/webhook/3a576a52-34b9-424a-b768-42dac0b14b2a
+```
+
+Apply the call-voice migration from `supabase_schema.sql` before finalizing a
+voice (the API returns a clear error until the column exists):
+
+```sql
+alter table public."Credentials" add column if not exists call_voice jsonb;
 ```
 
 Run the workflow unit checks with:

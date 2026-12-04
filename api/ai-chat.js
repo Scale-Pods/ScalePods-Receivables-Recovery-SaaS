@@ -4,7 +4,13 @@
  * Keeping the n8n call behind a same-origin `/api/ai-chat` endpoint means the
  * browser never depends on the webhook's CORS configuration and can reliably
  * read the reply text before rendering it in the chat card.
+ *
+ * When the account has connected its own AI model/key (Credentials.ai_model /
+ * ai_key), the decrypted values are forwarded so the workflow runs on the
+ * client's provider account instead of the shared server key.
  */
+
+import { loadAiCredentials } from '../server/aiCredentials.js';
 
 const DEFAULT_CHAT_WEBHOOK_URL =
   'https://n8n.srv1711190.hstgr.cloud/webhook/8adb3b4b-d2f6-4976-bd6b-48aece71d865';
@@ -186,6 +192,16 @@ export default async function handler(req, res, env = process.env) {
     .map((value) => (typeof value === 'string' ? value.trim() : ''))
     .find(Boolean) || '';
 
+  // Use the account's own AI provider/model/key when it has connected one.
+  let aiCredentials = null;
+  if (uid) {
+    try {
+      aiCredentials = await loadAiCredentials(env, { uid });
+    } catch (error) {
+      console.warn('Assistant client AI credentials unavailable:', error?.message || error);
+    }
+  }
+
   const upstreamPayload = {
     message,
     chatInput: message,
@@ -202,6 +218,13 @@ export default async function handler(req, res, env = process.env) {
       `scalepods-web-chat:${uid || 'guest'}`,
     timestamp: new Date().toISOString(),
   };
+
+  if (aiCredentials?.apiKey) {
+    upstreamPayload.ai_provider = aiCredentials.provider;
+    upstreamPayload.ai_model = aiCredentials.model;
+    upstreamPayload.ai_key = aiCredentials.apiKey;
+    upstreamPayload.use_client_ai = true;
+  }
 
   try {
     const upstream = await fetch(webhookUrl, {

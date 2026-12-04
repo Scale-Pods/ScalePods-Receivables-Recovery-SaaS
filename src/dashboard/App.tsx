@@ -46,6 +46,8 @@ import { SequenceEngineBlock } from './components/SequenceEngineBlock';
 import { InvoiceIntakeBlock } from './components/InvoiceIntakeBlock';
 import { CustomerPortalModal } from './components/CustomerPortalModal';
 import { PlanSettingsModal } from './components/PlanSettingsModal';
+import { ChannelSetupModal } from './components/ChannelSetupModal';
+import { AI_SETUP_EVENT } from '../lib/aiCredentials';
 import { TopUpModal } from './components/TopUpModal';
 import { calculateQuotaUsage, TopUpState } from './utils/quota';
 import { TimelineDrawer } from './components/TimelineDrawer';
@@ -152,6 +154,17 @@ export function DashboardView({
 
   // Plan Settings Modal
   const [isPlanSettingsOpen, setIsPlanSettingsOpen] = useState<boolean>(false);
+
+  // Outreach Channel Setup Modal (AI, Call, Email, WhatsApp)
+  const [isChannelSetupOpen, setIsChannelSetupOpen] = useState<boolean>(false);
+
+  // Invoice intake / other screens can request the setup modal (e.g. when AI
+  // credentials are missing and the uploader is locked).
+  useEffect(() => {
+    const openSetup = () => setIsChannelSetupOpen(true);
+    window.addEventListener(AI_SETUP_EVENT, openSetup);
+    return () => window.removeEventListener(AI_SETUP_EVENT, openSetup);
+  }, []);
 
   // Dynamic entities list customized for user's company
   const entities = React.useMemo(() => {
@@ -1870,6 +1883,7 @@ export function DashboardView({
           setIsCustomerPortalOpen(true);
         }}
         onOpenPlanSettings={() => setIsPlanSettingsOpen(true)}
+        onOpenChannelSetup={() => setIsChannelSetupOpen(true)}
         quota={quota}
         onOpenTopUp={() => setIsTopUpOpen(true)}
       />
@@ -2162,6 +2176,16 @@ export function DashboardView({
             }
           }}
           onClose={() => setIsPlanSettingsOpen(false)}
+        />
+      )}
+
+      {/* Outreach Channel Setup Modal (AI, Call, Email, WhatsApp) */}
+      {isChannelSetupOpen && (
+        <ChannelSetupModal
+          customerUid={currentUser?.customer_uid || currentUser?.id || 'local_user'}
+          customerEmail={currentUser?.email || ''}
+          onToast={addToast}
+          onClose={() => setIsChannelSetupOpen(false)}
         />
       )}
 

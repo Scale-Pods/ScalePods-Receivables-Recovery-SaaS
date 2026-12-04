@@ -266,7 +266,29 @@ alter table public."Credentials" add column if not exists connected_email text;
 alter table public."Credentials" add column if not exists "Sequence" text;
 alter table public."Credentials" add column if not exists currency text not null default 'INR';
 
--- 6.6.1 One-time password reset links
+-- 6.6.1 Per-account AI provider credentials
+-- ai_model is the connected drafting/extraction model (gpt-*, claude-*, gemini-*).
+-- ai_key is the client's provider API key encrypted with AES-256-GCM by the
+-- server (AI_CREDENTIALS_SECRET). The API only ever returns the last 4 characters.
+alter table public."Credentials" add column if not exists ai_model text;
+alter table public."Credentials" add column if not exists ai_key text;
+comment on column public."Credentials".ai_key is
+  'AES-256-GCM encrypted provider API key (enc:v1:iv:tag:ciphertext). Never expose to the browser.';
+
+-- 6.6.2 Per-account DialNexa call credentials
+-- call_key is the DialNexa API key used by the Voice Calls channel, encrypted
+-- with AES-256-GCM by the server (AI_CREDENTIALS_SECRET). call_voice stores the
+-- finalized voice ({ id, name, provider, gender, accent, previewUrl }).
+-- The plaintext key + voice are forwarded once to the n8n call webhook only
+-- when the voice is finalized.
+alter table public."Credentials" add column if not exists call_key text;
+alter table public."Credentials" add column if not exists call_voice jsonb;
+comment on column public."Credentials".call_key is
+  'AES-256-GCM encrypted DialNexa API key (enc:v1:iv:tag:ciphertext). Never expose to the browser.';
+comment on column public."Credentials".call_voice is
+  'Finalized DialNexa voice for the Voice Calls channel, as JSON. Never contains the API key.';
+
+-- 6.6.3 One-time password reset links
 -- Only the SHA-256 hash of the emailed token is stored here. Serverless reset
 -- handlers use the service role, so no anon/authenticated policies are granted.
 create table if not exists public.password_reset_tokens (

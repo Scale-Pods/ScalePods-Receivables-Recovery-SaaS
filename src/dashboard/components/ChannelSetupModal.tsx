@@ -1,0 +1,1433 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { notifyAiCredentialsUpdated } from '../../lib/aiCredentials';
+import { supabase } from '../../lib/supabase';
+import {
+  X,
+  Sparkles,
+  PhoneCall,
+  Mail,
+  CheckCircle2,
+  ShieldCheck,
+  Save,
+  Unplug,
+  Lock,
+  ChevronRight,
+  ChevronDown,
+  Check,
+  Play,
+  Square,
+  Search,
+  Volume2,
+  Loader2,
+  RefreshCw,
+} from 'lucide-react';
+import { WhatsAppLogo } from '../../components/WhatsAppLogo';
+
+type ChannelId = 'ai' | 'call' | 'email' | 'whatsapp';
+
+interface ChannelField {
+  key: string;
+  label: string;
+  placeholder?: string;
+  type?: 'text' | 'password' | 'email' | 'tel' | 'select';
+  options?: string[];
+  /** Resolve options from another field's selected value (e.g. provider → models). */
+  optionsBy?: {
+    field: string;
+    options: Record<string, string[]>;
+  };
+  required?: boolean;
+}
+
+interface ChannelDefinition {
+  id: ChannelId;
+  name: string;
+  shortName: string;
+  tagline: string;
+  icon: React.ElementType;
+  iconClass: string;
+  iconWrapClass: string;
+  activeClass: string;
+  fields: ChannelField[];
+  requirements: string[];
+}
+
+interface ChannelSetupState {
+  values: Partial<Record<ChannelId, Record<string, string>>>;
+  connected: ChannelId[];
+}
+
+interface DialnexaVoice {
+  id: string;
+  name: string;
+  gender?: string;
+  provider?: string;
+  accent?: string;
+  previewUrl?: string;
+}
+
+function normalizeVoicePayload(raw: unknown): DialnexaVoice | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const record = raw as Record<string, unknown>;
+  const id = String(record.id ?? '').trim();
+  const name = String(record.name ?? '').trim();
+  if (!id || !name) return null;
+
+  return {
+    id,
+    name,
+    gender: String(record.gender ?? '').trim() || undefined,
+    provider: String(record.provider ?? '').trim() || undefined,
+    accent: String(record.accent ?? '').trim() || undefined,
+    previewUrl:
+      String(record.previewUrl ?? record.recording ?? '').trim() || undefined,
+  };
+}
+
+interface ChannelSetupModalProps {
+  customerUid?: string;
+  customerEmail?: string;
+  onClose: () => void;
+  onToast?: (type: 'success' | 'warning' | 'info', title: string, message?: string) => void;
+}
+
+const PROVIDER_CANONICAL: Record<string, string> = {
+  OpenAI: 'openai',
+  Anthropic: 'anthropic',
+  'Google Gemini': 'google',
+};
+
+const PROVIDER_DISPLAY: Record<string, string> = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  google: 'Google Gemini',
+};
+
+const DB_PROVIDER_TO_UI: Record<string, string> = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  claude: 'Anthropic',
+  gemini: 'Google Gemini',
+  google: 'Google Gemini',
+  'google gemini': 'Google Gemini',
+};
+
+const FALLBACK_AI_MODELS: Record<string, string[]> = {
+  OpenAI: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1', 'o4-mini'],
+  Anthropic: ['claude-3-5-haiku-latest', 'claude-3-5-sonnet-latest', 'claude-3-7-sonnet-latest', 'claude-sonnet-4'],
+  'Google Gemini': ['gemini-2.0-flash', 'gemini-2.5-flash', 'gemini-2.5-pro'],
+};
+
+type AiModelMap = Record<string, string[]>;
+
+function toUiProvider(value: string): string | null {
+  const key = String(value || '').trim().toLowerCase();
+  return DB_PROVIDER_TO_UI[key] || null;
+}
+
+function parseAiModelRows(raw: unknown): AiModelMap {
+  let rows: unknown = raw;
+  if (typeof rows === 'string') {
+    try { rows = JSON.parse(rows); } catch { return {}; }
+  }
+  if (!Array.isArray(rows)) return {};
+
+  const map: AiModelMap = {};
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const rec = row as Record<string, unknown>;
+    const provider = toUiProvider(String(rec.provider || ''));
+    const model = String(rec.model_name || rec.model || rec.name || '').trim();
+    if (!provider || !model) continue;
+    if (!map[provider]) map[provider] = [];
+    if (!map[provider].includes(model)) map[provider].push(model);
+  }
+  return map;
+}
+
+const CHANNELS: ChannelDefinition[] = [
+  {
+    id: 'ai',
+    name: 'AI Assistant',
+    shortName: 'AI',
+    tagline: 'Drafts follow-ups, reads replies and decides the next recovery step.',
+    icon: Sparkles,
+    iconClass: 'text-purple-600 dark:text-purple-400',
+    iconWrapClass: 'bg-purple-500/10 border-purple-200/70 dark:border-purple-800/60',
+    activeClass: 'border-purple-400/70 bg-purple-500/[0.07] dark:border-purple-500/40',
+    requirements: [
+      'LLM provider account with API billing enabled',
+      'API key scoped to chat completions and classification',
+      'Preferred drafting model selected',
+    ],
+    fields: [
+      { key: 'provider', label: 'Provider', type: 'select', options: ['OpenAI', 'Anthropic', 'Google Gemini'], required: true },
+      { key: 'apiKey', label: 'API key', placeholder: 'sk-...', type: 'password', required: true },
+      {
+        key: 'model',
+        label: 'Drafting model',
+        type: 'select',
+        required: true,
+        optionsBy: {
+          field: 'provider',
+          options: {
+            OpenAI: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1', 'o4-mini'],
+            Anthropic: ['claude-3-5-haiku-latest', 'claude-3-5-sonnet-latest', 'claude-3-7-sonnet-latest', 'claude-sonnet-4'],
+            'Google Gemini': ['gemini-2.0-flash', 'gemini-2.5-flash', 'gemini-2.5-pro'],
+          },
+        },
+      },
+    ],
+  },
+  {
+    id: 'call',
+    name: 'Voice Calls',
+    shortName: 'Call',
+    tagline: 'Places DialNexa AI voice calls and logs the outcome against each invoice.',
+    icon: PhoneCall,
+    iconClass: 'text-indigo-600 dark:text-indigo-400',
+    iconWrapClass: 'bg-indigo-500/10 border-indigo-200/70 dark:border-indigo-800/60',
+    activeClass: 'border-indigo-400/70 bg-indigo-500/[0.07] dark:border-indigo-500/40',
+    requirements: [
+      'DialNexa workspace with a published voice agent',
+      'Organization API key from Settings → API Keys',
+      'Preview and finalize the voice used for outbound calls',
+      'Verified KYC and an outbound number enabled for India',
+      'TRAI-compliant calling hours (9 AM – 7 PM IST)',
+    ],
+    fields: [
+      { key: 'apiKey', label: 'DialNexa API key', placeholder: 'Paste your DialNexa API key', type: 'password', required: true },
+    ],
+  },
+  {
+    id: 'email',
+    name: 'Email',
+    shortName: 'Email',
+    tagline: 'Sends reminders from your own mailbox and detects customer replies.',
+    icon: Mail,
+    iconClass: 'text-sky-600 dark:text-sky-400',
+    iconWrapClass: 'bg-sky-500/10 border-sky-200/70 dark:border-sky-800/60',
+    activeClass: 'border-sky-400/70 bg-sky-500/[0.07] dark:border-sky-500/40',
+    requirements: [
+      'Mailbox with OAuth or SMTP access',
+      'Send and read permission for reply detection',
+      'SPF / DKIM configured on the sending domain',
+    ],
+    fields: [
+      { key: 'provider', label: 'Provider', type: 'select', options: ['Google Workspace', 'Microsoft 365', 'SMTP'], required: true },
+      { key: 'senderEmail', label: 'Sender email', placeholder: 'ar@yourcompany.com', type: 'email', required: true },
+      { key: 'displayName', label: 'Display name', placeholder: 'Accounts Receivable', required: true },
+      { key: 'replyTo', label: 'Reply-to (optional)', placeholder: 'replies@yourcompany.com', type: 'email' },
+    ],
+  },
+  {
+    id: 'whatsapp',
+    name: 'WhatsApp',
+    shortName: 'WA',
+    tagline: 'Sends approved payment reminders and captures read receipts.',
+    icon: WhatsAppLogo,
+    iconClass: 'text-emerald-600 dark:text-emerald-400',
+    iconWrapClass: 'bg-emerald-500/10 border-emerald-200/70 dark:border-emerald-800/60',
+    activeClass: 'border-emerald-400/70 bg-emerald-500/[0.07] dark:border-emerald-500/40',
+    requirements: [
+      'Meta WhatsApp Business account (WABA)',
+      'Approved utility template for payment reminders',
+      'Permanent access token and webhook verify token',
+    ],
+    fields: [
+      { key: 'businessAccountId', label: 'Business account ID', placeholder: 'WABA ID', required: true },
+      { key: 'phoneNumberId', label: 'Phone number ID', placeholder: 'Meta phone number ID', required: true },
+      { key: 'accessToken', label: 'Permanent access token', placeholder: 'EAAG...', type: 'password', required: true },
+      { key: 'webhookVerifyToken', label: 'Webhook verify token', placeholder: 'Choose a verify token', required: true },
+    ],
+  },
+];
+
+const AI_PROVIDER_OPTIONS = ['OpenAI', 'Anthropic', 'Google Gemini'];
+
+const resolveFieldOptions = (
+  field: ChannelField,
+  values: Record<string, string>,
+  aiModelMap?: AiModelMap
+): string[] => {
+  const activeAiMap = aiModelMap && Object.keys(aiModelMap).length ? aiModelMap : undefined;
+
+  if (field.type === 'select' && field.key === 'provider' && field.options?.some((o) => AI_PROVIDER_OPTIONS.includes(o))) {
+    return activeAiMap ? Object.keys(activeAiMap) : (field.options || []);
+  }
+
+  if (field.optionsBy) {
+    const dependencyValue = values[field.optionsBy.field];
+    const source = activeAiMap && field.optionsBy.field === 'provider' ? activeAiMap : field.optionsBy.options;
+    const configured = dependencyValue ? source[dependencyValue] : undefined;
+    const options = configured || Object.values(source)[0] || [];
+    const stored = values[field.key];
+    // Keep a model that was saved before the catalog changed selectable.
+    if (
+      field.key === 'model' &&
+      stored &&
+      !options.includes(stored) &&
+      !Object.values(source).some((list) => list.includes(stored))
+    ) {
+      return [stored, ...options];
+    }
+    return options;
+  }
+  return field.options || [];
+};
+
+const isFieldFilled = (field: ChannelField, values: Record<string, string>, aiModelMap?: AiModelMap): boolean => {
+  const stored = values[field.key];
+  if (field.type === 'select') {
+    const options = resolveFieldOptions(field, values, aiModelMap);
+    return stored !== undefined && stored !== '' ? options.includes(stored) : options.length > 0;
+  }
+  return stored !== undefined && stored.trim().length > 0;
+};
+
+const storageKeyFor = (customerUid: string) => `recovr_channel_setup_${customerUid}`;
+
+const loadSetup = (customerUid: string): ChannelSetupState => {
+  try {
+    const raw = localStorage.getItem(storageKeyFor(customerUid));
+    if (!raw) return { values: {}, connected: [] };
+    const parsed = JSON.parse(raw) as Partial<ChannelSetupState>;
+    const validIds = new Set<ChannelId>(CHANNELS.map((channel) => channel.id));
+    return {
+      values: parsed.values && typeof parsed.values === 'object' ? parsed.values : {},
+      connected: Array.isArray(parsed.connected)
+        ? parsed.connected.filter((id): id is ChannelId => validIds.has(id as ChannelId))
+        : [],
+    };
+  } catch {
+    return { values: {}, connected: [] };
+  }
+};
+
+export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
+  customerUid = 'local_user',
+  customerEmail = '',
+  onClose,
+  onToast,
+}) => {
+  const [setup, setSetup] = useState<ChannelSetupState>(() => loadSetup(customerUid));
+  const [activeId, setActiveId] = useState<ChannelId>('ai');
+  const [aiKeyHint, setAiKeyHint] = useState('');
+  const [callKeyHint, setCallKeyHint] = useState('');
+  const [callVoice, setCallVoice] = useState<DialnexaVoice | null>(null);
+  const [savedCallVoice, setSavedCallVoice] = useState<DialnexaVoice | null>(null);
+  const [callVoices, setCallVoices] = useState<DialnexaVoice[]>([]);
+  const [callVoiceQuery, setCallVoiceQuery] = useState('');
+  const [isLoadingVoices, setIsLoadingVoices] = useState(false);
+  const [previewingVoiceId, setPreviewingVoiceId] = useState<string | null>(null);
+  const [voicePreviewNote, setVoicePreviewNote] = useState('');
+  const voiceAudioRef = useRef<HTMLAudioElement | null>(null);
+  const [isSavingAi, setIsSavingAi] = useState(false);
+  const [isSavingCall, setIsSavingCall] = useState(false);
+  const [aiModelMap, setAiModelMap] = useState<AiModelMap>(FALLBACK_AI_MODELS);
+  const [openSelectKey, setOpenSelectKey] = useState<string | null>(null);
+  const selectMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setOpenSelectKey(null);
+  }, [activeId]);
+
+  useEffect(() => {
+    if (!openSelectKey) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (selectMenuRef.current && !selectMenuRef.current.contains(event.target as Node)) {
+        setOpenSelectKey(null);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpenSelectKey(null);
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openSelectKey]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadAiModels = async () => {
+      if (!supabase) return;
+      const { data, error } = await supabase
+        .from('Miscellaneous')
+        .select('"AI Models"')
+        .eq('id', 1)
+        .maybeSingle();
+      if (cancelled || error || !data) return;
+      const parsed = parseAiModelRows((data as Record<string, unknown>)['AI Models']);
+      if (Object.keys(parsed).length) setAiModelMap(parsed);
+    };
+    void loadAiModels();
+    return () => { cancelled = true; };
+  }, []);
+
+  const activeChannel = CHANNELS.find((channel) => channel.id === activeId) || CHANNELS[0];
+  const ActiveIcon = activeChannel.icon;
+  const activeValues = setup.values[activeChannel.id] || {};
+  const isConnected = setup.connected.includes(activeChannel.id);
+  const connectedCount = setup.connected.length;
+  const isSaving = isSavingAi || isSavingCall;
+
+  // Hydrate the AI channel from the Credentials row. The key itself is never
+  // returned; only its last four characters are used as a placeholder hint.
+  useEffect(() => {
+    let cancelled = false;
+    const params = new URLSearchParams();
+    if (customerUid && customerUid !== 'local_user') params.set('uid', customerUid);
+    if (customerEmail) params.set('email', customerEmail);
+    if (![...params.keys()].length) return;
+
+    fetch(`/api/ai-credentials?${params.toString()}`)
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.hasKey) return;
+        setAiKeyHint(typeof data.keyHint === 'string' ? data.keyHint : '');
+        setSetup((prev) => {
+          const previousAi = prev.values.ai || {};
+          const aiValues = {
+            ...previousAi,
+            provider: PROVIDER_DISPLAY[data.provider] || previousAi.provider || 'OpenAI',
+            model: data.model || previousAi.model || '',
+            apiKey: '',
+          };
+          return {
+            ...prev,
+            values: { ...prev.values, ai: aiValues },
+            connected: data.configured
+              ? prev.connected.includes('ai') ? prev.connected : [...prev.connected, 'ai']
+              : prev.connected.filter((id) => id !== 'ai'),
+          };
+        });
+      })
+      .catch(() => {
+        // Offline / static host: keep the browser-local setup as-is.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [customerUid, customerEmail]);
+
+  // Hydrate the Call channel from Credentials.call_key. Only the last four
+  // characters are returned; the key itself never reaches the browser.
+  useEffect(() => {
+    let cancelled = false;
+    const params = new URLSearchParams();
+    if (customerUid && customerUid !== 'local_user') params.set('uid', customerUid);
+    if (customerEmail) params.set('email', customerEmail);
+    if (![...params.keys()].length) return;
+
+    fetch(`/api/call-credentials?${params.toString()}`)
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.hasKey) return;
+        setCallKeyHint(typeof data.keyHint === 'string' ? data.keyHint : '');
+        const voice = normalizeVoicePayload(data.voice);
+        setSavedCallVoice(voice);
+        setCallVoice(voice);
+        if (voice) setCallVoices([voice]);
+        setSetup((prev) => {
+          const previousCall = prev.values.call || {};
+          return {
+            ...prev,
+            values: { ...prev.values, call: { ...previousCall, apiKey: '' } },
+            connected: data.configured
+              ? prev.connected.includes('call') ? prev.connected : [...prev.connected, 'call']
+              : prev.connected.filter((id) => id !== 'call'),
+          };
+        });
+      })
+      .catch(() => {
+        // Offline / static host: keep the browser-local setup as-is.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [customerUid, customerEmail]);
+
+  function stopVoicePreview() {
+    if (voiceAudioRef.current) {
+      voiceAudioRef.current.onended = null;
+      voiceAudioRef.current.onerror = null;
+      voiceAudioRef.current.pause();
+      voiceAudioRef.current.src = '';
+      voiceAudioRef.current = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setPreviewingVoiceId(null);
+  }
+
+  useEffect(() => {
+    return () => {
+      if (voiceAudioRef.current) {
+        voiceAudioRef.current.pause();
+        voiceAudioRef.current.src = '';
+      }
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  const speakVoicePreview = (voice: DialnexaVoice) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      setVoicePreviewNote('This browser cannot play a preview. Select the voice to save it anyway.');
+      return;
+    }
+
+    const utterance = new SpeechSynthesisUtterance(
+      `Hi, this is a preview of ${voice.name}${
+        voice.provider ? ` from ${voice.provider}` : ''
+      }. The real voice plays on your calls.`
+    );
+    const gender = String(voice.gender || '').toLowerCase();
+    utterance.rate = 0.95;
+    utterance.pitch = gender === 'male' ? 0.85 : gender === 'female' ? 1.15 : 1;
+    utterance.onend = () => {
+      setPreviewingVoiceId((current) => (current === voice.id ? null : current));
+    };
+    utterance.onerror = () => {
+      setPreviewingVoiceId(null);
+      setVoicePreviewNote('The browser preview could not play. Select the voice to save it anyway.');
+    };
+
+    setPreviewingVoiceId(voice.id);
+    setVoicePreviewNote(
+      `Approximate browser preview for ${voice.name}. The real DialNexa voice plays on calls.`
+    );
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utterance);
+  };
+
+  const previewVoice = (voice: DialnexaVoice) => {
+    if (previewingVoiceId === voice.id) {
+      stopVoicePreview();
+      setVoicePreviewNote('');
+      return;
+    }
+
+    stopVoicePreview();
+
+    if (voice.previewUrl) {
+      const audio = new Audio(voice.previewUrl);
+      voiceAudioRef.current = audio;
+      setPreviewingVoiceId(voice.id);
+      setVoicePreviewNote(`Playing the DialNexa sample for ${voice.name}.`);
+      audio.onended = () => {
+        setPreviewingVoiceId((current) => (current === voice.id ? null : current));
+        voiceAudioRef.current = null;
+      };
+      audio.onerror = () => {
+        voiceAudioRef.current = null;
+        setPreviewingVoiceId(null);
+        speakVoicePreview(voice);
+      };
+      void audio.play().catch(() => {
+        voiceAudioRef.current = null;
+        speakVoicePreview(voice);
+      });
+      return;
+    }
+
+    speakVoicePreview(voice);
+  };
+
+  const getFieldValue = (field: ChannelField): string => {
+    const stored = activeValues[field.key];
+    if (field.type === 'select') {
+      const options = resolveFieldOptions(field, activeValues, aiModelMap);
+      if (stored !== undefined && stored !== null && options.includes(stored)) return stored;
+      return options[0] || '';
+    }
+    if (stored !== undefined && stored !== null) return stored;
+    return '';
+  };
+
+  const filteredCallVoices = useMemo(() => {
+    const query = callVoiceQuery.trim().toLowerCase();
+    if (!query) return callVoices;
+    return callVoices.filter((voice) =>
+      [voice.name, voice.provider, voice.gender, voice.accent].some((value) =>
+        String(value || '').toLowerCase().includes(query)
+      )
+    );
+  }, [callVoices, callVoiceQuery]);
+
+  const handleLoadVoices = async () => {
+    const keyField = activeChannel.fields.find((field) => field.key === 'apiKey');
+    const apiKey = keyField ? getFieldValue(keyField).trim() : '';
+
+    if (!apiKey && !callKeyHint) {
+      onToast?.(
+        'warning',
+        'DialNexa key needed',
+        'Enter your DialNexa API key above, then load the voice catalogue.'
+      );
+      return;
+    }
+
+    setIsLoadingVoices(true);
+    try {
+      let response: Response;
+      if (apiKey) {
+        response = await fetch('/api/dialnexa-voices', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uid: customerUid, email: customerEmail, apiKey }),
+        });
+      } else {
+        const params = new URLSearchParams();
+        if (customerUid && customerUid !== 'local_user') params.set('uid', customerUid);
+        if (customerEmail) params.set('email', customerEmail);
+        response = await fetch(`/api/dialnexa-voices?${params.toString()}`);
+      }
+
+      const raw = await response.text().catch(() => '');
+      let data: { success?: boolean; error?: string; voices?: unknown[] } = {};
+      try {
+        data = raw ? (JSON.parse(raw) as typeof data) : {};
+      } catch {
+        data = { error: raw.slice(0, 200) || `Request failed (${response.status}).` };
+      }
+
+      if (!response.ok || !data.success) {
+        throw new Error(data.error || `Could not load DialNexa voices (HTTP ${response.status}).`);
+      }
+
+      const voices = Array.isArray(data.voices)
+        ? data.voices
+            .map((voice) => normalizeVoicePayload(voice))
+            .filter((voice): voice is DialnexaVoice => Boolean(voice))
+        : [];
+
+      setCallVoices(voices);
+      setCallVoice((current) =>
+        current ? voices.find((voice) => voice.id === current.id) || null : null
+      );
+
+      if (!voices.length) {
+        onToast?.(
+          'info',
+          'No voices returned',
+          'DialNexa did not return any voices for this key. Check the workspace and try again.'
+        );
+      }
+    } catch (error) {
+      onToast?.(
+        'warning',
+        'Could not load voices',
+        error instanceof Error ? error.message : 'Check the DialNexa key and try again.'
+      );
+    } finally {
+      setIsLoadingVoices(false);
+    }
+  };
+
+  const requiredFields = useMemo(
+    () => activeChannel.fields.filter((field) => field.required),
+    [activeChannel]
+  );
+
+  const isFieldSatisfied = (field: ChannelField): boolean => {
+    const savedKeyHint =
+      activeChannel.id === 'ai' ? aiKeyHint : activeChannel.id === 'call' ? callKeyHint : '';
+    if (field.key === 'apiKey' && !getFieldValue(field).trim() && savedKeyHint) {
+      return true;
+    }
+    return isFieldFilled(field, activeValues, aiModelMap);
+  };
+
+  const filledRequiredCount = requiredFields.filter(isFieldSatisfied).length;
+
+  const persist = (next: ChannelSetupState) => {
+    try {
+      localStorage.setItem(storageKeyFor(customerUid), JSON.stringify(next));
+    } catch {
+      // Storage may be unavailable (private mode); keep the in-memory setup.
+    }
+  };
+
+  const handleFieldChange = (field: ChannelField, value: string) => {
+    if (activeChannel.id === 'call' && field.key === 'apiKey') {
+      stopVoicePreview();
+      setVoicePreviewNote('');
+      setCallVoices([]);
+      // A new key may belong to a different workspace, so drop any fetched
+      // selection. Clearing the field falls back to the saved voice.
+      setCallVoice(value.trim() ? null : savedCallVoice);
+    }
+
+    setSetup((prev) => {
+      const currentValues = prev.values[activeChannel.id] || {};
+      const nextValues: Record<string, string> = { ...currentValues, [field.key]: value };
+
+      // When a dependency changes (e.g. provider), keep dependent selects on a
+      // value that is valid for the new selection.
+      activeChannel.fields.forEach((dependent) => {
+        if (dependent.optionsBy?.field !== field.key) return;
+        const options = resolveFieldOptions(dependent, nextValues, aiModelMap);
+        if (!options.includes(nextValues[dependent.key])) {
+          nextValues[dependent.key] = options[0] || '';
+        }
+      });
+
+      return {
+        ...prev,
+        values: {
+          ...prev.values,
+          [activeChannel.id]: nextValues,
+        },
+      };
+    });
+  };
+
+  const handleSave = async () => {
+    const missing = requiredFields.filter((field) => !isFieldSatisfied(field));
+    if (missing.length > 0) {
+      onToast?.(
+        'warning',
+        `${activeChannel.name} setup incomplete`,
+        `Add ${missing.map((field) => field.label).join(', ')} to connect this channel.`
+      );
+      return;
+    }
+
+    const normalizedValues = activeChannel.fields.reduce<Record<string, string>>((acc, field) => {
+      acc[field.key] = getFieldValue(field).trim();
+      return acc;
+    }, {});
+
+    if (activeChannel.id === 'ai') {
+      const fieldByKey = (key: string) => activeChannel.fields.find((field) => field.key === key);
+      const providerField = fieldByKey('provider');
+      const modelField = fieldByKey('model');
+      const keyField = fieldByKey('apiKey');
+      const providerDisplay = providerField ? getFieldValue(providerField) : 'OpenAI';
+      const model = modelField ? getFieldValue(modelField) : '';
+      const apiKey = keyField ? getFieldValue(keyField).trim() : '';
+
+      setIsSavingAi(true);
+      try {
+        const response = await fetch('/api/ai-credentials', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            uid: customerUid,
+            email: customerEmail,
+            provider: PROVIDER_CANONICAL[providerDisplay] || providerDisplay,
+            model,
+            apiKey,
+          }),
+        });
+        const data = (await response.json().catch(() => ({}))) as {
+          success?: boolean;
+          error?: string;
+          keyHint?: string;
+        };
+        if (!response.ok || !data.success) {
+          throw new Error(data.error || 'Could not save the AI model and key.');
+        }
+
+        // The browser never keeps the plaintext provider key.
+        normalizedValues.apiKey = '';
+        setAiKeyHint(data.keyHint || aiKeyHint);
+        notifyAiCredentialsUpdated(true);
+        onToast?.(
+          'success',
+          `${activeChannel.name} connected`,
+          'Model saved and API key encrypted in your account. Extraction and the AI agent will use it.'
+        );
+      } catch (error) {
+        onToast?.(
+          'warning',
+          'AI credentials not saved',
+          error instanceof Error ? error.message : 'Could not save the AI model and key.'
+        );
+        return;
+      } finally {
+        setIsSavingAi(false);
+      }
+    }
+
+    if (activeChannel.id === 'call') {
+      const keyField = activeChannel.fields.find((field) => field.key === 'apiKey');
+      const apiKey = keyField ? getFieldValue(keyField).trim() : '';
+
+      if (!apiKey && !callKeyHint) {
+        onToast?.(
+          'warning',
+          'DialNexa key needed',
+          'Enter your DialNexa API key before connecting Voice Calls.'
+        );
+        return;
+      }
+
+      if (!callVoice) {
+        onToast?.(
+          'warning',
+          'Select a calling voice',
+          'Load the DialNexa voices and finalize one before connecting Voice Calls.'
+        );
+        return;
+      }
+
+      const unchanged =
+        !apiKey &&
+        Boolean(callKeyHint) &&
+        Boolean(savedCallVoice) &&
+        savedCallVoice?.id === callVoice.id;
+
+      if (unchanged && isConnected) {
+        normalizedValues.apiKey = '';
+        onToast?.(
+          'info',
+          'Voice Calls already connected',
+          `${callVoice.name} is already the finalized calling voice.`
+        );
+      } else {
+        setIsSavingCall(true);
+        try {
+          const response = await fetch('/api/call-credentials', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              uid: customerUid,
+              email: customerEmail,
+              apiKey,
+              voice: callVoice,
+            }),
+          });
+          const raw = await response.text().catch(() => '');
+          let data: {
+            success?: boolean;
+            error?: string;
+            keyHint?: string;
+            voice?: DialnexaVoice;
+            webhookSent?: boolean;
+            webhookError?: string;
+          } = {};
+          try {
+            data = raw ? (JSON.parse(raw) as typeof data) : {};
+          } catch {
+            data = { error: raw.slice(0, 200) || `Request failed (${response.status}).` };
+          }
+          if (!response.ok || !data.success) {
+            throw new Error(
+              data.error || `Could not finalize Voice Calls (HTTP ${response.status}).`
+            );
+          }
+
+          // The browser never keeps the plaintext DialNexa key.
+          normalizedValues.apiKey = '';
+          setCallKeyHint(data.keyHint || callKeyHint);
+          const finalizedVoice = normalizeVoicePayload(data.voice) || callVoice;
+          setCallVoice(finalizedVoice);
+          setSavedCallVoice(finalizedVoice);
+          setCallVoices((current) =>
+            current.some((voice) => voice.id === finalizedVoice.id)
+              ? current
+              : [finalizedVoice, ...current]
+          );
+          stopVoicePreview();
+          setVoicePreviewNote('');
+
+          if (data.webhookSent === false) {
+            onToast?.(
+              'warning',
+              'Voice finalized, webhook not reached',
+              data.webhookError ||
+                'The key and voice are saved on your account but the calling workflow was not notified.'
+            );
+          } else {
+            onToast?.(
+              'success',
+              `${activeChannel.name} connected`,
+              `${finalizedVoice.name} is set as your calling voice and the workflow was notified.`
+            );
+          }
+        } catch (error) {
+          onToast?.(
+            'warning',
+            'Voice Calls not finalized',
+            error instanceof Error
+              ? error.message
+              : 'Could not save the DialNexa key and calling voice.'
+          );
+          return;
+        } finally {
+          setIsSavingCall(false);
+        }
+      }
+    }
+
+    const next: ChannelSetupState = {
+      values: {
+        ...setup.values,
+        [activeChannel.id]: normalizedValues,
+      },
+      connected: setup.connected.includes(activeChannel.id)
+        ? setup.connected
+        : [...setup.connected, activeChannel.id],
+    };
+
+    setSetup(next);
+    persist(next);
+    if (activeChannel.id !== 'ai' && activeChannel.id !== 'call') {
+      onToast?.(
+        'success',
+        `${activeChannel.name} connected`,
+        'Configuration saved. This channel is now available to the outreach engine.'
+      );
+    }
+  };
+
+  const handleDisconnect = async () => {
+    if (activeChannel.id === 'ai') {
+      try {
+        await fetch('/api/ai-credentials', {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uid: customerUid, email: customerEmail }),
+        });
+      } catch {
+        // Clear locally even if the server is unreachable.
+      }
+      setAiKeyHint('');
+      notifyAiCredentialsUpdated(false);
+    }
+
+    if (activeChannel.id === 'call') {
+      try {
+        await fetch('/api/call-credentials', {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uid: customerUid, email: customerEmail }),
+        });
+      } catch {
+        // Clear locally even if the server is unreachable.
+      }
+      setCallKeyHint('');
+      setCallVoice(null);
+      setSavedCallVoice(null);
+      setCallVoices([]);
+      setCallVoiceQuery('');
+      stopVoicePreview();
+      setVoicePreviewNote('');
+    }
+
+    const next: ChannelSetupState = {
+      ...setup,
+      connected: setup.connected.filter((id) => id !== activeChannel.id),
+    };
+    setSetup(next);
+    persist(next);
+    onToast?.(
+      'info',
+      `${activeChannel.name} disconnected`,
+      'Outreach will skip this channel until it is connected again.'
+    );
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-md animate-in fade-in duration-200 sm:p-4">
+      <div className="relative my-auto flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white text-zinc-900 shadow-2xl dark:border-purple-500/30 dark:bg-[#090A10] dark:text-zinc-100">
+        {/* Header */}
+        <div className="flex shrink-0 items-center justify-between border-b border-zinc-200 bg-zinc-50 px-5 py-4 dark:border-zinc-800 dark:bg-[#0D0E16] sm:px-6">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-tr from-purple-600 to-indigo-600 text-white">
+              <ShieldCheck className="h-4 w-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-zinc-900 dark:text-white">Outreach Channel Setup</h3>
+              <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                Configure AI, voice calls, email and WhatsApp for your recovery sequences.
+              </p>
+            </div>
+          </div>
+
+          <button
+            onClick={onClose}
+            className="cursor-pointer rounded-lg p-1 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:hover:bg-zinc-800 dark:hover:text-white"
+            aria-label="Close channel setup"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+          {/* Channel selector */}
+          <div className="shrink-0 border-b border-zinc-200 p-3 dark:border-zinc-800 md:w-64 md:border-b-0 md:border-r">
+            <div className="mb-2 flex items-center justify-between px-1">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                Channels
+              </span>
+              <span className="rounded-full bg-zinc-100 px-2 py-0.5 font-mono text-[10px] text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+                {connectedCount}/4 live
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 md:grid-cols-1">
+              {CHANNELS.map((channel) => {
+                const Icon = channel.icon;
+                const selected = channel.id === activeChannel.id;
+                const channelConnected = setup.connected.includes(channel.id);
+                const channelFields = channel.fields.filter((field) => field.required);
+                const channelValues = setup.values[channel.id] || {};
+                const ready = channelFields.every((field) => {
+                  if (field.key === 'apiKey') {
+                    if (channel.id === 'ai' && aiKeyHint) return true;
+                    if (channel.id === 'call' && callKeyHint) return true;
+                  }
+                  return isFieldFilled(field, channelValues);
+                }) && (channel.id !== 'call' || Boolean(callVoice));
+
+                return (
+                  <button
+                    key={channel.id}
+                    onClick={() => setActiveId(channel.id)}
+                    className={`flex w-full cursor-pointer items-center gap-2.5 rounded-xl border p-2.5 text-left transition-colors ${
+                      selected
+                        ? channel.activeClass
+                        : 'border-zinc-200 bg-white hover:bg-zinc-50 dark:border-zinc-800 dark:bg-[#0B0C12] dark:hover:bg-zinc-900'
+                    }`}
+                  >
+                    <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${channel.iconWrapClass}`}>
+                      <Icon className={`h-4 w-4 ${channel.iconClass}`} />
+                    </span>
+
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5">
+                        <span className="truncate text-xs font-semibold text-zinc-900 dark:text-white">
+                          {channel.shortName}
+                        </span>
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                            channelConnected
+                              ? 'bg-emerald-500'
+                              : ready
+                                ? 'bg-amber-400'
+                                : 'bg-zinc-300 dark:bg-zinc-600'
+                          }`}
+                        />
+                      </span>
+                      <span className="mt-0.5 block truncate text-[10px] text-zinc-500 dark:text-zinc-400">
+                        {channelConnected ? 'Connected' : ready ? 'Ready to save' : 'Needs setup'}
+                      </span>
+                    </span>
+
+                    <ChevronRight
+                      className={`hidden h-3.5 w-3.5 shrink-0 md:block ${
+                        selected ? channel.iconClass : 'text-zinc-300 dark:text-zinc-600'
+                      }`}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 p-2.5 text-[10px] leading-relaxed text-amber-800 dark:text-amber-300">
+              <Lock className="mt-0.5 h-3 w-3 shrink-0" />
+              <span>
+                AI and DialNexa secrets are encrypted on the server. Email and WhatsApp setup stays
+                in this browser.
+              </span>
+            </div>
+          </div>
+
+          {/* Active channel setup */}
+          <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
+            <div className="flex flex-col gap-3 border-b border-zinc-200 pb-4 dark:border-zinc-800 sm:flex-row sm:items-start sm:justify-between">
+              <div className="flex items-start gap-3">
+                <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${activeChannel.iconWrapClass}`}>
+                  <ActiveIcon className={`h-5 w-5 ${activeChannel.iconClass}`} />
+                </span>
+                <div>
+                  <h4 className="text-sm font-bold text-zinc-900 dark:text-white">{activeChannel.name}</h4>
+                  <p className="mt-0.5 max-w-xl text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                    {activeChannel.tagline}
+                  </p>
+                </div>
+              </div>
+
+              <span
+                className={`inline-flex shrink-0 items-center gap-1.5 self-start rounded-full border px-2.5 py-1 text-[10px] font-semibold ${
+                  isConnected
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800/80 dark:bg-emerald-950/50 dark:text-emerald-400'
+                    : 'border-zinc-200 bg-zinc-100 text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400'
+                }`}
+              >
+                <span className={`h-1.5 w-1.5 rounded-full ${isConnected ? 'animate-pulse bg-emerald-500' : 'bg-zinc-400'}`} />
+                {isConnected ? 'Connected' : 'Not configured'}
+              </span>
+            </div>
+
+            {/* Requirements */}
+            <div className="mt-4 rounded-xl border border-zinc-200 bg-zinc-50 p-3.5 dark:border-zinc-800 dark:bg-[#0E0F16]">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-[11px] font-bold text-zinc-800 dark:text-zinc-200">
+                  <ShieldCheck className="h-3.5 w-3.5 text-purple-500" />
+                  Setup requirements
+                </span>
+                <span className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                  {filledRequiredCount}/{requiredFields.length} required fields
+                </span>
+              </div>
+
+              <ul className="space-y-1.5">
+                {activeChannel.requirements.map((requirement) => (
+                  <li key={requirement} className="flex items-start gap-2 text-[11px] text-zinc-600 dark:text-zinc-400">
+                    <CheckCircle2
+                      className={`mt-0.5 h-3 w-3 shrink-0 ${
+                        isConnected ? 'text-emerald-500' : 'text-zinc-300 dark:text-zinc-600'
+                      }`}
+                    />
+                    <span>{requirement}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            {/* Credentials */}
+            <div className="mt-4">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-[11px] font-bold text-zinc-800 dark:text-zinc-200">Connection details</span>
+                <span className="text-[10px] text-zinc-400 dark:text-zinc-500">Required fields are marked *</span>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                {activeChannel.fields.map((field) => {
+                  const inputId = `channel-${activeChannel.id}-${field.key}`;
+                  const value = getFieldValue(field);
+                  const fieldOptions = field.type === 'select' ? resolveFieldOptions(field, activeValues, aiModelMap) : [];
+
+                  return (
+                    <div
+                      key={field.key}
+                      className={
+                        field.key === 'replyTo' || (activeChannel.id === 'call' && field.key === 'apiKey')
+                          ? 'sm:col-span-2'
+                          : ''
+                      }
+                    >
+                      <label
+                        htmlFor={inputId}
+                        className="mb-1 block text-[10px] font-semibold text-zinc-500 dark:text-zinc-400"
+                      >
+                        {field.label}
+                        {field.required && <span className="ml-0.5 text-rose-500">*</span>}
+                      </label>
+
+                      {field.type === 'select' ? (
+                        activeChannel.id === 'ai' && field.key === 'model' ? (
+                          <div
+                            ref={openSelectKey === field.key ? selectMenuRef : null}
+                            className="relative"
+                          >
+                            <button
+                              type="button"
+                              id={inputId}
+                              aria-haspopup="listbox"
+                              aria-expanded={openSelectKey === field.key}
+                              onClick={() =>
+                                setOpenSelectKey((current) => (current === field.key ? null : field.key))
+                              }
+                              className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-left text-xs text-zinc-900 outline-none transition-colors hover:border-purple-300 focus:border-purple-400 focus:ring-2 focus:ring-purple-500/20 dark:border-zinc-800 dark:bg-zinc-900 dark:text-white dark:hover:border-purple-500/50"
+                            >
+                              <span className={`truncate font-mono ${value ? '' : 'text-zinc-400 dark:text-zinc-500'}`}>
+                                {value || 'Select a model'}
+                              </span>
+                              <ChevronDown
+                                className={`h-3.5 w-3.5 shrink-0 text-zinc-400 transition-transform ${
+                                  openSelectKey === field.key ? 'rotate-180' : ''
+                                }`}
+                              />
+                            </button>
+
+                            {openSelectKey === field.key && (
+                              <div
+                                role="listbox"
+                                aria-labelledby={inputId}
+                                className="absolute left-0 right-0 z-30 mt-1 max-h-60 overflow-y-auto rounded-xl border border-zinc-200 bg-white p-1 shadow-xl shadow-zinc-900/10 dark:border-zinc-700 dark:bg-[#0D0E16] dark:shadow-black/40"
+                              >
+                                {fieldOptions.length === 0 ? (
+                                  <p className="px-2.5 py-3 text-center text-[11px] text-zinc-500 dark:text-zinc-400">
+                                    No models available for this provider.
+                                  </p>
+                                ) : (
+                                  fieldOptions.map((option) => {
+                                    const selected = option === value;
+                                    return (
+                                      <button
+                                        key={option}
+                                        type="button"
+                                        role="option"
+                                        aria-selected={selected}
+                                        onClick={() => {
+                                          handleFieldChange(field, option);
+                                          setOpenSelectKey(null);
+                                        }}
+                                        className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[11px] font-mono transition-colors ${
+                                          selected
+                                            ? 'bg-purple-500/10 text-purple-700 dark:bg-purple-500/15 dark:text-purple-300'
+                                            : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-white/[0.06]'
+                                        }`}
+                                      >
+                                        <span className="truncate">{option}</span>
+                                        {selected && <Check className="h-3.5 w-3.5 shrink-0" />}
+                                      </button>
+                                    );
+                                  })
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <select
+                            id={inputId}
+                            value={value}
+                            onChange={(event) => handleFieldChange(field, event.target.value)}
+                            className="w-full cursor-pointer rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-900 outline-none transition-colors focus:border-purple-400 focus:ring-2 focus:ring-purple-500/20 dark:border-zinc-800 dark:bg-zinc-900 dark:text-white"
+                          >
+                            {fieldOptions.map((option) => (
+                              <option key={option} value={option}>
+                                {option}
+                              </option>
+                            ))}
+                          </select>
+                        )
+                      ) : (
+                        <>
+                          <input
+                            id={inputId}
+                            type={field.type === 'password' ? 'password' : field.type === 'email' ? 'email' : field.type === 'tel' ? 'tel' : 'text'}
+                            value={value}
+                            placeholder={
+                              field.key === 'apiKey' && activeChannel.id === 'ai' && aiKeyHint
+                                ? `Saved key ${aiKeyHint} — leave blank to keep`
+                                : field.key === 'apiKey' && activeChannel.id === 'call' && callKeyHint
+                                  ? `Saved key ${callKeyHint} — leave blank to keep`
+                                  : field.placeholder
+                            }
+                            autoComplete="off"
+                            onChange={(event) => handleFieldChange(field, event.target.value)}
+                            className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 font-mono text-xs text-zinc-900 outline-none transition-colors placeholder:text-zinc-400 focus:border-purple-400 focus:ring-2 focus:ring-purple-500/20 dark:border-zinc-800 dark:bg-zinc-900 dark:text-white dark:placeholder:text-zinc-600"
+                          />
+                          {field.key === 'apiKey' && activeChannel.id === 'ai' && aiKeyHint && (
+                            <p className="mt-1 text-[10px] text-emerald-600 dark:text-emerald-400">
+                              Encrypted key ending in {aiKeyHint} is saved on your account.
+                            </p>
+                          )}
+                          {field.key === 'apiKey' && activeChannel.id === 'call' && callKeyHint && (
+                            <p className="mt-1 text-[10px] text-emerald-600 dark:text-emerald-400">
+                              Encrypted DialNexa key ending in {callKeyHint} is saved on your account.
+                              {!callVoice &&
+                                ' Load the voices below and finalize one to finish Voice Calls setup.'}
+                            </p>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {activeChannel.id === 'call' && (
+              <div className="mt-4 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3.5 dark:border-indigo-900/50 dark:bg-indigo-950/20">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="flex items-center gap-1.5 text-[11px] font-bold text-zinc-800 dark:text-zinc-200">
+                      <Volume2 className="h-3.5 w-3.5 text-indigo-500" />
+                      Calling voice
+                    </span>
+                    <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
+                      Audition voices, then finalize one. Nothing is sent to the calling workflow until you finalize.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleLoadVoices}
+                    disabled={isLoadingVoices}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
+                  >
+                    {isLoadingVoices ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    )}
+                    {isLoadingVoices ? 'Loading…' : callVoices.length ? 'Reload voices' : 'Load voices'}
+                  </button>
+                </div>
+
+                {callVoice && (
+                  <div className="mt-2.5 flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-[11px] text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-300">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      Selected voice: <strong>{callVoice.name}</strong>
+                      {callVoice.provider ? ` · ${callVoice.provider}` : ''}
+                      {callVoice.accent ? ` · ${callVoice.accent}` : ''}
+                    </span>
+                  </div>
+                )}
+
+                {callVoices.length > 0 && (
+                  <>
+                    <div className="relative mt-2.5">
+                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+                      <input
+                        type="search"
+                        value={callVoiceQuery}
+                        onChange={(event) => setCallVoiceQuery(event.target.value)}
+                        placeholder="Search by name, provider, gender or accent"
+                        className="w-full rounded-lg border border-zinc-200 bg-white py-1.5 pl-8 pr-3 text-[11px] text-zinc-900 outline-none transition-colors placeholder:text-zinc-400 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 dark:border-zinc-800 dark:bg-zinc-900 dark:text-white dark:placeholder:text-zinc-600"
+                      />
+                    </div>
+
+                    <div className="mt-2 max-h-64 space-y-1.5 overflow-y-auto pr-1">
+                      {filteredCallVoices.length === 0 ? (
+                        <p className="rounded-lg bg-zinc-100 px-2.5 py-3 text-center text-[11px] text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400">
+                          No voices match “{callVoiceQuery}”.
+                        </p>
+                      ) : (
+                        filteredCallVoices.map((voice) => {
+                          const selected = callVoice?.id === voice.id;
+                          const previewing = previewingVoiceId === voice.id;
+                          return (
+                            <div
+                              key={voice.id}
+                              className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 transition-colors ${
+                                selected
+                                  ? 'border-indigo-300 bg-indigo-50 dark:border-indigo-700 dark:bg-indigo-950/40'
+                                  : 'border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900/60'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => previewVoice(voice)}
+                                className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-indigo-200 bg-white text-indigo-600 transition-colors hover:bg-indigo-50 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/50"
+                                aria-label={previewing ? `Stop preview of ${voice.name}` : `Preview ${voice.name}`}
+                                title={voice.previewUrl ? 'Play DialNexa sample' : 'Approximate browser preview'}
+                              >
+                                {previewing ? <Square className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => setCallVoice(voice)}
+                                className="min-w-0 flex-1 cursor-pointer text-left"
+                              >
+                                <span className="flex items-center gap-1.5">
+                                  <span className="truncate text-[11px] font-semibold text-zinc-900 dark:text-white">
+                                    {voice.name}
+                                  </span>
+                                  {selected && (
+                                    <Check className="h-3 w-3 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                                  )}
+                                </span>
+                                <span className="mt-0.5 block truncate text-[10px] text-zinc-500 dark:text-zinc-400">
+                                  {[voice.provider, voice.gender, voice.accent].filter(Boolean).join(' · ') ||
+                                    'DialNexa voice'}
+                                </span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => setCallVoice(voice)}
+                                className={`shrink-0 cursor-pointer rounded-md px-2 py-1 text-[10px] font-semibold transition-colors ${
+                                  selected
+                                    ? 'bg-indigo-600 text-white'
+                                    : 'border border-zinc-200 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-white/[0.06]'
+                                }`}
+                              >
+                                {selected ? 'Selected' : 'Select'}
+                              </button>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {voicePreviewNote && (
+                  <p className="mt-2 flex items-start gap-1.5 rounded-lg bg-white/70 px-2.5 py-2 text-[10px] text-zinc-600 dark:bg-zinc-900/60 dark:text-zinc-400">
+                    <Volume2 className="mt-0.5 h-3 w-3 shrink-0 text-indigo-500" />
+                    <span>{voicePreviewNote}</span>
+                  </p>
+                )}
+
+                {!callVoices.length && !isLoadingVoices && (
+                  <p className="mt-2 text-[10px] text-zinc-500 dark:text-zinc-400">
+                    {(activeValues.apiKey || '').trim()
+                      ? 'Press “Load voices” to audition the DialNexa voice catalogue.'
+                      : callKeyHint
+                        ? 'Using your saved key. Load voices to audition and change the calling voice.'
+                        : 'Enter your DialNexa API key above, then load voices to audition them.'}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Channel actions */}
+            <div className="mt-5 flex flex-col-reverse gap-2 border-t border-zinc-200 pt-4 dark:border-zinc-800 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                {isConnected ? (
+                  <button
+                    onClick={handleDisconnect}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-rose-200 px-3 py-1.5 text-[11px] font-semibold text-rose-600 transition-colors hover:bg-rose-50 dark:border-rose-800 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                  >
+                    <Unplug className="h-3.5 w-3.5" />
+                    Disconnect
+                  </button>
+                ) : (
+                  <span className="text-[10px] text-zinc-400 dark:text-zinc-500">
+                    Save to make this channel available to sequences.
+                  </span>
+                )}
+              </div>
+
+              <button
+                onClick={handleSave}
+                disabled={isSaving}
+                className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-600 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-purple-600/25 transition-all hover:opacity-95 hover:shadow-purple-600/35 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <Save className="h-3.5 w-3.5" />
+                {isSaving
+                  ? 'Saving…'
+                  : isConnected
+                    ? 'Save changes'
+                    : activeChannel.id === 'call'
+                      ? 'Finalize & connect'
+                      : 'Save & connect'}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div className="flex shrink-0 items-center justify-between border-t border-zinc-200 bg-zinc-50 px-5 py-3 dark:border-zinc-800 dark:bg-[#0D0E16] sm:px-6">
+          <span className="text-[10px] text-zinc-500 dark:text-zinc-400">
+            {connectedCount === 4 ? 'All channels connected.' : `${4 - connectedCount} channel${4 - connectedCount === 1 ? '' : 's'} still need setup.`}
+          </span>
+          <button
+            onClick={onClose}
+            className="cursor-pointer rounded-lg bg-zinc-900 px-4 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 dark:bg-white dark:text-zinc-900"
+          >
+            Done
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default ChannelSetupModal;

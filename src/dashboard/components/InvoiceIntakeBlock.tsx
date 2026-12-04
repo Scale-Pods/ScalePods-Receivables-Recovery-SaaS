@@ -21,7 +21,10 @@ import {
   Sliders,
   Trash2,
   RotateCcw,
-  Activity
+  Activity,
+  ArrowRight,
+  KeyRound,
+  ShieldCheck
 } from 'lucide-react';
 import { Invoice, PlanTier, CadenceIntensity, CustomerRiskTier } from '../types/dashboard';
 import { UserAccount, STORAGE_KEY_USER } from '../../types/auth';
@@ -35,6 +38,12 @@ import {
   type InvoiceExtractionResult,
 } from '../../lib/invoiceWorkflow';
 import { MAX_RAW_UPLOAD_BYTES, prepareInvoiceUpload } from '../../lib/invoiceFileUpload';
+import {
+  AI_CREDENTIALS_UPDATED_EVENT,
+  fetchAiCredentialStatus,
+  requestAiChannelSetup,
+  type AiCredentialStatus,
+} from '../../lib/aiCredentials';
 import {
   detectCurrencyFromText,
   getCurrencyCode,
@@ -278,6 +287,37 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   const loggedInUid = currentUser?.customer_uid || currentUser?.uid || currentUser?.id;
   const storedCadence = useMemo(() => readStoredSequence(loggedInUid), [loggedInUid]);
 
+  // Invoice extraction runs only on the account's own AI model/key. Until one
+  // is connected, the uploader is locked and points the user at Configure.
+  const aiIdentityUid = resolvedUser?.customer_uid || resolvedUser?.uid || resolvedUser?.id || '';
+  const [aiCredentialStatus, setAiCredentialStatus] = useState<AiCredentialStatus | null>(null);
+  const [aiStatusLoaded, setAiStatusLoaded] = useState(false);
+  const aiLocked = aiStatusLoaded && !aiCredentialStatus?.configured;
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const load = async () => {
+      const status = await fetchAiCredentialStatus({
+        uid: aiIdentityUid,
+        email: effectiveUserEmail,
+      });
+      if (cancelled) return;
+      setAiCredentialStatus(status);
+      setAiStatusLoaded(true);
+    };
+
+    void load();
+    const handleUpdated = () => {
+      void load();
+    };
+    window.addEventListener(AI_CREDENTIALS_UPDATED_EVENT, handleUpdated);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(AI_CREDENTIALS_UPDATED_EVENT, handleUpdated);
+    };
+  }, [aiIdentityUid, effectiveUserEmail]);
+
   const [planRows, setPlanRows] = useState<PlanLimitRow[]>([]);
   useEffect(() => {
     let cancelled = false;
@@ -324,6 +364,14 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   const emailFieldRef = useRef<HTMLInputElement>(null);
   const phoneFieldRef = useRef<HTMLInputElement>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+
+  const requestAiSetup = (message?: string) => {
+    setUploadError(
+      message ||
+        'Connect an AI provider (model + API key) in Configure Channels to unlock invoice uploads.'
+    );
+    requestAiChannelSetup('invoice-upload');
+  };
 
   const activeItem = batch.find((item) => item.id === activeId) || null;
   const selectedFile = activeItem?.file ?? null;
@@ -602,6 +650,11 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   const handleFilesPicked = (files: FileList | File[]) => {
     const list = Array.from(files);
     if (!list.length) return;
+
+    if (aiLocked) {
+      requestAiSetup();
+      return;
+    }
 
     // Files are downscaled/re-encoded during scanning. Only reject files that
     // would be unreasonable to decode in the browser at all.
@@ -1001,6 +1054,11 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   const handleProcessUpload = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
 
+    if (aiLocked) {
+      requestAiSetup();
+      return;
+    }
+
     const queue = batchRef.current.filter((item) => item.status === 'queued' || item.status === 'error');
     if (!queue.length) {
       setUploadError('Select or drop one or more invoice files first.');
@@ -1085,6 +1143,13 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
         if (result.duplicate) duplicateCount += 1;
       } catch (err: any) {
         console.warn('Invoice extraction error:', err);
+        if (err?.code === 'AI_NOT_CONFIGURED' || err?.status === 428) {
+          // Keep the file queued so it can be extracted right after the user
+          // connects a provider and key.
+          updateBatchItem(item.id, { status: 'queued', error: null });
+          requestAiSetup(err?.message);
+          break;
+        }
         failureCount += 1;
         updateBatchItem(item.id, {
           status: 'error',
@@ -1682,6 +1747,67 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
             <div className="intake-workspace-pane document-pane">{renderUploadedDocument(isActiveItemProcessing)}</div>
           ) : (
           <div className="intake-workspace-pane form-pane">
+            {aiLocked ? (
+              <div className="flex h-full items-center justify-center p-3 sm:p-5">
+                <div className="intake-panel relative w-full max-w-[420px] overflow-hidden px-6 py-7 text-center sm:px-8">
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -top-24 left-1/2 h-48 w-48 -translate-x-1/2 rounded-full bg-purple-500/20 blur-3xl dark:bg-purple-500/25"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -bottom-24 -right-16 h-44 w-44 rounded-full bg-indigo-500/15 blur-3xl dark:bg-indigo-500/20"
+                  />
+
+                  <div className="relative">
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-purple-200/70 bg-purple-50/80 px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.12em] text-purple-700 dark:border-purple-500/30 dark:bg-purple-500/10 dark:text-purple-300">
+                      <Lock className="h-3 w-3" />
+                      AI setup required
+                    </span>
+
+                    <div className="relative mx-auto mt-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-purple-600 via-indigo-600 to-purple-600 text-white shadow-lg shadow-purple-600/30">
+                      <Sparkles className="h-6 w-6" />
+                      <span className="absolute -bottom-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full border-2 border-white bg-amber-400 text-zinc-900 shadow-sm dark:border-[#0B0C14]">
+                        <Lock className="h-2.5 w-2.5" />
+                      </span>
+                    </div>
+
+                    <h3 className="mt-4 text-lg font-extrabold tracking-tight text-zinc-900 dark:text-white">
+                      Unlock smart invoice intake
+                    </h3>
+                    <p className="mx-auto mt-1.5 max-w-[300px] text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                      Connect your own AI provider once. Every upload then runs on your account with your key.
+                    </p>
+
+                    <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5">
+                      {['OpenAI', 'Anthropic', 'Google Gemini'].map((provider) => (
+                        <span
+                          key={provider}
+                          className="rounded-full border border-zinc-200/80 bg-white/70 px-2 py-0.5 text-[10px] font-semibold text-zinc-600 dark:border-zinc-700/70 dark:bg-zinc-900/60 dark:text-zinc-300"
+                        >
+                          {provider}
+                        </span>
+                      ))}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => requestAiSetup()}
+                      className="mt-5 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-600 px-4 py-2.5 text-xs font-bold text-white shadow-lg shadow-purple-600/25 transition-all hover:opacity-95 hover:shadow-purple-600/35"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      Configure AI
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+
+                    <p className="mt-3 flex items-center justify-center gap-1.5 text-[10px] text-zinc-400 dark:text-zinc-500">
+                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
+                      Encrypted with AES-256 · only used for this account
+                    </p>
+                  </div>
+                </div>
+              </div>
+            ) : (
             <div className="intake-panel intake-form-card p-4">
               <div>
                 <h3 className="text-sm font-bold text-zinc-900 dark:text-white">Smart Invoice Intake</h3>
@@ -1782,7 +1908,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
 
                 <button
                   type="submit"
-                  disabled={isScanning || batch.length === 0}
+                  disabled={isScanning || batch.length === 0 || aiLocked}
                   className="w-full py-2.5 rounded-xl font-bold text-xs text-white bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-600 hover:opacity-95 shadow-md shadow-purple-600/30 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   {isScanning ? (
@@ -1800,6 +1926,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                 </button>
               </form>
             </div>
+            )}
           </div>
           )}
 

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { 
   LayoutDashboard, 
   Cpu, 
@@ -10,10 +11,12 @@ import {
   Moon, 
   Sun, 
   Settings,
-  CheckCircle2
+  CheckCircle2,
+  SlidersHorizontal
 } from 'lucide-react';
 import { PlanTier, BusinessEntity } from '../types/dashboard';
 import { QuotaUsage } from '../utils/quota';
+import { ChannelSetupModal } from './ChannelSetupModal';
 
 export type ActiveTab = 
   | 'overview' 
@@ -37,6 +40,7 @@ interface SidebarProps {
   pendingActionsCount: number;
   onOpenCustomerPortal: () => void;
   onOpenPlanSettings: () => void;
+  onOpenChannelSetup?: () => void;
   quota?: QuotaUsage;
   onOpenTopUp?: () => void;
 }
@@ -50,6 +54,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   pendingActionsCount,
   onOpenCustomerPortal,
   onOpenPlanSettings,
+  onOpenChannelSetup,
   quota,
   onOpenTopUp,
 }) => {
@@ -59,6 +64,39 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
     return false;
   });
+
+  // Keep the setup modal working even if the parent has not re-rendered with
+  // the onOpenChannelSetup prop yet (e.g. a stale HMR boundary).
+  const [isLocalChannelSetupOpen, setIsLocalChannelSetupOpen] = useState(false);
+  const channelCustomerUid = React.useMemo(() => {
+    try {
+      const stored = localStorage.getItem('recovr_user_account');
+      if (stored) {
+        const account = JSON.parse(stored);
+        return account?.customer_uid || account?.uid || account?.id || 'local_user';
+      }
+    } catch {}
+    return 'local_user';
+  }, []);
+
+  const channelCustomerEmail = React.useMemo(() => {
+    try {
+      const stored = localStorage.getItem('recovr_user_account');
+      if (stored) {
+        const account = JSON.parse(stored);
+        return account?.email || '';
+      }
+    } catch {}
+    return '';
+  }, []);
+
+  const handleOpenChannelSetup = () => {
+    if (onOpenChannelSetup) {
+      onOpenChannelSetup();
+    } else {
+      setIsLocalChannelSetupOpen(true);
+    }
+  };
 
   useEffect(() => {
     const handleResize = () => {
@@ -176,6 +214,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Bottom Controls */}
       <div className="border-t border-slate-200/90 dark:border-zinc-800/80 p-3 space-y-2">
+        {/* Channel Configuration */}
+        <button
+          type="button"
+          onClick={handleOpenChannelSetup}
+          className={`group flex w-full items-center gap-2.5 rounded-xl border border-zinc-200/90 bg-white px-2.5 py-2 text-left transition-colors hover:border-purple-300 hover:bg-purple-50/60 dark:border-zinc-800 dark:bg-[#0B0C12] dark:hover:border-purple-500/40 dark:hover:bg-purple-500/[0.07] cursor-pointer ${
+            isCollapsed ? 'justify-center px-1.5' : ''
+          }`}
+          title="Configure AI, Call, Email & WhatsApp"
+          aria-label="Configure outreach channels"
+        >
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-purple-200/70 bg-gradient-to-tr from-purple-500/10 to-indigo-500/10 text-purple-600 dark:border-purple-800/60 dark:text-purple-400">
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+          </span>
+
+          {!isCollapsed && (
+            <>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[11px] font-bold text-zinc-800 group-hover:text-purple-700 dark:text-zinc-200 dark:group-hover:text-purple-300">
+                  Configure Channels
+                </span>
+                <span className="block truncate text-[10px] font-medium text-zinc-500 dark:text-zinc-400">
+                  AI · Call · Email · WhatsApp
+                </span>
+              </span>
+              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-300 transition-transform group-hover:translate-x-0.5 group-hover:text-purple-500 dark:text-zinc-600" />
+            </>
+          )}
+        </button>
+
         {/* Monthly Quota Mini Card */}
         {!isCollapsed && quota && (
           <div className="dashboard-card space-y-2 p-2.5 text-xs">
@@ -264,6 +331,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         )}
       </div>
+
+      {/* Local fallback so the button never becomes a no-op if the parent
+          has not wired the handler (rendered on body to escape the sidebar's
+          backdrop-filter containing block). */}
+      {isLocalChannelSetupOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <ChannelSetupModal
+            customerUid={channelCustomerUid}
+            customerEmail={channelCustomerEmail}
+            onClose={() => setIsLocalChannelSetupOpen(false)}
+          />,
+          document.body
+        )}
     </aside>
   );
 };

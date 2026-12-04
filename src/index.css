@@ -74,8 +74,20 @@
 
 @layer base {
   body {
-    @apply bg-[#F8F9FD] text-zinc-900 dark:bg-[#07080D] dark:text-zinc-100 antialiased selection:bg-purple-600/30 selection:text-purple-600 dark:selection:text-purple-300;
+    @apply bg-[#F8F9FD] text-zinc-900 dark:bg-[#07080D] dark:text-zinc-100 antialiased;
     font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  }
+
+  ::selection {
+    background-color: rgba(124, 58, 237, 0.2);
+    color: #18181b;
+    -webkit-text-fill-color: #18181b;
+  }
+
+  .dark ::selection {
+    background-color: rgba(147, 51, 234, 0.35);
+    color: #f4f4f5;
+    -webkit-text-fill-color: #f4f4f5;
   }
 }
 

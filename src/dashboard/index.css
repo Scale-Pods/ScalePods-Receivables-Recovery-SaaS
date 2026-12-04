@@ -28,6 +28,18 @@
     font-feature-settings: "cv02", "cv03", "cv04", "cv11", "tnum";
     letter-spacing: -0.011em;
   }
+
+  ::selection {
+    background-color: rgba(124, 58, 237, 0.2);
+    color: #18181b;
+    -webkit-text-fill-color: #18181b;
+  }
+
+  .dark ::selection {
+    background-color: rgba(147, 51, 234, 0.35);
+    color: #f4f4f5;
+    -webkit-text-fill-color: #f4f4f5;
+  }
 }
 
 /* Background Luxury Ambient Glow */

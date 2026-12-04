@@ -363,7 +363,7 @@ export function App() {
 
   // Otherwise, render High-Tech Landing Page
   return (
-    <div className="min-h-screen bg-[#F8F9FD] dark:bg-[#07080D] text-zinc-900 dark:text-zinc-100 flex flex-col font-sans selection:bg-purple-600/30 selection:text-purple-300 transition-colors duration-200 antialiased">
+    <div className="min-h-screen bg-[#F8F9FD] dark:bg-[#07080D] text-zinc-900 dark:text-zinc-100 flex flex-col font-sans transition-colors duration-200 antialiased">
       
       {/* Top Minimal Sticky Navigation with User Account state & Go to Dashboard */}
       <Navbar

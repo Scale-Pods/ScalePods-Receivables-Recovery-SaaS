@@ -2,271 +2,50 @@
 -- RECOVR SaaS — Supabase Production Schema & Security Configuration
 -- ==============================================================================
 -- Run this script in your Supabase Dashboard: SQL Editor -> "New query" -> Run
+-- Safe to re-run (uses IF NOT EXISTS / DROP IF EXISTS).
 --
 -- HOW PASSWORDS ARE ENCRYPTED:
--- Supabase Auth automatically encrypts and hashes all passwords on signup
--- using industry-standard bcrypt (with cryptographic salt, work factor 10).
--- Passwords are stored securely in auth.users and are NEVER visible in plaintext,
--- even to database administrators or API consumers.
+-- Client passwords in public."Credentials" are hashed in the browser/server using
+-- PBKDF2-SHA256 before storage and are never stored in plaintext.
 -- ==============================================================================
 
--- 1. Create public.profiles table (linked 1:1 with auth.users)
-create table if not exists public.profiles (
-  id uuid references auth.users on delete cascade primary key,
-  email text not null,
-  full_name text,
-  company_name text not null,
-  company_logo text,
-  plan_tier text not null default 'free' check (plan_tier in ('free', 'basic', 'growth', 'enterprise')),
-  billing_cycle text default 'monthly' check (billing_cycle in ('monthly', 'annual')),
-  created_at timestamptz default timezone('utc'::text, now()) not null,
-  updated_at timestamptz default timezone('utc'::text, now()) not null
-);
-
--- 2. Enable Row Level Security (RLS)
-alter table public.profiles enable row level security;
-
--- 3. RLS Policies:
--- Users can read their own profile
-create policy "Users can view own profile"
-  on public.profiles for select
-  using (auth.uid() = id);
-
--- Users can insert their own profile
-create policy "Users can insert own profile"
-  on public.profiles for insert
-  with check (auth.uid() = id);
-
--- Users can update their own profile (name, logo, tier)
-create policy "Users can update own profile"
-  on public.profiles for update
-  using (auth.uid() = id);
-
--- 4. Automatic Profile Trigger on Signup
--- When a user registers via supabase.auth.signUp(), this function automatically
--- creates their profile record using the metadata provided during signup.
-create or replace function public.handle_new_user()
-returns trigger as $$
-begin
-  insert into public.profiles (
-    id,
-    email,
-    full_name,
-    company_name,
-    company_logo,
-    plan_tier,
-    billing_cycle
-  )
-  values (
-    new.id,
-    new.email,
-    coalesce(new.raw_user_meta_data->>'full_name', 'Finance Admin'),
-    coalesce(new.raw_user_meta_data->>'company_name', 'My Enterprise'),
-    new.raw_user_meta_data->>'company_logo',
-    coalesce(new.raw_user_meta_data->>'plan_tier', 'free'),
-    coalesce(new.raw_user_meta_data->>'billing_cycle', 'monthly')
-  )
-  on conflict (id) do update set
-    company_name = coalesce(excluded.company_name, profiles.company_name),
-    company_logo = coalesce(excluded.company_logo, profiles.company_logo),
-    updated_at = now();
-
-  return new;
-end;
-$$ language plpgsql security definer;
-
--- Trigger execution
-drop trigger if exists on_auth_user_created on auth.users;
-create trigger on_auth_user_created
-  after insert on auth.users
-  for each row execute procedure public.handle_new_user();
-
--- 5. Optional Storage Bucket for Company Logos
--- Run this if you want to store uploaded logos in Supabase Storage
-insert into storage.buckets (id, name, public)
-values ('company-logos', 'company-logos', true)
-on conflict (id) do nothing;
-
-create policy "Public Access to Company Logos"
-  on storage.objects for select
-  using (bucket_id = 'company-logos');
-
-create policy "Authenticated users can upload Company Logos"
-  on storage.objects for insert
-  with check (bucket_id = 'company-logos' and auth.role() = 'authenticated');
-
 -- ==============================================================================
--- 6. Dashboard Ledger Tables: Invoices, Customers, Payments, Focus Items
+-- 1. Credentials (Tenant Accounts, Plans, Email/AI/Voice Config)
 -- ==============================================================================
-
--- 6.1 Customers Table
-create table if not exists public.customers (
-  id text primary key,
-  user_id uuid references auth.users(id) on delete cascade not null,
-  name text not null,
-  company text not null,
-  email text,
-  phone text,
-  bucket text,
-  risk_score integer default 50,
-  risk_tier text,
-  cadence text,
-  is_locked_by_owner boolean default false,
-  locked_reason text,
-  last_updated_after_payment text,
-  why_explanation text,
-  total_outstanding numeric default 0,
-  total_paid_lifetime numeric default 0,
-  avg_payment_days integer default 0,
-  primary_contact text,
-  history_factors jsonb,
-  score_breakdown jsonb,
-  recent_conversations jsonb,
-  created_at timestamptz default timezone('utc'::text, now()) not null,
-  updated_at timestamptz default timezone('utc'::text, now()) not null
-);
-
-alter table public.customers enable row level security;
-create policy "Users can manage own customers"
-  on public.customers for all
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
-
-create index if not exists idx_customers_user on public.customers(user_id);
-
--- 6.2 Invoices Table
-create table if not exists public.invoices (
-  id text primary key,
-  user_id uuid references auth.users(id) on delete cascade not null,
-  invoice_number text not null,
-  customer_id text not null,
-  customer_name text not null,
-  customer_company text not null,
-  customer_email text,
-  customer_phone text,
-  amount numeric not null,
-  currency text default '₹',
-  due_date text,
-  days_overdue integer default 0,
-  bucket text check (bucket in ('early', '15+', '30+', '60+')),
-  bucket_tone text,
-  status text default 'active' check (status in ('active', 'paid', 'paused', 'disputed', 'promise')),
-  risk_score integer default 50,
-  risk_tier text,
-  cadence text,
-  current_stage text,
-  last_touch jsonb,
-  next_scheduled_step text,
-  has_proof_file boolean default false,
-  proof_file jsonb,
-  has_ticket boolean default false,
-  ticket_query text,
-  has_dispute boolean default false,
-  dispute_reason text,
-  promised_date text,
-  settlement_offer jsonb,
-  timeline jsonb default '[]'::jsonb,
-  created_at timestamptz default timezone('utc'::text, now()) not null,
-  updated_at timestamptz default timezone('utc'::text, now()) not null
-);
-
-alter table public.invoices enable row level security;
-create policy "Users can manage own invoices"
-  on public.invoices for all
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
-
-create index if not exists idx_invoices_user on public.invoices(user_id);
-create index if not exists idx_invoices_status on public.invoices(status);
-
--- 6.3 Payments & Settlements Table (Updates as payments are made or verified)
-create table if not exists public.payments (
-  id text primary key,
-  user_id uuid references auth.users(id) on delete cascade not null,
-  invoice_id text references public.invoices(id) on delete set null,
-  invoice_number text not null,
-  customer_name text not null,
-  customer_company text not null,
-  amount numeric not null,
-  payment_method text not null,
-  bank_reference text,
-  proof_url text,
-  status text default 'verified',
-  settled_at timestamptz default timezone('utc'::text, now()) not null,
-  created_at timestamptz default timezone('utc'::text, now()) not null
-);
-
-alter table public.payments enable row level security;
-create policy "Users can manage own payments"
-  on public.payments for all
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
-
-create index if not exists idx_payments_user on public.payments(user_id);
-
--- 6.4 Focus Items & Approvals Table
-create table if not exists public.focus_items (
-  id text primary key,
-  user_id uuid references auth.users(id) on delete cascade not null,
-  type text not null,
-  title text not null,
-  customer_name text not null,
-  company text not null,
-  invoice_id text not null,
-  amount numeric not null,
-  badge_text text,
-  badge_variant text,
-  description text,
-  details jsonb,
-  action_primary jsonb,
-  action_secondary jsonb,
-  created_at timestamptz default timezone('utc'::text, now()) not null,
-  updated_at timestamptz default timezone('utc'::text, now()) not null
-);
-
-alter table public.focus_items enable row level security;
-create policy "Users can manage own focus items"
-  on public.focus_items for all
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
-
-create index if not exists idx_focus_items_user on public.focus_items(user_id);
-
--- 6.5 User Email Integrations (Approach B: OAuth 2.0 Google Workspace / Outlook)
-create table if not exists public.user_email_integrations (
-  id uuid primary key default gen_random_uuid(),
-  customer_uid text not null,
-  provider text not null default 'google',
-  connected_email text not null,
-  refresh_token text not null,
-  is_active boolean not null default true,
+create table if not exists public."Credentials" (
+  id bigint generated by default as identity primary key,
   created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now(),
-  constraint user_email_integrations_customer_provider_key unique (customer_uid, provider)
+  "Name" text,
+  "Email" text,
+  "Password" text,
+  "Tier" text,
+  "companyName" text,
+  "companyLogo" text,
+  uid uuid unique,
+  "Plan_Expiry" text,
+  "Plan_Starts" text,
+  "Invoice_limit" text,
+  voice_limit text,
+  "Role" text,
+  "Sequence" text,
+  connected_email text,
+  currency text not null default 'INR',
+  "Call_PhNo" text,
+  "Call_Key" text,
+  ai_model text,
+  ai_key text,
+  call_key text,
+  call_voice jsonb
 );
 
-alter table public.user_email_integrations enable row level security;
-
-create policy "Users can view own email integration"
-  on public.user_email_integrations for select
-  using (true);
-
-create policy "Users can manage own email integration"
-  on public.user_email_integrations for all
-  using (true)
-  with check (true);
-
-create index if not exists idx_user_email_integrations_customer on public.user_email_integrations(customer_uid);
-
--- 6.6 Credentials Table Migration
--- Adds connected_email to track the active outreach mailbox directly on the user's Credentials record
--- Adds Sequence so the approval workflow can generate dates from the saved cadence.
--- Adds currency to store the account's preferred ISO currency code (e.g. INR, USD, EUR).
+-- Incremental migrations for existing installs
 alter table public."Credentials" add column if not exists connected_email text;
 alter table public."Credentials" add column if not exists "Sequence" text;
 alter table public."Credentials" add column if not exists currency text not null default 'INR';
+alter table public."Credentials" add column if not exists "Call_PhNo" text;
+alter table public."Credentials" add column if not exists "Call_Key" text;
 
--- 6.6.1 Per-account AI provider credentials
+-- Per-account AI provider credentials
 -- ai_model is the connected drafting/extraction model (gpt-*, claude-*, gemini-*).
 -- ai_key is the client's provider API key encrypted with AES-256-GCM by the
 -- server (AI_CREDENTIALS_SECRET). The API only ever returns the last 4 characters.
@@ -275,12 +54,10 @@ alter table public."Credentials" add column if not exists ai_key text;
 comment on column public."Credentials".ai_key is
   'AES-256-GCM encrypted provider API key (enc:v1:iv:tag:ciphertext). Never expose to the browser.';
 
--- 6.6.2 Per-account DialNexa call credentials
+-- Per-account DialNexa call credentials
 -- call_key is the DialNexa API key used by the Voice Calls channel, encrypted
 -- with AES-256-GCM by the server (AI_CREDENTIALS_SECRET). call_voice stores the
 -- finalized voice ({ id, name, provider, gender, accent, previewUrl }).
--- The plaintext key + voice are forwarded once to the n8n call webhook only
--- when the voice is finalized.
 alter table public."Credentials" add column if not exists call_key text;
 alter table public."Credentials" add column if not exists call_voice jsonb;
 comment on column public."Credentials".call_key is
@@ -288,141 +65,9 @@ comment on column public."Credentials".call_key is
 comment on column public."Credentials".call_voice is
   'Finalized DialNexa voice for the Voice Calls channel, as JSON. Never contains the API key.';
 
--- 6.6.3 One-time password reset links
--- Only the SHA-256 hash of the emailed token is stored here. Serverless reset
--- handlers use the service role, so no anon/authenticated policies are granted.
-create table if not exists public.password_reset_tokens (
-  id bigint generated by default as identity primary key,
-  email text not null,
-  token_hash text not null unique,
-  expires_at timestamptz not null,
-  used_at timestamptz,
-  created_at timestamptz not null default timezone('utc'::text, now())
-);
-
-create index if not exists idx_password_reset_tokens_email
-  on public.password_reset_tokens (email);
-create index if not exists idx_password_reset_tokens_expires
-  on public.password_reset_tokens (expires_at);
-
-alter table public.password_reset_tokens enable row level security;
-revoke all on public.password_reset_tokens from anon, authenticated;
-
--- 6.7 Consolidated Recovery Outreach Migration
--- Self-contained fallback for fresh installs. Existing production databases can
--- skip this create step; the ALTER statements below are safe to re-run.
-create table if not exists public.recovery_outreach (
-  id bigint generated by default as identity primary key,
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now(),
-  party_name text,
-  email text,
-  phone text,
-  gstin text,
-  bill_no text,
-  voucher_no text,
-  transaction_date date,
-  currency text not null default 'INR',
-  overdue_amount numeric,
-  original_amount numeric,
-  original_currency text,
-  fx_rate numeric,
-  running_balance numeric,
-  debit numeric,
-  credit numeric,
-  "Final_Amount" numeric,
-  "Payment_Date" date,
-  "Type" text,
-  "Note" text,
-  current_stage text,
-  next_action text,
-  next_action_date date,
-  status text,
-  dispute text,
-  founder_review text,
-  "Escalation" text, -- Approvals queue: only rows with a non-empty value appear there
-  cycle_started_date date,
-  oldest_due_date date,
-  max_overdue_days integer,
-  customer_name text,
-  customer_email text,
-  customer_uid text,
-  plan_tier text not null default 'free',
-  sentiment text,
-  sentiment_score numeric,
-  intent text,
-  summary text,
-  closed text not null default 'no',
-  risk_score integer,
-  risk_reason text,
-  email_conversation text,
-  wa_conversation text,
-  custom_sequence_config text
-);
-
--- Existing installs that already created recovery_outreach get the approval flag too.
-alter table public.recovery_outreach add column if not exists "Escalation" text;
-
--- Currency ISO codes stored on invoices (consistent with Credentials.currency; never assumed to be INR).
-alter table public.recovery_outreach add column if not exists currency text not null default 'INR';
-alter table public.recovery_outreach add column if not exists original_amount numeric;
-alter table public.recovery_outreach add column if not exists original_currency text;
-alter table public.recovery_outreach add column if not exists fx_rate numeric;
-
--- Payment mode, promised date, and optional note captured when an invoice is marked paid / partially paid.
-alter table public.recovery_outreach add column if not exists "Type" text;
-alter table public.recovery_outreach add column if not exists "Note" text;
-alter table public.recovery_outreach add column if not exists promised_date date;
-alter table public.recovery_outreach add column if not exists payment_history jsonb default '[]'::jsonb;
-alter table public.recovery_outreach add column if not exists pause_until date;
-alter table public.recovery_outreach add column if not exists pause_reason text;
-
--- Channel scheduling columns used by the approval-time date generator.
-do $$
-declare
-  i int;
-begin
-  for i in 1..10 loop
-    -- Text (not date) so automation can append a "Done" marker after sending.
-    execute format('alter table public.recovery_outreach add column if not exists email_%s_date text', i);
-    execute format('alter table public.recovery_outreach add column if not exists wa_%s_date text', i);
-    execute format('alter table public.recovery_outreach add column if not exists call_%s_date text', i);
-    -- Existing installs created these as date columns; widen them to text.
-    execute format('alter table public.recovery_outreach alter column email_%s_date type text using email_%s_date::text', i);
-    execute format('alter table public.recovery_outreach alter column wa_%s_date type text using wa_%s_date::text', i);
-    execute format('alter table public.recovery_outreach alter column call_%s_date type text using call_%s_date::text', i);
-    -- Saved HTML bodies of the outreach that was actually sent for each step.
-    execute format('alter table public.recovery_outreach add column if not exists email_%s_content text', i);
-    execute format('alter table public.recovery_outreach add column if not exists wa_%s_content text', i);
-    execute format('alter table public.recovery_outreach add column if not exists call_%s_content text', i);
-  end loop;
-end $$;
-
-create index if not exists idx_recovery_outreach_gstin_bill
-  on public.recovery_outreach (gstin, bill_no);
-
--- Duplicate checks are scoped to the logged-in account, so index both account keys.
-create index if not exists idx_recovery_outreach_uid_bill
-  on public.recovery_outreach (customer_uid, bill_no);
-
-create index if not exists idx_recovery_outreach_email_bill
-  on public.recovery_outreach (customer_email, bill_no);
-
--- Consolidates tier-specific tables into a single recovery_outreach table:
--- 1. Rename the active populated table to recovery_outreach:
---    alter table public.recovery_outreach_enterprise rename to recovery_outreach;
--- 2. Add plan_tier column with default 'free':
---    alter table public.recovery_outreach add column if not exists plan_tier text not null default 'free';
--- 3. Set existing records to 'enterprise':
---    update public.recovery_outreach set plan_tier = 'enterprise';
--- 4. Delete old empty tier tables:
---    drop table if exists public.recovery_outreach_free;
---    drop table if exists public.recovery_outreach_basic;
---    drop table if exists public.recovery_outreach_growth;
--- 5. Add index for fast querying by client and plan tier:
---    create index if not exists idx_recovery_outreach_client on public.recovery_outreach(customer_uid, plan_tier);
-
--- 6.8 Domain Seat Quota & Subdomain Abuse Prevention Trigger
+-- ==============================================================================
+-- 2. Domain Seat Quota & Subdomain Abuse Prevention Trigger
+-- ==============================================================================
 -- Atomically prevents race conditions when concurrent users sign up under the same corporate domain.
 -- Matrix: Free (3), Basic (3), Growth (5), Enterprise (10 accounts).
 CREATE OR REPLACE FUNCTION public.check_domain_seat_quota()
@@ -453,10 +98,10 @@ BEGIN
     END IF;
 
     -- Count existing accounts under root domain and find highest active tier
-    SELECT 
+    SELECT
         count(*),
         coalesce(max(
-            CASE 
+            CASE
                 WHEN lower(coalesce("Tier", 'free')) = 'enterprise' THEN 4
                 WHEN lower(coalesce("Tier", 'free')) = 'growth' THEN 3
                 WHEN lower(coalesce("Tier", 'free')) = 'basic' THEN 2
@@ -465,7 +110,7 @@ BEGIN
         ), 1)
     INTO domain_count, tier_rank
     FROM public."Credentials"
-    WHERE lower("Email") LIKE '%@' || root_domain 
+    WHERE lower("Email") LIKE '%@' || root_domain
        OR lower("Email") LIKE '%.%' || root_domain;
 
     -- Map rank to tier name and seat limits
@@ -499,7 +144,6 @@ BEGIN
         BEGIN
             NEW."Role" := 'owner';
         EXCEPTION WHEN undefined_column THEN
-            -- Role column is optional in Credentials
             NULL;
         END;
     END IF;
@@ -515,7 +159,207 @@ FOR EACH ROW
 EXECUTE FUNCTION public.check_domain_seat_quota();
 
 -- ==============================================================================
--- 12. Plan limits & pricing (server-read only)
+-- 3. User Email Integrations (OAuth 2.0 Google Workspace / Outlook)
+-- ==============================================================================
+create table if not exists public.user_email_integrations (
+  customer_uid text primary key,
+  provider text not null default 'google',
+  connected_email text not null,
+  refresh_token text not null,
+  is_active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.user_email_integrations enable row level security;
+
+drop policy if exists "Users can view own email integration" on public.user_email_integrations;
+create policy "Users can view own email integration"
+  on public.user_email_integrations for select
+  using (true);
+
+drop policy if exists "Users can manage own email integration" on public.user_email_integrations;
+create policy "Users can manage own email integration"
+  on public.user_email_integrations for all
+  using (true)
+  with check (true);
+
+create index if not exists idx_user_email_integrations_customer
+  on public.user_email_integrations (customer_uid);
+
+-- ==============================================================================
+-- 4. One-Time Password Reset Links
+-- ==============================================================================
+-- Only the SHA-256 hash of the emailed token is stored here. Serverless reset
+-- handlers use the service role, so no anon/authenticated policies are granted.
+create table if not exists public.password_reset_tokens (
+  id bigint generated by default as identity primary key,
+  email text not null,
+  token_hash text not null unique,
+  expires_at timestamptz not null,
+  used_at timestamptz,
+  created_at timestamptz not null default timezone('utc'::text, now())
+);
+
+create index if not exists idx_password_reset_tokens_email
+  on public.password_reset_tokens (email);
+create index if not exists idx_password_reset_tokens_expires
+  on public.password_reset_tokens (expires_at);
+
+alter table public.password_reset_tokens enable row level security;
+revoke all on public.password_reset_tokens from anon, authenticated;
+
+-- ==============================================================================
+-- 5. Customer Subscriptions (Razorpay Billing Records)
+-- ==============================================================================
+create table if not exists public.customer_subscriptions (
+  id bigint generated by default as identity primary key,
+  name text,
+  email text,
+  company_name text,
+  plan text,
+  plan_id text,
+  billing_cycle text,
+  amount text,
+  razorpay_order_id text,
+  razorpay_payment_id text,
+  razorpay_signature text,
+  payment_status text,
+  subscription_status text,
+  started_at text,
+  expires_at text,
+  "timestamp" text,
+  created_at text,
+  updated_at text,
+  uid text
+);
+
+-- ==============================================================================
+-- 6. Recovery Outreach (Consolidated Invoice & Multi-Channel Ledger)
+-- ==============================================================================
+create table if not exists public.recovery_outreach (
+  id bigint generated by default as identity primary key,
+  created_at timestamptz default now(),
+  updated_at timestamptz default now(),
+  party_name text,
+  email text,
+  phone text,
+  gstin text,
+  bill_no text,
+  voucher_no text,
+  transaction_date text,
+  currency text not null default 'INR',
+  overdue_amount text,
+  original_amount numeric,
+  original_currency text,
+  fx_rate numeric,
+  running_balance text,
+  debit text,
+  credit text,
+  "Final_Amount" text,
+  "Payment_Date" text,
+  "Type" text,
+  "Note" text,
+  promised_date date,
+  payment_history jsonb default '[]'::jsonb,
+  pause_until date,
+  pause_reason text,
+  current_stage text,
+  next_action text,
+  next_action_date text,
+  status text,
+  dispute text,
+  founder_review text,
+  "Escalation" text, -- Approvals queue: only rows with a non-empty value appear there
+  cycle_started_date text,
+  oldest_due_date text,
+  max_overdue_days text,
+  customer_name text,
+  customer_email text,
+  customer_uid text,
+  plan_tier text not null default 'free',
+  sentiment text,
+  sentiment_score text,
+  intent text,
+  summary text,
+  closed text default 'no',
+  risk_score integer,
+  risk_reason text,
+  email_conversation text,
+  wa_conversation text,
+  custom_sequence_config jsonb,
+  custom_voice_config jsonb,
+  custom_recovery_rules jsonb
+);
+
+-- Incremental migrations for existing recovery_outreach installs
+alter table public.recovery_outreach add column if not exists "Escalation" text;
+
+-- Currency ISO codes & FX conversion tracking
+alter table public.recovery_outreach add column if not exists currency text not null default 'INR';
+alter table public.recovery_outreach add column if not exists original_amount numeric;
+alter table public.recovery_outreach add column if not exists original_currency text;
+alter table public.recovery_outreach add column if not exists fx_rate numeric;
+
+-- Payment mode, notes, promised date, per-tranche payment history, and pause tracking
+alter table public.recovery_outreach add column if not exists "Type" text;
+alter table public.recovery_outreach add column if not exists "Note" text;
+alter table public.recovery_outreach add column if not exists promised_date date;
+alter table public.recovery_outreach add column if not exists payment_history jsonb default '[]'::jsonb;
+alter table public.recovery_outreach add column if not exists pause_until date;
+alter table public.recovery_outreach add column if not exists pause_reason text;
+
+-- Custom voice & recovery rule configurations
+alter table public.recovery_outreach add column if not exists custom_voice_config jsonb;
+alter table public.recovery_outreach add column if not exists custom_recovery_rules jsonb;
+
+-- Channel scheduling & per-step telemetry columns (Steps 1..10)
+do $$
+declare
+  i int;
+begin
+  for i in 1..10 loop
+    -- Scheduled dates (text so automation can append a "Done" marker after sending)
+    execute format('alter table public.recovery_outreach add column if not exists email_%s_date text', i);
+    execute format('alter table public.recovery_outreach add column if not exists wa_%s_date text', i);
+    execute format('alter table public.recovery_outreach add column if not exists call_%s_date text', i);
+    -- Saved HTML bodies / scripts of the outreach sent for each step
+    execute format('alter table public.recovery_outreach add column if not exists email_%s_content text', i);
+    execute format('alter table public.recovery_outreach add column if not exists wa_%s_content text', i);
+    execute format('alter table public.recovery_outreach add column if not exists call_%s_content text', i);
+    -- Delivery status, timestamps, sentiment, notes, replies, and call recordings
+    execute format('alter table public.recovery_outreach add column if not exists email_%s_status text', i);
+    execute format('alter table public.recovery_outreach add column if not exists email_%s_sent_at text', i);
+    execute format('alter table public.recovery_outreach add column if not exists email_%s_sentiment text', i);
+    execute format('alter table public.recovery_outreach add column if not exists email_%s_note text', i);
+    execute format('alter table public.recovery_outreach add column if not exists email_%s_reply text', i);
+
+    execute format('alter table public.recovery_outreach add column if not exists wa_%s_status text', i);
+    execute format('alter table public.recovery_outreach add column if not exists wa_%s_sent_at text', i);
+    execute format('alter table public.recovery_outreach add column if not exists wa_%s_sentiment text', i);
+    execute format('alter table public.recovery_outreach add column if not exists wa_%s_note text', i);
+    execute format('alter table public.recovery_outreach add column if not exists wa_%s_reply text', i);
+
+    execute format('alter table public.recovery_outreach add column if not exists call_%s_status text', i);
+    execute format('alter table public.recovery_outreach add column if not exists call_%s_sent_at text', i);
+    execute format('alter table public.recovery_outreach add column if not exists call_%s_sentiment text', i);
+    execute format('alter table public.recovery_outreach add column if not exists call_%s_note text', i);
+    execute format('alter table public.recovery_outreach add column if not exists call_%s_recording_url text', i);
+  end loop;
+end $$;
+
+create index if not exists idx_recovery_outreach_gstin_bill
+  on public.recovery_outreach (gstin, bill_no);
+
+-- Duplicate checks are scoped to the logged-in account, so index both account keys.
+create index if not exists idx_recovery_outreach_uid_bill
+  on public.recovery_outreach (customer_uid, bill_no);
+
+create index if not exists idx_recovery_outreach_email_bill
+  on public.recovery_outreach (customer_email, bill_no);
+
+-- ==============================================================================
+-- 7. Plan Limits & Pricing (Server-Read Only)
 -- ==============================================================================
 -- One row per plan tier. "Price_monthly" and "Price_yearly" are authoritative
 -- for pricing and must only be changed by a database administrator in the
@@ -580,23 +424,21 @@ create policy "Active plan limits are readable"
   on public.recovery_plan_limits for select
   using (status = 'Active');
 
--- No INSERT/UPDATE/DELETE policies exist for anon or authenticated roles.
--- Revoke write privileges explicitly as defence in depth.
 revoke insert, update, delete, truncate on public.recovery_plan_limits
   from anon, authenticated, service_role;
 grant select on public.recovery_plan_limits to anon, authenticated, service_role;
 
--- This invoker-rights trigger additionally blocks service_role writes, so a
--- leaked key cannot change pricing. Only administrator roles (SQL editor /
--- migrations running as postgres) can write.
 create or replace function public.block_client_plan_limit_writes()
 returns trigger
 language plpgsql
 set search_path = public
 as $$
 begin
-  if current_user not in ('postgres', 'supabase_admin') then
-    raise exception 'recovery_plan_limits is read-only for API clients';
+  if current_user in ('postgres', 'supabase_admin') then
+    if tg_op = 'DELETE' then
+      return old;
+    end if;
+    return new;
   end if;
 
   if tg_op = 'TRUNCATE' then
@@ -619,12 +461,13 @@ create trigger trg_block_client_plan_limit_truncate
 before truncate on public.recovery_plan_limits
 for each statement execute function public.block_client_plan_limit_writes();
 
--- 8. Daily USD-based exchange rates synced on schedule (e.g. via n8n)
--- Stores one row keyed by base = 'USD' with a JSONB rates map read by the FE and API.
+-- ==============================================================================
+-- 8. Daily USD-Based Exchange Rates (Synced on Schedule via n8n)
+-- ==============================================================================
 create table if not exists public.exchange_rates (
   base text primary key,
   rates jsonb not null,
-  updated_at timestamptz not null default timezone('utc'::text, now())
+  updated_at text not null default timezone('utc'::text, now())::text
 );
 
 alter table public.exchange_rates enable row level security;
@@ -634,4 +477,3 @@ create policy "Allow public read of exchange_rates"
   on public.exchange_rates for select
   to anon, authenticated
   using (true);
-

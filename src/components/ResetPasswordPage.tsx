@@ -48,19 +48,24 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({ onDone }) 
   };
 
   return (
-    <div className="min-h-screen bg-[#07080D] text-white flex items-center justify-center p-4 font-sans">
-      <div className="w-full max-w-md rounded-2xl border border-purple-500/30 bg-[#0C0D18] p-7 shadow-2xl">
+    <div className="min-h-screen bg-[#F8F9FD] dark:bg-[#07080D] text-zinc-900 dark:text-white flex items-center justify-center p-4 font-sans">
+      <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-purple-500/30 bg-white dark:bg-[#0C0D18] p-7 shadow-2xl">
+        <img
+          src="/scalepods-logo-dark.png"
+          alt="ScalePods"
+          className="h-5 w-auto object-contain mb-6 dark:hidden"
+        />
         <img
           src="/scalepods-logo-white.png"
           alt="ScalePods"
-          className="h-5 w-auto object-contain mb-6"
+          className="h-5 w-auto object-contain mb-6 hidden dark:block"
         />
 
         {successMsg ? (
           <>
-            <CheckCircle2 className="w-11 h-11 text-emerald-400" />
-            <h1 className="mt-5 text-xl font-bold">Password updated</h1>
-            <p className="mt-2 text-sm text-zinc-400">{successMsg}</p>
+            <CheckCircle2 className="w-11 h-11 text-emerald-500 dark:text-emerald-400" />
+            <h1 className="mt-5 text-xl font-bold text-zinc-900 dark:text-white">Password updated</h1>
+            <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">{successMsg}</p>
             <button
               type="button"
               onClick={onDone}
@@ -71,13 +76,13 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({ onDone }) 
           </>
         ) : (
           <>
-            <h1 className="text-xl font-bold">Create a new password</h1>
-            <p className="mt-2 text-xs text-zinc-400">
+            <h1 className="text-xl font-bold text-zinc-900 dark:text-white">Create a new password</h1>
+            <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
               Choose a password of at least 6 characters for your Recovr account.
             </p>
 
             {errorMsg && (
-              <div className="mt-5 p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+              <div className="mt-5 p-2.5 rounded-lg bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
                 <span>{errorMsg}</span>
               </div>
@@ -85,21 +90,21 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({ onDone }) 
 
             <form onSubmit={handleSubmit} className="mt-5 space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-zinc-300 mb-1">New Password</label>
+                <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">New Password</label>
                 <div className="relative">
-                  <Lock className="w-4 h-4 text-zinc-500 absolute left-3 top-3 pointer-events-none" />
+                  <Lock className="w-4 h-4 text-zinc-400 dark:text-zinc-500 absolute left-3 top-3 pointer-events-none" />
                   <input
                     type={showPassword ? 'text' : 'password'}
                     required
                     placeholder="••••••••••••"
                     value={password}
                     onChange={(event) => setPassword(event.target.value)}
-                    className="w-full pl-9 pr-10 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-all"
+                    className="w-full pl-9 pr-10 py-2 rounded-xl bg-slate-50 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-all"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((prev) => !prev)}
-                    className="absolute right-3 top-2.5 text-zinc-500 hover:text-zinc-300 cursor-pointer"
+                    className="absolute right-3 top-2.5 text-zinc-400 hover:text-zinc-700 dark:text-zinc-500 dark:hover:text-zinc-300 cursor-pointer"
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -108,16 +113,16 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({ onDone }) 
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-zinc-300 mb-1">Confirm Password</label>
+                <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">Confirm Password</label>
                 <div className="relative">
-                  <Lock className="w-4 h-4 text-zinc-500 absolute left-3 top-3 pointer-events-none" />
+                  <Lock className="w-4 h-4 text-zinc-400 dark:text-zinc-500 absolute left-3 top-3 pointer-events-none" />
                   <input
                     type={showPassword ? 'text' : 'password'}
                     required
                     placeholder="••••••••••••"
                     value={confirmPassword}
                     onChange={(event) => setConfirmPassword(event.target.value)}
-                    className="w-full pl-9 pr-3 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-all"
+                    className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-50 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-all"
                   />
                 </div>
               </div>
@@ -141,7 +146,7 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({ onDone }) 
             <button
               type="button"
               onClick={onDone}
-              className="mt-4 w-full text-center text-xs text-zinc-400 hover:text-white cursor-pointer"
+              className="mt-4 w-full text-center text-xs text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white cursor-pointer"
             >
               Back to Log In
             </button>

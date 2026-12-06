@@ -7,8 +7,9 @@
  *        Finalizes the channel: encrypts the key (or keeps the saved one) into
  *        Credentials.call_key, stores Credentials.call_voice, and forwards the
  *        user details + plaintext key + voice to the n8n call webhook.
- * DELETE /api/call-credentials  { uid, email }
- *        Clears Credentials.call_key and Credentials.call_voice.
+ * DELETE /api/call-credentials  { uid, email, keyOnly? }
+ *        Clears Credentials.call_key and Credentials.call_voice. With
+ *        `keyOnly: true` only the key is cleared; the saved voice is kept.
  */
 
 import {
@@ -141,14 +142,18 @@ export default async function handler(req, res, env = process.env) {
       return;
     }
 
-    const { uid, email } = identity({ ...payload, ...Object.fromEntries(readQuery(req)) });
+    const query = Object.fromEntries(readQuery(req));
+    const { uid, email } = identity({ ...payload, ...query });
     if (!uid && !email) {
       sendJson(res, 400, { success: false, error: 'uid or email is required.' });
       return;
     }
 
+    const rawKeyOnly = payload.keyOnly ?? payload.key_only ?? query.keyOnly ?? query.key_only;
+    const keyOnly = rawKeyOnly === true || rawKeyOnly === 'true' || rawKeyOnly === '1';
+
     try {
-      const result = await clearCallCredentials(env, { uid, email });
+      const result = await clearCallCredentials(env, { uid, email }, { keyOnly });
       sendJson(res, 200, result);
     } catch (error) {
       errorResponse(res, error);

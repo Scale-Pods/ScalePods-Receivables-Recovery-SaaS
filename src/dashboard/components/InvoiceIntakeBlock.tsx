@@ -293,6 +293,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   const [aiCredentialStatus, setAiCredentialStatus] = useState<AiCredentialStatus | null>(null);
   const [aiStatusLoaded, setAiStatusLoaded] = useState(false);
   const aiLocked = aiStatusLoaded && !aiCredentialStatus?.configured;
+  const aiNeedsReconnect = aiLocked && Boolean(aiCredentialStatus?.needsReconnect);
 
   useEffect(() => {
     let cancelled = false;
@@ -368,7 +369,9 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   const requestAiSetup = (message?: string) => {
     setUploadError(
       message ||
-        'Connect an AI provider (model + API key) in Configure Channels to unlock invoice uploads.'
+        (aiNeedsReconnect
+          ? 'Your saved AI key can no longer be read. Re-enter your API key in Configure Channels to reconnect the AI channel.'
+          : 'Connect an AI provider (model + API key) in Configure Channels to unlock invoice uploads.')
     );
     requestAiChannelSetup('invoice-upload');
   };
@@ -1762,7 +1765,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                   <div className="relative">
                     <span className="inline-flex items-center gap-1.5 rounded-full border border-purple-200/70 bg-purple-50/80 px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.12em] text-purple-700 dark:border-purple-500/30 dark:bg-purple-500/10 dark:text-purple-300">
                       <Lock className="h-3 w-3" />
-                      AI setup required
+                      {aiNeedsReconnect ? 'AI reconnect required' : 'AI setup required'}
                     </span>
 
                     <div className="relative mx-auto mt-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-purple-600 via-indigo-600 to-purple-600 text-white shadow-lg shadow-purple-600/30">
@@ -1773,10 +1776,12 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                     </div>
 
                     <h3 className="mt-4 text-lg font-extrabold tracking-tight text-zinc-900 dark:text-white">
-                      Unlock smart invoice intake
+                      {aiNeedsReconnect ? 'Reconnect your AI key' : 'Unlock smart invoice intake'}
                     </h3>
                     <p className="mx-auto mt-1.5 max-w-[300px] text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
-                      Connect your own AI provider once. Every upload then runs on your account with your key.
+                      {aiNeedsReconnect
+                        ? 'Your saved key can no longer be decrypted. Re-enter your API key in Configure Channels to restore invoice extraction.'
+                        : 'Connect your own AI provider once. Every upload then runs on your account with your key.'}
                     </p>
 
                     <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5">
@@ -1796,7 +1801,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                       className="mt-5 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-600 px-4 py-2.5 text-xs font-bold text-white shadow-lg shadow-purple-600/25 transition-all hover:opacity-95 hover:shadow-purple-600/35"
                     >
                       <KeyRound className="h-3.5 w-3.5" />
-                      Configure AI
+                      {aiNeedsReconnect ? 'Reconnect AI' : 'Configure AI'}
                       <ArrowRight className="h-3.5 w-3.5" />
                     </button>
 

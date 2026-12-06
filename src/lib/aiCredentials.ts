@@ -14,6 +14,8 @@ export interface AiCredentialStatus {
   model: string;
   keyHint: string;
   hasKey: boolean;
+  /** A key is stored but this server cannot decrypt it; the user must reconnect. */
+  needsReconnect: boolean;
 }
 
 export interface AiCredentialIdentity {
@@ -27,6 +29,7 @@ export const EMPTY_AI_CREDENTIAL_STATUS: AiCredentialStatus = {
   model: '',
   keyHint: '',
   hasKey: false,
+  needsReconnect: false,
 };
 
 /** Ask the dashboard to open Configure Channels (AI tab). */
@@ -63,6 +66,7 @@ export async function fetchAiCredentialStatus(
       model: typeof data?.model === 'string' ? data.model : '',
       keyHint: typeof data?.keyHint === 'string' ? data.keyHint : '',
       hasKey: Boolean(data?.hasKey),
+      needsReconnect: Boolean(data?.needsReconnect),
     };
   } catch {
     // Static/offline host: AI extraction is unavailable until the API exists.

@@ -20,6 +20,7 @@ import {
   Volume2,
   Loader2,
   RefreshCw,
+  Trash2,
 } from 'lucide-react';
 import { WhatsAppLogo } from '../../components/WhatsAppLogo';
 
@@ -64,6 +65,58 @@ interface DialnexaVoice {
   provider?: string;
   accent?: string;
   previewUrl?: string;
+}
+
+interface DialnexaPhoneNumber {
+  id: string;
+  phoneNumber: string;
+  telephonyProviderId: string;
+  countryISO: string;
+  price?: string;
+  currency?: string;
+  providerName?: string;
+  region?: string;
+  label?: string;
+  type?: string;
+}
+
+function normalizePhoneNumberPayload(raw: unknown): DialnexaPhoneNumber | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const record = raw as Record<string, unknown>;
+  const phoneNumber = String(record.phoneNumber ?? '').trim();
+  if (!phoneNumber) return null;
+
+  const textValue = (value: unknown): string =>
+    value !== undefined && value !== null && typeof value !== 'object' ? String(value).trim() : '';
+
+  return {
+    id: textValue(record.id) || phoneNumber,
+    phoneNumber,
+    telephonyProviderId: textValue(record.telephonyProviderId),
+    countryISO: textValue(record.countryISO).toUpperCase(),
+    price: textValue(record.price) || undefined,
+    currency: textValue(record.currency) || undefined,
+    providerName: textValue(record.providerName) || undefined,
+    region: textValue(record.region) || undefined,
+    label: textValue(record.label) || undefined,
+    type: textValue(record.type) || undefined,
+  };
+}
+
+function normalizeSavedPhoneNumbers(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+
+  const numbers: string[] = [];
+  for (const value of raw) {
+    const number =
+      typeof value === 'string'
+        ? value.trim()
+        : value && typeof value === 'object'
+          ? String((value as Record<string, unknown>).phoneNumber ?? '').trim()
+          : '';
+    if (number && !numbers.includes(number)) numbers.push(number);
+  }
+  return numbers;
 }
 
 function normalizeVoicePayload(raw: unknown): DialnexaVoice | null {
@@ -324,6 +377,14 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const voiceAudioRef = useRef<HTMLAudioElement | null>(null);
   const [isSavingAi, setIsSavingAi] = useState(false);
   const [isSavingCall, setIsSavingCall] = useState(false);
+  const [callPhoneNumbers, setCallPhoneNumbers] = useState<string[]>([]);
+  const [callPhoneOptions, setCallPhoneOptions] = useState<DialnexaPhoneNumber[]>([]);
+  const [isLoadingPhoneNumbers, setIsLoadingPhoneNumbers] = useState(false);
+  const [buyingPhoneNumber, setBuyingPhoneNumber] = useState<string | null>(null);
+  const [isRemovingCallKey, setIsRemovingCallKey] = useState(false);
+  const [phoneCountry, setPhoneCountry] = useState('IN');
+  const [phoneType, setPhoneType] = useState('local');
+  const [phoneRegion, setPhoneRegion] = useState('');
   const [aiModelMap, setAiModelMap] = useState<AiModelMap>(FALLBACK_AI_MODELS);
   const [openSelectKey, setOpenSelectKey] = useState<string | null>(null);
   const selectMenuRef = useRef<HTMLDivElement | null>(null);
@@ -373,6 +434,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const isConnected = setup.connected.includes(activeChannel.id);
   const connectedCount = setup.connected.length;
   const isSaving = isSavingAi || isSavingCall;
+  const hasCallKey = Boolean(String(setup.values.call?.apiKey || '').trim() || callKeyHint);
 
   // Hydrate the AI channel from the Credentials row. The key itself is never
   // returned; only its last four characters are used as a placeholder hint.
@@ -386,7 +448,9 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     fetch(`/api/ai-credentials?${params.toString()}`)
       .then((response) => (response.ok ? response.json() : null))
       .then((data) => {
-        if (cancelled || !data?.hasKey) return;
+        // A failed request (offline / static host) leaves the browser-local
+        // setup untouched; a successful response is the source of truth.
+        if (cancelled || !data) return;
         setAiKeyHint(typeof data.keyHint === 'string' ? data.keyHint : '');
         setSetup((prev) => {
           const previousAi = prev.values.ai || {};
@@ -400,7 +464,9 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
             ...prev,
             values: { ...prev.values, ai: aiValues },
             connected: data.configured
-              ? prev.connected.includes('ai') ? prev.connected : [...prev.connected, 'ai']
+              ? prev.connected.includes('ai')
+                ? prev.connected
+                : [...prev.connected, 'ai']
               : prev.connected.filter((id) => id !== 'ai'),
           };
         });
@@ -426,7 +492,17 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     fetch(`/api/call-credentials?${params.toString()}`)
       .then((response) => (response.ok ? response.json() : null))
       .then((data) => {
-        if (cancelled || !data?.hasKey) return;
+        if (cancelled || !data) return;
+        setCallPhoneNumbers(normalizeSavedPhoneNumbers(data.phoneNumbers));
+        if (!data.hasKey) {
+          setSetup((prev) =>
+            prev.connected.includes('call')
+              ? { ...prev, connected: prev.connected.filter((id) => id !== 'call') }
+              : prev
+          );
+          return;
+        }
+
         setCallKeyHint(typeof data.keyHint === 'string' ? data.keyHint : '');
         const voice = normalizeVoicePayload(data.voice);
         setSavedCallVoice(voice);
@@ -632,6 +708,227 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     }
   };
 
+  const handleLoadPhoneNumbers = async () => {
+    const keyField = activeChannel.fields.find((field) => field.key === 'apiKey');
+    const apiKey = keyField ? getFieldValue(keyField).trim() : '';
+
+    if (!apiKey && !callKeyHint) {
+      onToast?.(
+        'warning',
+        'DialNexa key needed',
+        'Enter your DialNexa API key above, then load the available phone numbers.'
+      );
+      return;
+    }
+
+    setIsLoadingPhoneNumbers(true);
+    try {
+      const response = await fetch('/api/dialnexa-phone-numbers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          uid: customerUid,
+          email: customerEmail,
+          action: 'available',
+          apiKey,
+          countryISO: phoneCountry,
+          type: phoneType,
+          region: phoneRegion.trim(),
+        }),
+      });
+
+      const raw = await response.text().catch(() => '');
+      let data: {
+        success?: boolean;
+        error?: string;
+        phoneNumbers?: unknown[];
+        providerId?: string;
+        warning?: string;
+      } = {};
+      try {
+        data = raw ? (JSON.parse(raw) as typeof data) : {};
+      } catch {
+        data = { error: raw.slice(0, 200) || `Request failed (${response.status}).` };
+      }
+
+      if (!response.ok || !data.success) {
+        throw new Error(data.error || `Could not load phone numbers (HTTP ${response.status}).`);
+      }
+
+      const providerId = String(data.providerId ?? '').trim();
+      const options = Array.isArray(data.phoneNumbers)
+        ? data.phoneNumbers
+            .map((number) => normalizePhoneNumberPayload(number))
+            .filter((number): number is DialnexaPhoneNumber => Boolean(number))
+            .map((number) => ({
+              ...number,
+              telephonyProviderId: number.telephonyProviderId || providerId,
+              countryISO: number.countryISO || phoneCountry,
+            }))
+        : [];
+
+      setCallPhoneOptions(options);
+      if (!options.length) {
+        onToast?.(
+          'info',
+          'No phone numbers available',
+          data.warning ||
+            `DialNexa has no ${phoneType} numbers for ${phoneCountry} right now. Try another country, type or region.`
+        );
+      }
+    } catch (error) {
+      onToast?.(
+        'warning',
+        'Could not load phone numbers',
+        error instanceof Error ? error.message : 'Check the DialNexa key and try again.'
+      );
+    } finally {
+      setIsLoadingPhoneNumbers(false);
+    }
+  };
+
+  const handleBuyPhoneNumber = async (option: DialnexaPhoneNumber) => {
+    const keyField = activeChannel.fields.find((field) => field.key === 'apiKey');
+    const apiKey = keyField ? getFieldValue(keyField).trim() : '';
+
+    if (!apiKey && !callKeyHint) {
+      onToast?.(
+        'warning',
+        'DialNexa key needed',
+        'Enter your DialNexa API key above before buying a phone number.'
+      );
+      return;
+    }
+
+    if (!option.telephonyProviderId || !option.countryISO) {
+      onToast?.(
+        'warning',
+        'Phone number details missing',
+        'Reload the number list and try again. DialNexa did not return the provider or country for this number.'
+      );
+      return;
+    }
+
+    setBuyingPhoneNumber(option.phoneNumber);
+    try {
+      const response = await fetch('/api/dialnexa-phone-numbers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          uid: customerUid,
+          email: customerEmail,
+          action: 'purchase',
+          apiKey,
+          phoneNumber: option.phoneNumber,
+          telephonyProviderId: option.telephonyProviderId,
+          countryISO: option.countryISO,
+        }),
+      });
+
+      const raw = await response.text().catch(() => '');
+      let data: {
+        success?: boolean;
+        error?: string;
+        phoneNumber?: string;
+        phoneNumbers?: unknown[];
+      } = {};
+      try {
+        data = raw ? (JSON.parse(raw) as typeof data) : {};
+      } catch {
+        data = { error: raw.slice(0, 200) || `Request failed (${response.status}).` };
+      }
+
+      if (!response.ok || !data.success) {
+        throw new Error(data.error || `Could not buy the phone number (HTTP ${response.status}).`);
+      }
+
+      const saved = normalizeSavedPhoneNumbers(data.phoneNumbers);
+      if (saved.length) {
+        setCallPhoneNumbers(saved);
+      } else {
+        setCallPhoneNumbers((current) =>
+          current.includes(option.phoneNumber) ? current : [...current, option.phoneNumber]
+        );
+      }
+      setCallPhoneOptions((current) =>
+        current.filter((number) => number.phoneNumber !== option.phoneNumber)
+      );
+
+      onToast?.(
+        'success',
+        'Phone number added',
+        `${data.phoneNumber || option.phoneNumber} was bought and saved to your Voice Calls setup.`
+      );
+
+      // The voice card only appears after a number exists; populate it with the
+      // catalogue once so the next step is ready.
+      if (!callVoice && !callVoices.length) void handleLoadVoices();
+    } catch (error) {
+      onToast?.(
+        'warning',
+        'Phone number not bought',
+        error instanceof Error ? error.message : 'Check the DialNexa key and try again.'
+      );
+    } finally {
+      setBuyingPhoneNumber(null);
+    }
+  };
+
+  const handleRemoveCallKey = async () => {
+    setIsRemovingCallKey(true);
+    try {
+      const response = await fetch('/api/call-credentials', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uid: customerUid, email: customerEmail, keyOnly: true }),
+      });
+
+      const raw = await response.text().catch(() => '');
+      let data: { success?: boolean; error?: string } = {};
+      try {
+        data = raw ? (JSON.parse(raw) as typeof data) : {};
+      } catch {
+        data = { error: raw.slice(0, 200) || `Request failed (${response.status}).` };
+      }
+
+      if (!response.ok || !data.success) {
+        throw new Error(data.error || `Could not remove the DialNexa key (HTTP ${response.status}).`);
+      }
+    } catch (error) {
+      onToast?.(
+        'warning',
+        'API key not removed',
+        error instanceof Error ? error.message : 'Check the connection and try again.'
+      );
+      setIsRemovingCallKey(false);
+      return;
+    }
+
+    stopVoicePreview();
+    setVoicePreviewNote('');
+    setCallKeyHint('');
+    setCallVoices([]);
+    setCallVoiceQuery('');
+    setCallPhoneOptions([]);
+
+    const next: ChannelSetupState = {
+      ...setup,
+      values: {
+        ...setup.values,
+        call: { ...(setup.values.call || {}), apiKey: '' },
+      },
+      connected: setup.connected.filter((id) => id !== 'call'),
+    };
+    setSetup(next);
+    persist(next);
+    onToast?.(
+      'info',
+      'DialNexa API key removed',
+      'Add a key again to search phone numbers and finish Voice Calls setup.'
+    );
+    setIsRemovingCallKey(false);
+  };
+
   const requiredFields = useMemo(
     () => activeChannel.fields.filter((field) => field.required),
     [activeChannel]
@@ -661,6 +958,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       stopVoicePreview();
       setVoicePreviewNote('');
       setCallVoices([]);
+      setCallPhoneOptions([]);
       // A new key may belong to a different workspace, so drop any fetched
       // selection. Clearing the field falls back to the saved voice.
       setCallVoice(value.trim() ? null : savedCallVoice);
@@ -767,6 +1065,15 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
           'warning',
           'DialNexa key needed',
           'Enter your DialNexa API key before connecting Voice Calls.'
+        );
+        return;
+      }
+
+      if (!callPhoneNumbers.length) {
+        onToast?.(
+          'warning',
+          'Buy a phone number first',
+          'Search for a DialNexa number and buy one before choosing the calling voice.'
         );
         return;
       }
@@ -1226,13 +1533,55 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                               Encrypted key ending in {aiKeyHint} is saved on your account.
                             </p>
                           )}
-                          {field.key === 'apiKey' && activeChannel.id === 'call' && callKeyHint && (
-                            <p className="mt-1 text-[10px] text-emerald-600 dark:text-emerald-400">
-                              Encrypted DialNexa key ending in {callKeyHint} is saved on your account.
-                              {!callVoice &&
-                                ' Load the voices below and finalize one to finish Voice Calls setup.'}
-                            </p>
-                          )}
+                          {field.key === 'apiKey' &&
+                            activeChannel.id === 'call' &&
+                            (callKeyHint || value) && (
+                              <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5">
+                                <p
+                                  className={`text-[10px] ${
+                                    callKeyHint
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-zinc-500 dark:text-zinc-400'
+                                  }`}
+                                >
+                                  {callKeyHint
+                                    ? `Encrypted DialNexa key ending in ${callKeyHint} is saved on your account.`
+                                    : 'This key is not saved until you finalize Voice Calls.'}
+                                  {callKeyHint &&
+                                    !callPhoneNumbers.length &&
+                                    ' Buy a phone number below to continue.'}
+                                  {callKeyHint &&
+                                    callPhoneNumbers.length > 0 &&
+                                    !callVoice &&
+                                    ' Load the voices below and finalize one to finish Voice Calls setup.'}
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={
+                                    callKeyHint
+                                      ? handleRemoveCallKey
+                                      : () => handleFieldChange(field, '')
+                                  }
+                                  disabled={isRemovingCallKey}
+                                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-rose-200 px-2 py-0.5 text-[10px] font-semibold text-rose-600 transition-colors hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-rose-800 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                                >
+                                  {isRemovingCallKey ? (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                  ) : (
+                                    <Trash2 className="h-3 w-3" />
+                                  )}
+                                  Remove key
+                                </button>
+                              </div>
+                            )}
+                          {field.key === 'apiKey' &&
+                            activeChannel.id === 'call' &&
+                            !callKeyHint &&
+                            !value && (
+                              <p className="mt-1 text-[10px] text-zinc-500 dark:text-zinc-400">
+                                Add your DialNexa API key to see phone numbers and voices.
+                              </p>
+                            )}
                         </>
                       )}
                     </div>
@@ -1241,7 +1590,153 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
               </div>
             </div>
 
-            {activeChannel.id === 'call' && (
+            {activeChannel.id === 'call' && hasCallKey && (
+              <div className="mt-4 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3.5 dark:border-indigo-900/50 dark:bg-indigo-950/20">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="flex items-center gap-1.5 text-[11px] font-bold text-zinc-800 dark:text-zinc-200">
+                      <PhoneCall className="h-3.5 w-3.5 text-indigo-500" />
+                      Phone numbers
+                    </span>
+                    <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
+                      Search live number inventory with your DialNexa key, then buy a number. Bought
+                      numbers are appended to this account.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleLoadPhoneNumbers}
+                    disabled={isLoadingPhoneNumbers}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
+                  >
+                    {isLoadingPhoneNumbers ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    )}
+                    {isLoadingPhoneNumbers
+                      ? 'Searching…'
+                      : callPhoneOptions.length
+                        ? 'Search again'
+                        : 'Search numbers'}
+                  </button>
+                </div>
+
+                <div className="mt-2.5 grid grid-cols-2 gap-1.5 sm:grid-cols-[minmax(0,7rem)_minmax(0,7rem)_minmax(0,1fr)]">
+                  <select
+                    aria-label="Phone number country"
+                    value={phoneCountry}
+                    onChange={(event) => setPhoneCountry(event.target.value)}
+                    className="cursor-pointer rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-[11px] text-zinc-900 outline-none transition-colors focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 dark:border-indigo-900/60 dark:bg-zinc-900 dark:text-white"
+                  >
+                    <option value="IN">India</option>
+                    <option value="US">United States</option>
+                    <option value="GB">United Kingdom</option>
+                    <option value="CA">Canada</option>
+                    <option value="AU">Australia</option>
+                    <option value="AE">UAE</option>
+                    <option value="SG">Singapore</option>
+                  </select>
+                  <select
+                    aria-label="Phone number type"
+                    value={phoneType}
+                    onChange={(event) => setPhoneType(event.target.value)}
+                    className="cursor-pointer rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-[11px] text-zinc-900 outline-none transition-colors focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 dark:border-indigo-900/60 dark:bg-zinc-900 dark:text-white"
+                  >
+                    <option value="local">Local</option>
+                    <option value="tollfree">Tollfree</option>
+                    <option value="mobile">Mobile</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={phoneRegion}
+                    onChange={(event) => setPhoneRegion(event.target.value)}
+                    placeholder="City or region (optional)"
+                    className="col-span-2 rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-[11px] text-zinc-900 outline-none transition-colors placeholder:text-zinc-400 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 sm:col-span-1 dark:border-indigo-900/60 dark:bg-zinc-900 dark:text-white dark:placeholder:text-zinc-600"
+                  />
+                </div>
+
+                {callPhoneNumbers.length > 0 && (
+                  <div className="mt-2.5">
+                    <span className="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400">
+                      Saved numbers
+                    </span>
+                    <div className="mt-1 flex flex-wrap gap-1.5">
+                      {callPhoneNumbers.map((number) => (
+                        <span
+                          key={number}
+                          className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-300"
+                        >
+                          {number}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {callPhoneOptions.length > 0 && (
+                  <div className="mt-2.5 max-h-56 space-y-1.5 overflow-y-auto pr-1">
+                    {callPhoneOptions.map((option) => {
+                      const alreadySaved = callPhoneNumbers.includes(option.phoneNumber);
+                      const buying = buyingPhoneNumber === option.phoneNumber;
+                      const details = [
+                        option.countryISO,
+                        option.type,
+                        option.providerName || option.telephonyProviderId,
+                        option.region,
+                        option.price
+                          ? `${option.currency ? `${option.currency} ` : ''}${option.price}/mo`
+                          : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ');
+
+                      return (
+                        <div
+                          key={option.phoneNumber}
+                          className="flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-2.5 py-2 dark:border-zinc-800 dark:bg-zinc-900/60"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate font-mono text-[11px] font-semibold text-zinc-900 dark:text-white">
+                              {option.phoneNumber}
+                            </div>
+                            <div className="mt-0.5 truncate text-[10px] text-zinc-500 dark:text-zinc-400">
+                              {details || 'DialNexa number'}
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleBuyPhoneNumber(option)}
+                            disabled={buying || alreadySaved}
+                            className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                              alreadySaved
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-indigo-600 text-white hover:opacity-90'
+                            }`}
+                          >
+                            {buying && <Loader2 className="h-3 w-3 animate-spin" />}
+                            {alreadySaved ? 'Saved' : buying ? 'Buying…' : 'Buy'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {!callPhoneOptions.length && !isLoadingPhoneNumbers && (
+                  <p className="mt-2 text-[10px] text-zinc-500 dark:text-zinc-400">
+                    {(activeValues.apiKey || '').trim()
+                      ? 'Choose a country, type and optional region, then press “Search numbers”.'
+                      : callKeyHint
+                        ? 'Using your saved key. Choose a country and type, then press “Search numbers”.'
+                        : 'Enter your DialNexa API key above, then search for numbers to buy.'}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {activeChannel.id === 'call' && hasCallKey && callPhoneNumbers.length > 0 && (
               <div className="mt-4 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3.5 dark:border-indigo-900/50 dark:bg-indigo-950/20">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>

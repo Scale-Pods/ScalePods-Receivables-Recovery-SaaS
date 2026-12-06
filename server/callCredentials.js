@@ -19,6 +19,7 @@ import {
   maskAiKey,
 } from './aiCredentials.js';
 import { normalizeDialnexaVoice } from './dialnexaVoices.js';
+import { parseCallPhoneNumbers } from './dialnexaPhoneNumbers.js';
 
 export const DEFAULT_CALL_WEBHOOK_URL =
   'https://n8n.srv1711190.hstgr.cloud/webhook/3a576a52-34b9-424a-b768-42dac0b14b2a';
@@ -125,14 +126,15 @@ async function sendCallWebhook(env, payload) {
 export async function describeCallCredentials(env, { uid, email } = {}) {
   const supabase = getCredentialsSupabaseClient(env);
   if (!supabase) {
-    return { configured: false, keyHint: '', hasKey: false, voice: null };
+    return { configured: false, keyHint: '', hasKey: false, voice: null, phoneNumbers: [] };
   }
 
   try {
     const row = await findCredentialRow(supabase, { uid, email });
+    const phoneNumbers = parseCallPhoneNumbers(row?.['Call_PhNo']);
     const storedKey = String(row?.call_key || '').trim();
     if (!row || !storedKey) {
-      return { configured: false, keyHint: '', hasKey: false, voice: null };
+      return { configured: false, keyHint: '', hasKey: false, voice: null, phoneNumbers };
     }
 
     let keyHint = '';
@@ -141,7 +143,7 @@ export async function describeCallCredentials(env, { uid, email } = {}) {
     } catch {
       // The stored key cannot be read (for example the encryption secret
       // changed), so treat the channel as disconnected and ask for it again.
-      return { configured: false, keyHint: '', hasKey: false, voice: null };
+      return { configured: false, keyHint: '', hasKey: false, voice: null, phoneNumbers };
     }
 
     const voice = parseStoredCallVoice(row.call_voice);
@@ -150,9 +152,10 @@ export async function describeCallCredentials(env, { uid, email } = {}) {
       keyHint,
       hasKey: true,
       voice,
+      phoneNumbers,
     };
   } catch {
-    return { configured: false, keyHint: '', hasKey: false, voice: null };
+    return { configured: false, keyHint: '', hasKey: false, voice: null, phoneNumbers: [] };
   }
 }
 
@@ -223,8 +226,12 @@ export async function saveCallCredentials(env, { uid, email, apiKey, voice } = {
   };
 }
 
-/** Clear the account's DialNexa API key and voice (Call channel disconnect). */
-export async function clearCallCredentials(env, { uid, email } = {}) {
+/**
+ * Clear the account's DialNexa credentials (Call channel disconnect).
+ * `keyOnly` removes just the API key and keeps the finalized voice, so the
+ * same voice can be restored when a new key is added.
+ */
+export async function clearCallCredentials(env, { uid, email } = {}, { keyOnly = false } = {}) {
   const supabase = getCredentialsSupabaseClient(env);
   if (!supabase) throw new Error('Supabase is not configured on the server.');
 
@@ -233,9 +240,9 @@ export async function clearCallCredentials(env, { uid, email } = {}) {
 
   const { error } = await supabase
     .from('Credentials')
-    .update({ call_key: null, call_voice: null })
+    .update(keyOnly ? { call_key: null } : { call_key: null, call_voice: null })
     .eq('id', row.id);
 
   if (error) throw new Error(schemaErrorMessage(error.message, 'Could not clear the call credentials.'));
-  return { success: true, cleared: true };
+  return { success: true, cleared: true, keyOnly };
 }

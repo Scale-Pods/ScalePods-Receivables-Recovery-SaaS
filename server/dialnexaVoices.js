@@ -5,11 +5,12 @@
  * auditioning never persists anything: the key and the chosen voice are only
  * written at finalize time (see callCredentials.js).
  *
- * The public `/v1/voices` endpoint returns text-to-speech voices with only
- * `id`, `name`, `gender`, `provider`, and `accent`. Some responses (and the
- * speech-to-speech catalogue) may include a `recording` sample URL, so it is
- * passed through as `previewUrl` when present. When no sample exists the UI
- * falls back to an approximate browser speech preview.
+ * Demo voices come from the speech-to-speech catalogue at `/v1/voices/s2s`.
+ * If that endpoint is unavailable or empty for a workspace, the text-to-speech
+ * `/v1/voices` catalogue is tried as a fallback. Some responses include a
+ * `recording` sample URL, so it is passed through as `previewUrl` when present.
+ * When no sample exists the UI falls back to an approximate browser speech
+ * preview.
  */
 
 import {
@@ -19,11 +20,12 @@ import {
 } from './aiCredentials.js';
 
 export const DIALNEXA_API_BASE = 'https://api.dialnexa.com';
-export const DIALNEXA_VOICES_PATH = '/v1/voices?page=1&limit=50';
+export const DIALNEXA_VOICES_PATH = '/v1/voices/s2s';
+export const DIALNEXA_VOICES_FALLBACK_PATH = '/v1/voices?page=1&limit=50';
 
 function text(...values) {
   for (const value of values) {
-    if (value !== undefined && value !== null && String(value).trim() !== '') {
+    if (value !== undefined && value !== null && typeof value !== 'object' && String(value).trim() !== '') {
       return String(value).trim();
     }
   }
@@ -43,22 +45,51 @@ function fail(message, status) {
 export function normalizeDialnexaVoice(raw) {
   if (!raw || typeof raw !== 'object') return null;
 
-  const id = text(raw.id, raw.voice_id, raw.voiceId);
-  const name = text(raw.name, raw.voice_name, raw.voiceName);
+  const id = text(raw.id, raw.voice_id, raw.voiceId, raw.uuid, raw.slug);
+  const name = text(
+    raw.name,
+    raw.voice_name,
+    raw.voiceName,
+    raw.displayName,
+    raw.display_name,
+    raw.label,
+    raw.title
+  );
   if (!id || !name) return null;
 
   return {
     id,
     name,
-    gender: text(raw.gender),
-    provider: text(raw.provider),
-    accent: text(raw.accent),
+    gender: text(raw.gender, raw.voice_gender, raw.voiceGender, raw.sex),
+    provider: text(
+      raw.provider,
+      raw.voice_provider,
+      raw.voiceProvider,
+      raw.provider_name,
+      raw.providerName,
+      raw.vendor,
+      raw.model_provider
+    ),
+    accent: text(
+      raw.accent,
+      raw.voice_accent,
+      raw.voiceAccent,
+      raw.locale,
+      raw.language,
+      raw.region
+    ),
     previewUrl: text(
       raw.recording,
       raw.preview_url,
       raw.previewUrl,
       raw.sample_url,
-      raw.sampleUrl
+      raw.sampleUrl,
+      raw.audio_url,
+      raw.audioUrl,
+      raw.demo_url,
+      raw.demoUrl,
+      raw.sample,
+      raw.preview
     ),
   };
 }
@@ -71,7 +102,15 @@ export function normalizeDialnexaVoiceList(payload) {
   let rows = payload;
 
   if (rows && !Array.isArray(rows) && typeof rows === 'object') {
-    rows = rows.data ?? rows.voices ?? rows.items ?? rows.results;
+    rows =
+      rows.data ??
+      rows.voices ??
+      rows.items ??
+      rows.results ??
+      rows.s2s ??
+      rows.list ??
+      rows.records ??
+      rows.catalog;
   }
 
   if (!Array.isArray(rows)) return [];
@@ -79,20 +118,13 @@ export function normalizeDialnexaVoiceList(payload) {
   return rows.map(normalizeDialnexaVoice).filter(Boolean);
 }
 
-/** Fetch page 1 of the workspace's text-to-speech voices. */
-export async function fetchDialnexaVoices(apiKey, { env = process.env } = {}) {
-  const key = text(apiKey);
-  if (!key) {
-    throw fail('Enter the DialNexa API key before loading voices.', 400);
-  }
-
-  const base = text(env?.DIALNEXA_API_BASE) || DIALNEXA_API_BASE;
+async function requestDialnexaVoices(base, path, key) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15_000);
 
   let response;
   try {
-    response = await fetch(`${base}${DIALNEXA_VOICES_PATH}`, {
+    response = await fetch(`${base}${path}`, {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${key}`,
@@ -113,29 +145,59 @@ export async function fetchDialnexaVoices(apiKey, { env = process.env } = {}) {
     throw fail('DialNexa rejected that API key. Check the key and try again.', 401);
   }
 
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch {
+    // Fall through to the status-based error below.
+  }
+
   if (!response.ok) {
-    let message = '';
-    try {
-      const body = await response.json();
-      message = text(body?.message, body?.error);
-    } catch {
-      // Ignore a non-JSON error body and use the status text below.
-    }
+    const message = text(payload?.message, payload?.error);
     throw fail(
       message || `DialNexa returned ${response.status} while loading voices.`,
       response.status >= 500 ? 502 : 400
     );
   }
 
-  let payload;
-  try {
-    payload = await response.json();
-  } catch {
-    throw fail('DialNexa returned an unexpected voice response.', 502);
+  return payload;
+}
+
+/** Fetch the workspace's speech-to-speech demo voices, with a TTS fallback. */
+export async function fetchDialnexaVoices(apiKey, { env = process.env } = {}) {
+  const key = text(apiKey);
+  if (!key) {
+    throw fail('Enter the DialNexa API key before loading voices.', 400);
   }
 
-  const voices = normalizeDialnexaVoiceList(payload);
-  return { voices, count: voices.length, page: 1, limit: 50 };
+  const base = text(env?.DIALNEXA_API_BASE) || DIALNEXA_API_BASE;
+  let firstError = null;
+
+  for (const path of [DIALNEXA_VOICES_PATH, DIALNEXA_VOICES_FALLBACK_PATH]) {
+    try {
+      const payload = await requestDialnexaVoices(base, path, key);
+      const voices = normalizeDialnexaVoiceList(payload);
+      const isFallback = path === DIALNEXA_VOICES_FALLBACK_PATH;
+
+      // Prefer the s2s catalogue, but keep looking when it is empty so older
+      // workspaces still get their text-to-speech voices.
+      if (voices.length || isFallback) {
+        return {
+          voices,
+          count: voices.length,
+          page: 1,
+          limit: 50,
+          source: isFallback ? 'tts' : 's2s',
+        };
+      }
+    } catch (error) {
+      // An invalid key is not fixed by the fallback endpoint.
+      if (error?.status === 401 || error?.status === 403) throw error;
+      firstError = firstError || error;
+    }
+  }
+
+  throw firstError || fail('DialNexa did not return any voices.', 502);
 }
 
 /** Decrypt and return the account's saved DialNexa API key, or '' if none. */

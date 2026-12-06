@@ -194,15 +194,50 @@ export async function loadAiCredentials(env, { uid, email } = {}) {
 /** Safe representation for the dashboard (never includes the key itself). */
 export async function describeAiCredentials(env, { uid, email } = {}) {
   const credentials = await loadAiCredentials(env, { uid, email });
-  if (!credentials) {
-    return { configured: false, provider: '', model: '', keyHint: '', hasKey: false };
+  if (credentials) {
+    return {
+      configured: Boolean(credentials.apiKey && credentials.model),
+      provider: credentials.provider,
+      model: credentials.model,
+      keyHint: credentials.keyHint,
+      hasKey: Boolean(credentials.apiKey),
+      needsReconnect: false,
+    };
   }
+
+  // loadAiCredentials() returns null both when nothing is saved and when a
+  // stored key cannot be decrypted (for example after AI_CREDENTIALS_SECRET is
+  // rotated). Report the difference so the dashboard can ask the user to
+  // reconnect instead of acting as if no key were saved at all.
+  let row = null;
+  try {
+    const supabase = getCredentialsSupabaseClient(env);
+    if (supabase) row = await findCredentialRow(supabase, { uid, email });
+  } catch {
+    row = null;
+  }
+
+  const model = String(row?.ai_model || '').trim();
+  const hasStoredKey = Boolean(String(row?.ai_key || '').trim());
+  if (!row || (!model && !hasStoredKey)) {
+    return {
+      configured: false,
+      provider: '',
+      model: '',
+      keyHint: '',
+      hasKey: false,
+      needsReconnect: false,
+    };
+  }
+
+  const provider = normalizeProvider(inferProviderFromModel(model), model);
   return {
-    configured: Boolean(credentials.apiKey && credentials.model),
-    provider: credentials.provider,
-    model: credentials.model,
-    keyHint: credentials.keyHint,
-    hasKey: Boolean(credentials.apiKey),
+    configured: false,
+    provider,
+    model: model || DEFAULT_MODELS[provider],
+    keyHint: '',
+    hasKey: hasStoredKey,
+    needsReconnect: hasStoredKey,
   };
 }
 
@@ -228,6 +263,20 @@ export async function saveAiCredentials(env, { uid, email, provider, model, apiK
 
   const payload = { ai_model: cleanModel };
   const plainKey = String(apiKey || '').trim();
+  const existingKey = String(row.ai_key || '');
+
+  // A saved key that this server cannot decrypt would leave the account marked
+  // connected while every extraction still fails. Force a fresh key instead.
+  if (!plainKey && existingKey) {
+    try {
+      decryptAiKey(existingKey, env);
+    } catch {
+      throw new Error(
+        'Your saved AI key cannot be read by this server. Re-enter your API key to reconnect the AI channel.'
+      );
+    }
+  }
+
   if (plainKey) payload.ai_key = encryptAiKey(plainKey, env);
 
   const { data, error } = await supabase
@@ -241,10 +290,13 @@ export async function saveAiCredentials(env, { uid, email, provider, model, apiK
 
   const storedKey = String(data?.ai_key || payload.ai_key || row.ai_key || '');
   let keyHint = '';
+  let keyUsable = false;
   try {
     keyHint = maskAiKey(decryptAiKey(storedKey, env));
+    keyUsable = true;
   } catch {
     keyHint = '';
+    keyUsable = false;
   }
 
   const resolvedProvider = normalizeProvider(provider, cleanModel);
@@ -253,7 +305,7 @@ export async function saveAiCredentials(env, { uid, email, provider, model, apiK
     provider: resolvedProvider,
     model: String(data?.ai_model || cleanModel),
     keyHint,
-    hasKey: Boolean(storedKey),
+    hasKey: keyUsable,
   };
 }
 

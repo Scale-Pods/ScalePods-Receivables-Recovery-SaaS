@@ -1038,6 +1038,7 @@ export function buildRecoveryRow({
   risk,
   startDate: explicitStartDate,
   duplicate = null,
+  duplicateDecision = null,
 }) {
   const first = schedule.firstStep;
   const amount = Number(extracted.overdue_amount || 0);
@@ -1073,7 +1074,7 @@ export function buildRecoveryRow({
     current_stage: first?.stage || extracted.current_stage || 'Friendly',
     next_action: first?.headline || extracted.next_action || 'Day 1 Friendly Reminder',
     next_action_date: first?.scheduled_date || startDate,
-    ...(duplicate
+    ...(duplicate && !duplicateDecision
       ? {
           status: 'Paused',
           pause_reason: 'Pending duplicate review in Approvals',
@@ -1269,6 +1270,28 @@ async function handleApprove(req, res, env) {
 
   const duplicate = await findDuplicateStrict(supabase, extracted, draft.context);
 
+  // The intake screen asks the owner which copy to keep before the first
+  // approval, so a duplicate no longer has to be inserted, paused, and then
+  // resolved from Approvals. When no decision is supplied we keep the older
+  // pause-and-review behaviour as a fallback (for example, an API caller that
+  // did not present the choice).
+  const requestedDuplicateDecision = asText(body.duplicateDecision);
+  if (requestedDuplicateDecision && !DUPLICATE_DECISIONS.has(requestedDuplicateDecision)) {
+    throw new Error('duplicateDecision must be one of keep_both, keep_new, or keep_existing.');
+  }
+  const duplicateDecision = duplicate ? requestedDuplicateDecision : null;
+
+  if (duplicate && duplicateDecision === 'keep_existing') {
+    return sendJson(res, 200, {
+      success: true,
+      inserted: false,
+      duplicate: true,
+      duplicate_of: formatDuplicateSummary(duplicate),
+      duplicate_decision: 'keep_existing',
+      message: `Kept the existing invoice #${duplicate.bill_no || extracted.bill_no}. Nothing new was added.`,
+    });
+  }
+
   const savedSequenceInfo = await loadSequence(supabase, draft.context, draft.fallbackSequence);
   const overrideSequence = Array.isArray(body.sequence) && body.sequence.length > 0
     ? normalizeSequence(body.sequence)
@@ -1332,6 +1355,7 @@ async function handleApprove(req, res, env) {
     risk,
     startDate: effectiveStartDate,
     duplicate,
+    duplicateDecision,
   });
 
   const payload = { ...row };
@@ -1360,10 +1384,39 @@ async function handleApprove(req, res, env) {
     });
   }
 
+  let removedExistingId = null;
+  if (duplicate && duplicateDecision === 'keep_new') {
+    const scopes = duplicateAccountScopes(draft.context);
+    let removed = null;
+    try {
+      removed = await deleteScopedRecoveryRow(supabase, duplicate.id, scopes);
+    } catch (deleteError) {
+      // Keep the ledger consistent: if the earlier copy cannot be removed,
+      // roll back the freshly inserted row and report the failure.
+      await deleteScopedRecoveryRow(supabase, data.id, scopes).catch(() => {});
+      return sendJson(res, 500, {
+        success: false,
+        inserted: false,
+        message: `Could not remove the earlier duplicate invoice. Nothing was added: ${deleteError.message}`,
+      });
+    }
+    if (!removed) {
+      await deleteScopedRecoveryRow(supabase, data.id, scopes).catch(() => {});
+      return sendJson(res, 500, {
+        success: false,
+        inserted: false,
+        message: 'Could not find the earlier duplicate invoice for this account. Nothing was added.',
+      });
+    }
+    removedExistingId = duplicate.id;
+  }
+
   return sendJson(res, 200, {
     success: true,
     inserted: true,
     duplicate: Boolean(duplicate),
+    duplicate_decision: duplicateDecision,
+    removed_existing_id: removedExistingId,
     duplicate_of: formatDuplicateSummary(duplicate),
     row: data,
     extracted,

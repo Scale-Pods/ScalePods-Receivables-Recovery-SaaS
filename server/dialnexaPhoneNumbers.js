@@ -282,7 +282,7 @@ async function requestDialnexa(path, apiKey, { method = 'GET', body, env, action
     clearTimeout(timer);
   }
 
-  if (response.status === 401 || response.status === 403) {
+  if (response.status === 401) {
     throw fail('DialNexa rejected that API key. Check the key and try again.', 401);
   }
 
@@ -300,6 +300,13 @@ async function requestDialnexa(path, apiKey, { method = 'GET', body, env, action
       payload?.error,
       payload?.detail
     );
+    if (response.status === 403) {
+      throw fail(
+        message ||
+          'DialNexa denied this request. Complete the telephony KYC in your DialNexa workspace, then try again.',
+        403
+      );
+    }
     throw fail(
       message || `DialNexa returned ${response.status} while trying to ${action || 'load phone numbers'}.`,
       response.status >= 500 ? 502 : 400
@@ -414,6 +421,21 @@ export async function fetchDialnexaAvailablePhoneNumbers(
   };
 }
 
+/**
+ * Load the numbers that already belong to the API key's DialNexa workspace.
+ * This is checked before offering a purchase, so an account that already has a
+ * number can start calling without buying another one.
+ */
+export async function fetchDialnexaOwnedPhoneNumbers(apiKey, { env = process.env } = {}) {
+  const payload = await requestDialnexa(
+    `${DIALNEXA_OWNED_PHONE_NUMBERS_PATH}?page=1&limit=50`,
+    apiKey,
+    { env, action: 'load workspace phone numbers' }
+  );
+  const phoneNumbers = normalizeDialnexaPhoneNumberList(payload);
+  return { phoneNumbers, count: phoneNumbers.length };
+}
+
 /** Buy a phone number for the workspace. */
 export async function purchaseDialnexaPhoneNumber(
   apiKey,
@@ -446,17 +468,20 @@ export async function purchaseDialnexaPhoneNumber(
 }
 
 /**
- * Persist a purchased number in `Credentials."Call_PhNo"`, appending to any
- * number already stored in that cell.
+ * Persist one or more numbers in `Credentials."Call_PhNo"`, appending to any
+ * number already stored in that cell. Duplicates are ignored.
  */
-export async function savePurchasedCallPhoneNumber(env, { uid, email } = {}, phoneNumber) {
-  const number = text(
-    typeof phoneNumber === 'string'
-      ? phoneNumber
-      : phoneNumber?.phoneNumber,
-    phoneNumber?.phone_number
-  );
-  if (!number) throw fail('A purchased phone number is required.', 400);
+export async function saveCallPhoneNumbers(env, { uid, email } = {}, phoneNumbers) {
+  const incoming = (Array.isArray(phoneNumbers) ? phoneNumbers : [phoneNumbers])
+    .map((value) =>
+      text(
+        typeof value === 'string' ? value : value?.phoneNumber,
+        value?.phone_number
+      )
+    )
+    .filter(Boolean);
+
+  if (!incoming.length) throw fail('At least one phone number is required.', 400);
 
   const supabase = getCredentialsSupabaseClient(env);
   if (!supabase) throw new Error('Supabase is not configured on the server.');
@@ -468,7 +493,7 @@ export async function savePurchasedCallPhoneNumber(env, { uid, email } = {}, pho
     );
   }
 
-  const nextValue = appendCallPhoneNumbers(row['Call_PhNo'], [number]);
+  const nextValue = appendCallPhoneNumbers(row['Call_PhNo'], incoming);
   const { data, error } = await supabase
     .from('Credentials')
     .update({ 'Call_PhNo': nextValue })
@@ -481,9 +506,14 @@ export async function savePurchasedCallPhoneNumber(env, { uid, email } = {}, pho
   const stored = data?.['Call_PhNo'] ?? nextValue;
   return {
     success: true,
-    phoneNumber: number,
+    phoneNumber: incoming[0],
     phoneNumbers: parseCallPhoneNumbers(stored),
   };
+}
+
+/** Persist a purchased number in `Credentials."Call_PhNo"`. */
+export async function savePurchasedCallPhoneNumber(env, identity, phoneNumber) {
+  return saveCallPhoneNumbers(env, identity, [phoneNumber]);
 }
 
 /** Read the numbers already saved on the account. */

@@ -127,6 +127,19 @@ Standard `/v1/voices` entries do not include preview audio, so the browser uses
 an approximate speech preview and labels it as such. If DialNexa returns a
 `recording` sample URL, that audio is played instead.
 
+### DialNexa KYC and existing numbers
+
+Voice Calls needs the DialNexa workspace to be KYC-verified. When no key is
+connected, **Configure Channels → Voice Calls** shows a KYC panel linking to
+`https://app.dialnexa.com/dashboard/workspace/telephony?tab=kyc`. Once a key is
+present, the dashboard calls `POST /api/dialnexa-phone-numbers` with
+`action: "owned"`, which checks
+`GET /v1/organization-phone-numbers?page=1&limit=50` before offering a purchase.
+Numbers already on the workspace are saved to `Credentials."Call_PhNo"` and the
+card becomes **Your DialNexa numbers**; if none exist, the card becomes **Get a
+new number** and opens the live inventory search. DialNexa KYC/verification
+errors are surfaced in the panel instead of being reported as a bad key.
+
 Required server env vars (see `.env.example`):
 
 ```env
@@ -285,6 +298,7 @@ recovr-landing-page/
 - **RBI Recovery Fair Practices**: Curfew guardrails prevent calls outside 9:00 AM – 7:00 PM local customer time.
 - **Section 16 MSMED Act 2006**: Automated compound interest calculations legally tied to 3x RBI bank rate.
 - **Data Privacy**: Complete tenant data isolation through Supabase Row Level Security (RLS).
+- **Per-account plans**: Tier upgrades are tied to the purchasing account. A teammate signing up on the same corporate domain starts on Free and never inherits another account's paid plan.
 - **Immutable Audit Trail**: All customer notifications, calls, and owner approvals are logged with timestamps.
 
 ---

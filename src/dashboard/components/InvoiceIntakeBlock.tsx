@@ -37,6 +37,7 @@ import {
   type ExtractedInvoiceDraft,
   type InvoiceApprovalResult,
   type InvoiceExtractionResult,
+  type DuplicateResolutionDecision,
 } from '../../lib/invoiceWorkflow';
 import { MAX_RAW_UPLOAD_BYTES, prepareInvoiceUpload } from '../../lib/invoiceFileUpload';
 import {
@@ -110,7 +111,10 @@ interface InvoiceIntakeBlockProps {
   planTier: PlanTier;
   currentUser?: UserAccount | null;
   existingInvoices?: Invoice[];
-  onAddInvoice: (newInvoice: Partial<Invoice>) => void | Promise<void>;
+  onAddInvoice: (
+    newInvoice: Partial<Invoice>,
+    options?: { duplicateDecision?: DuplicateResolutionDecision }
+  ) => void | Promise<void>;
   onInvoiceApproved?: (result: InvoiceApprovalResult, meta?: InvoiceApprovedMeta) => void | Promise<void>;
   onUpgradePrompt: (tier: PlanTier) => void;
   quota?: QuotaUsage;
@@ -181,6 +185,8 @@ interface ParsedInvoicePreview {
   isSequenceCustomized: boolean;
   isCustomizingSequence: boolean;
   isDuplicate: boolean;
+  /** What to keep when this upload matches an existing invoice. */
+  duplicateDecision?: DuplicateResolutionDecision | null;
   orderReference?: string | null;
   confidenceScore: number;
   isAiExtracted?: boolean;
@@ -394,6 +400,13 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   const documentUrl = activeItem?.documentUrl ?? null;
   const documentText = activeItem?.documentText ?? null;
   const scannedResult = activeItem?.preview ?? null;
+  const scannedDuplicateMatch = useMemo(
+    () =>
+      scannedResult
+        ? findMatchingDuplicateInvoice(existingInvoices, scannedResult.invoiceNumber, scannedResult.gstin)
+        : undefined,
+    [existingInvoices, scannedResult?.invoiceNumber, scannedResult?.gstin]
+  );
   const batchBytes = batch.reduce((sum, item) => sum + item.file.size, 0);
   const batchSizeLabel = formatFileSizeLabel(batchBytes);
   const readyCount = batch.filter((item) => item.status === 'ready' && item.preview).length;
@@ -461,6 +474,24 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       };
     });
     commitBatch(next);
+  };
+
+  const setDuplicateDecision = (decision: DuplicateResolutionDecision) => {
+    setScannedResult((prev) => ({ ...prev, duplicateDecision: decision }));
+  };
+
+  // Editing the invoice number or GSTIN can make the upload stop matching an
+  // existing invoice, so clear the stale duplicate flag and any earlier choice.
+  const refreshDuplicateFlag = (
+    candidate: ParsedInvoicePreview
+  ): ParsedInvoicePreview => {
+    if (!candidate.isDuplicate) return candidate;
+    const stillMatches = Boolean(
+      findMatchingDuplicateInvoice(existingInvoices, candidate.invoiceNumber, candidate.gstin)
+    );
+    return stillMatches
+      ? candidate
+      : { ...candidate, isDuplicate: false, duplicateDecision: undefined };
   };
 
   useEffect(() => {
@@ -830,6 +861,9 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       return;
     }
 
+    // The owner chose to keep the existing copy, so nothing was inserted.
+    if (result.inserted === false) return;
+
     onAddInvoice({
       invoiceNumber: preview.invoiceNumber || `INV-${Date.now().toString().slice(-4)}`,
       customerCompany: preview.customerCompany || 'Unspecified Client',
@@ -897,6 +931,15 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       return false;
     }
 
+    const duplicateDecision =
+      preview.isDuplicate && preview.invoiceNumber?.trim()
+        ? preview.duplicateDecision ?? null
+        : null;
+    if (preview.isDuplicate && preview.invoiceNumber?.trim() && !duplicateDecision) {
+      setUploadError('Choose which invoice to keep before approving this duplicate.');
+      return false;
+    }
+
     if (quota?.isInvoiceLimitReached) {
       setUploadError(`Monthly quota of ${quota.invoiceLimit} invoices reached for ${planTier.toUpperCase()} tier. Please upgrade your plan to continue.`);
       if (onUpgradePrompt) {
@@ -959,10 +1002,20 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
           startFromToday: approvalPreview.startFromToday === true,
           sequence: activeSteps,
           sequenceSource,
+          ...(duplicateDecision ? { duplicateDecision } : {}),
         }
       );
 
       if (!result.inserted) {
+        if (result.duplicate_decision === 'keep_existing') {
+          const hasMoreInBatch = batchRef.current.some((item) => item.id !== itemId);
+          await commitApprovedInvoice(approvalPreview, result, {
+            hasMoreInBatch,
+            routeToApprovals: false,
+          });
+          removeBatchItem(itemId);
+          return true;
+        }
         setUploadError(result.message || 'Invoice was not added because it already exists.');
         updateBatchItem(itemId, { preview: { ...approvalPreview, isDuplicate: true } });
         if (activeIdRef.current === itemId) selectActiveItem(itemId);
@@ -970,7 +1023,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       }
 
       const hasMoreInBatch = batchRef.current.some((item) => item.id !== itemId);
-      if (result.duplicate) batchQueuedDuplicateRef.current = true;
+      if (result.duplicate && !result.duplicate_decision) batchQueuedDuplicateRef.current = true;
       const routeToApprovals = !hasMoreInBatch && batchQueuedDuplicateRef.current;
       if (!hasMoreInBatch) batchQueuedDuplicateRef.current = false;
 
@@ -1492,6 +1545,8 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   const [isManualCurrencyValid, setIsManualCurrencyValid] = useState(true);
   const [manualDueDate, setManualDueDate] = useState('2024-10-15');
   const [manualSequenceOverride, setManualSequenceOverride] = useState<SequencePresetId | null>(null);
+  const [manualDuplicateDecision, setManualDuplicateDecision] =
+    useState<DuplicateResolutionDecision | null>(null);
   const [manualError, setManualError] = useState<string | null>(null);
   const [isSubmittingManual, setIsSubmittingManual] = useState(false);
   const manualInvoiceFieldRef = useRef<HTMLInputElement | null>(null);
@@ -1599,6 +1654,11 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       return;
     }
 
+    if (manualDuplicateMatch && !manualDuplicateDecision) {
+      setManualError('Choose which invoice to keep before adding this duplicate.');
+      return;
+    }
+
     setIsSubmittingManual(true);
     try {
       let finalAmount = Number(manualAmount);
@@ -1646,6 +1706,10 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
         cadence: cadence,
         status: 'active',
         currentStage: bucket === 'early' ? 'Friendly' : 'Firm',
+      }, {
+        ...(manualDuplicateMatch && manualDuplicateDecision
+          ? { duplicateDecision: manualDuplicateDecision }
+          : {}),
       });
 
       setManualInvoiceNo('');
@@ -1656,6 +1720,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       setManualAmount(50000);
       setManualCurrency(accountCurrency);
       setManualSequenceOverride(null);
+      setManualDuplicateDecision(null);
       setManualError(null);
     } finally {
       setIsSubmittingManual(false);
@@ -2168,8 +2233,8 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                       <div className="duplicate-alert-content">
                         <div className="duplicate-alert-title">
                           {scannedResult.gstin?.trim()
-                            ? 'Duplicate Invoice Detected — Fix Invoice # or GSTIN, or approve to review in Approvals'
-                            : 'Duplicate Invoice # Detected — Update Invoice #, or approve to review in Approvals'}
+                            ? 'Duplicate Invoice Detected — Fix Invoice # or GSTIN, or choose what to keep below'
+                            : 'Duplicate Invoice # Detected — Update Invoice #, or choose what to keep below'}
                         </div>
                         {uploadError && <div className="duplicate-detail">{uploadError}</div>}
                       </div>
@@ -2313,7 +2378,13 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                         label: 'Invoice #',
                         value: scannedResult.invoiceNumber,
                         placeholder: 'Add invoice number',
-                        onChange: (e) => setScannedResult({ ...scannedResult, invoiceNumber: e.target.value.trim() || null }),
+                        onChange: (e) =>
+                          setScannedResult(
+                            refreshDuplicateFlag({
+                              ...scannedResult,
+                              invoiceNumber: e.target.value.trim() || null,
+                            })
+                          ),
                         mono: true,
                         missing: !scannedResult.invoiceNumber?.trim(),
                         conflict: Boolean(scannedResult.isDuplicate && scannedResult.invoiceNumber?.trim()),
@@ -2323,7 +2394,13 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                         label: 'GSTIN',
                         value: scannedResult.gstin,
                         placeholder: 'Add buyer GSTIN',
-                        onChange: (e) => setScannedResult({ ...scannedResult, gstin: e.target.value.trim() || null }),
+                        onChange: (e) =>
+                          setScannedResult(
+                            refreshDuplicateFlag({
+                              ...scannedResult,
+                              gstin: e.target.value.trim() || null,
+                            })
+                          ),
                         mono: true,
                         conflict: Boolean(scannedResult.isDuplicate && scannedResult.gstin?.trim()),
                         inputRef: gstinFieldRef,
@@ -2890,9 +2967,73 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
 
               {showComparison && scannedResult && (
                 <div className="intake-approval-footer shrink-0">
+                  {scannedResult.isDuplicate && Boolean(scannedResult.invoiceNumber?.trim()) && (
+                    <div className="duplicate-decision-panel">
+                      <div className="duplicate-decision-title">
+                        This invoice matches one already in your ledger
+                      </div>
+                      <p className="duplicate-decision-note">
+                        {scannedDuplicateMatch
+                          ? `Existing: ${scannedDuplicateMatch.invoiceNumber} · ${scannedDuplicateMatch.customerCompany} · ${scannedDuplicateMatch.currency}${Number(
+                              scannedDuplicateMatch.amount ?? 0
+                            ).toLocaleString('en-US', {
+                              maximumFractionDigits: 2,
+                            })}. Choose what to keep now so nothing has to be cleaned up later.`
+                          : 'Choose what to keep now so nothing has to be cleaned up later.'}
+                      </p>
+                      <div
+                        className="duplicate-decision-options"
+                        role="radiogroup"
+                        aria-label="Duplicate invoice decision"
+                      >
+                        {(
+                          [
+                            {
+                              id: 'keep_both',
+                              label: 'Keep both',
+                              hint: 'Add this upload and keep the existing invoice.',
+                            },
+                            {
+                              id: 'keep_new',
+                              label: 'Keep this upload',
+                              hint: 'Remove the existing invoice and use this one.',
+                            },
+                            {
+                              id: 'keep_existing',
+                              label: 'Keep existing',
+                              hint: 'Discard this upload; the ledger stays unchanged.',
+                            },
+                          ] as const
+                        ).map((option) => (
+                          <button
+                            key={option.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={scannedResult.duplicateDecision === option.id}
+                            onClick={() => setDuplicateDecision(option.id)}
+                            className="duplicate-decision-option"
+                          >
+                            <strong>{option.label}</strong>
+                            <span>{option.hint}</span>
+                          </button>
+                        ))}
+                      </div>
+                      {!scannedResult.duplicateDecision && (
+                        <p className="duplicate-decision-note">
+                          Select an option before approving.
+                        </p>
+                      )}
+                    </div>
+                  )}
                   <button
                     onClick={handleApproveScanned}
-                    disabled={isApproving || !scannedResult.draftToken}
+                    disabled={
+                      isApproving ||
+                      !scannedResult.draftToken ||
+                      (scannedResult.isDuplicate &&
+                        Boolean(scannedResult.invoiceNumber?.trim()) &&
+                        !scannedResult.duplicateDecision)
+                    }
                     className="w-full py-2.5 rounded-lg font-semibold text-xs text-white bg-zinc-900 dark:bg-white dark:text-zinc-900 hover:opacity-90 transition-opacity flex items-center justify-center gap-1.5 cursor-pointer shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
                   >
                     {isApproving ? (
@@ -3131,12 +3272,12 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
               <div className="duplicate-alert-content">
                 <div className="duplicate-alert-title">
                   {manualGstin.trim()
-                    ? 'Duplicate Invoice Detected — Fix Invoice # or GSTIN, or add to review in Approvals'
-                    : 'Duplicate Invoice # Detected — Update Invoice #, or add to review in Approvals'}
+                    ? 'Duplicate Invoice Detected — Fix Invoice # or GSTIN, or choose what to keep below'
+                    : 'Duplicate Invoice # Detected — Update Invoice #, or choose what to keep below'}
                 </div>
                 <div className="duplicate-detail">
                   Matches existing invoice {manualDuplicateMatch?.invoiceNumber}
-                  {manualDuplicateMatch?.customerCompany ? ` (${manualDuplicateMatch.customerCompany})` : ''}. Adding it will send it to Approvals to keep both or remove one.
+                  {manualDuplicateMatch?.customerCompany ? ` (${manualDuplicateMatch.customerCompany})` : ''}. Decide now so nothing has to be cleaned up later.
                 </div>
               </div>
               <div className="duplicate-alert-actions">
@@ -3160,6 +3301,59 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
             </div>
           )}
 
+          {Boolean(manualInvoiceNo.trim() && manualDuplicateMatch) && (
+            <div className="duplicate-decision-panel">
+              <div className="duplicate-decision-title">
+                This invoice number already exists in your ledger
+              </div>
+              <div
+                className="duplicate-decision-options"
+                role="radiogroup"
+                aria-label="Duplicate invoice decision"
+              >
+                {(
+                  [
+                    {
+                      id: 'keep_both',
+                      label: 'Keep both',
+                      hint: 'Add this invoice and keep the existing one.',
+                    },
+                    {
+                      id: 'keep_new',
+                      label: 'Keep this one',
+                      hint: 'Remove the existing invoice and use this entry.',
+                    },
+                    {
+                      id: 'keep_existing',
+                      label: 'Keep existing',
+                      hint: 'Discard this entry; the ledger stays unchanged.',
+                    },
+                  ] as const
+                ).map((option) => (
+                  <button
+                    key={option.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={manualDuplicateDecision === option.id}
+                    onClick={() => {
+                      setManualDuplicateDecision(option.id);
+                      if (manualError) setManualError(null);
+                    }}
+                    className="duplicate-decision-option"
+                  >
+                    <strong>{option.label}</strong>
+                    <span>{option.hint}</span>
+                  </button>
+                ))}
+              </div>
+              {!manualDuplicateDecision && (
+                <p className="duplicate-decision-note">
+                  Select an option before adding this invoice.
+                </p>
+              )}
+            </div>
+          )}
+
           <form noValidate onSubmit={handleEnrollManual} className="space-y-3 text-xs">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -3178,6 +3372,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                   value={manualInvoiceNo}
                   onChange={(e) => {
                     setManualInvoiceNo(e.target.value);
+                    setManualDuplicateDecision(null);
                     if (manualError) setManualError(null);
                   }}
                   className={`w-full px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-900 border text-zinc-900 dark:text-white placeholder-zinc-400 dark:placeholder-zinc-600 focus:outline-none font-mono ${
@@ -3202,7 +3397,10 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                   type="text"
                   placeholder="Optional buyer GSTIN"
                   value={manualGstin}
-                  onChange={(e) => setManualGstin(e.target.value)}
+                  onChange={(e) => {
+                    setManualGstin(e.target.value);
+                    setManualDuplicateDecision(null);
+                  }}
                   className={`w-full px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-900 border text-zinc-900 dark:text-white placeholder-zinc-400 dark:placeholder-zinc-600 focus:outline-none font-mono ${
                     Boolean(manualGstin.trim() && manualDuplicateMatch)
                       ? 'border-rose-400 dark:border-rose-500/70 focus:border-rose-500'

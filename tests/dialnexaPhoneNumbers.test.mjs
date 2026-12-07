@@ -2,11 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  DIALNEXA_OWNED_PHONE_NUMBERS_PATH,
   DIALNEXA_PHONE_PRICING_PATH,
   DIALNEXA_PHONE_PURCHASE_PATH,
   DIALNEXA_PHONE_SEARCH_PATH,
   appendCallPhoneNumbers,
   fetchDialnexaAvailablePhoneNumbers,
+  fetchDialnexaOwnedPhoneNumbers,
   fetchDialnexaPhoneNumberPricing,
   normalizeDialnexaPhoneNumber,
   normalizeDialnexaPhoneNumberList,
@@ -223,6 +225,63 @@ test('fetchDialnexaAvailablePhoneNumbers surfaces Plivo empty-inventory messages
 
     assert.equal(result.count, 0);
     assert.equal(result.warning, 'We are currently unable to offer your requested numbers');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('fetchDialnexaOwnedPhoneNumbers checks the workspace numbers before buying', async () => {
+  const originalFetch = globalThis.fetch;
+  let captured;
+
+  globalThis.fetch = async (url, init) => {
+    captured = { url, init };
+    return new Response(
+      JSON.stringify({
+        data: {
+          items: [
+            { phone_number: '+919876543210', telephony_provider_id: 'p_owned', country_iso: 'IN' },
+            { phone_number: '+919876543211', telephony_provider_id: 'p_owned', country_iso: 'IN' },
+            { phone_number: '+919876543210', telephony_provider_id: 'p_owned', country_iso: 'IN' },
+          ],
+        },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  };
+
+  try {
+    const result = await fetchDialnexaOwnedPhoneNumbers('  dn_test_key  ', { env: {} });
+    assert.equal(
+      captured.url,
+      `https://api.dialnexa.com${DIALNEXA_OWNED_PHONE_NUMBERS_PATH}?page=1&limit=50`
+    );
+    assert.equal(captured.init.method, 'GET');
+    assert.equal(captured.init.headers.Authorization, 'Bearer dn_test_key');
+    assert.equal(result.count, 2);
+    assert.deepEqual(
+      result.phoneNumbers.map((number) => number.phoneNumber),
+      ['+919876543210', '+919876543211']
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('DialNexa KYC denials are surfaced instead of a generic key error', async () => {
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify({ message: 'KYC verification is pending for this workspace' }),
+      { status: 403, headers: { 'content-type': 'application/json' } }
+    );
+
+  try {
+    await assert.rejects(
+      () => fetchDialnexaOwnedPhoneNumbers('dn_test_key', { env: {} }),
+      /KYC verification is pending/i
+    );
   } finally {
     globalThis.fetch = originalFetch;
   }

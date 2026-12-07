@@ -1,7 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { UserAccount, PlanTierType, UserRole, STORAGE_KEY_USER, STORAGE_KEY_USERS_DB } from '../types/auth';
 import { hashPassword, verifyPassword } from './security';
-import { validateWorkEmail, getTierSeatLimit, getHighestTier } from './workEmailValidator';
+import { validateWorkEmail, getTierSeatLimit } from './workEmailValidator';
 import { getCurrencyCode } from './currency';
 
 // 1. Read Supabase credentials from Vite environment variables (.env)
@@ -152,8 +152,10 @@ export async function signUpUser(params: {
       }
 
       // Phase 2: Domain-Level Seat Quota Enforcement
-      // Checks across rootDomain to prevent subdomain bypass abuse (e.g. sales.acme.com vs eng.acme.com)
-      let assignedTier: PlanTierType = 'free';
+      // Checks across rootDomain to prevent subdomain bypass abuse (e.g. sales.acme.com vs eng.acme.com).
+      // Plans are per-account: a new teammate always starts on Free and never
+      // inherits a tier another account on the same domain purchased.
+      const assignedTier: PlanTierType = 'free';
       let isOrgOwner = true;
 
       const { data: domainAccounts, error: domainCheckError } = await supabase
@@ -167,23 +169,16 @@ export async function signUpUser(params: {
 
       if (domainAccounts && domainAccounts.length > 0) {
         isOrgOwner = false; // Existing account(s) exist; this user is a team member
-        // Find highest active tier across company domain accounts
-        let highestTier = 'free';
-        for (const acct of domainAccounts) {
-          const t = (acct.Tier || acct.tier || 'free').toLowerCase();
-          highestTier = getHighestTier(highestTier, t);
-        }
-        const maxSeats = getTierSeatLimit(highestTier);
 
+        // Seat capacity comes from this new account's own plan, not from an
+        // upgrade another account on the domain has paid for.
+        const maxSeats = getTierSeatLimit(assignedTier);
         if (domainAccounts.length >= maxSeats) {
           return {
             account: null,
-            error: `Your organization (${rootDomain}) has reached its limit of ${maxSeats} accounts on the ${highestTier.toUpperCase()} plan. To add more team members, an existing team member must upgrade your company workspace to Growth (5 accounts) or Enterprise (10 accounts).`,
+            error: `Your domain (${rootDomain}) already has ${domainAccounts.length} accounts, the Free plan limit of ${maxSeats}. Upgrades are per account, so another account's paid plan does not add seats here. Sign in to an existing account or use a different work email address.`,
           };
         }
-
-        // Automatically inherit company's upgraded workspace tier
-        assignedTier = highestTier as PlanTierType;
       }
 
       // 2. Cryptographically hash password before storing in Supabase
@@ -290,30 +285,26 @@ export async function signUpUser(params: {
       return { account: null, error: 'An account with this work email already exists. Please log in.' };
     }
 
-    // Phase 2: Domain-Level Seat Quota in Local Storage (matches across root domain)
+    // Phase 2: Domain-Level Seat Quota in Local Storage (matches across root domain).
+    // Plans are per-account, so new users always start on Free and never inherit
+    // an upgraded tier from another account on the same domain.
     const domainAccounts = usersDb.filter((u: any) => {
       const e = (u.email || '').toLowerCase();
       return e.endsWith(`@${rootDomain}`) || e.includes(`.${rootDomain}`);
     });
-    let assignedTier: PlanTierType = 'free';
+    const assignedTier: PlanTierType = 'free';
     const isOrgOwner = domainAccounts.length === 0;
 
     if (domainAccounts.length > 0) {
-      let highestTier = 'free';
-      for (const acct of domainAccounts) {
-        const t = (acct.planTier || acct.Tier || acct.tier || 'free').toLowerCase();
-        highestTier = getHighestTier(highestTier, t);
-      }
-      const maxSeats = getTierSeatLimit(highestTier);
-
+      // Seat capacity comes from this new account's own plan, not from an
+      // upgrade another account on the domain has paid for.
+      const maxSeats = getTierSeatLimit(assignedTier);
       if (domainAccounts.length >= maxSeats) {
         return {
           account: null,
-          error: `Your organization (${rootDomain}) has reached its limit of ${maxSeats} accounts on the ${highestTier.toUpperCase()} plan. To add more team members, an existing team member must upgrade your company workspace to Growth (5 accounts) or Enterprise (10 accounts).`,
+          error: `Your domain (${rootDomain}) already has ${domainAccounts.length} accounts, the Free plan limit of ${maxSeats}. Upgrades are per account, so another account's paid plan does not add seats here. Sign in to an existing account or use a different work email address.`,
         };
       }
-
-      assignedTier = highestTier as PlanTierType;
     }
 
     const assignedRole: UserRole = isOrgOwner ? 'owner' : (role || 'client');

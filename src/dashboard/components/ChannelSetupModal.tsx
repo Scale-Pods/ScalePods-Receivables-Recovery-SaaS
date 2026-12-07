@@ -22,10 +22,13 @@ import {
   Loader2,
   RefreshCw,
   Trash2,
+  ExternalLink,
 } from 'lucide-react';
 import { WhatsAppLogo } from '../../components/WhatsAppLogo';
 
 type ChannelId = 'ai' | 'call' | 'email' | 'whatsapp';
+
+const DIALNEXA_KYC_URL = 'https://app.dialnexa.com/dashboard/workspace/telephony?tab=kyc';
 
 interface ChannelField {
   key: string;
@@ -381,6 +384,9 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const [callPhoneNumbers, setCallPhoneNumbers] = useState<string[]>([]);
   const [callPhoneOptions, setCallPhoneOptions] = useState<DialnexaPhoneNumber[]>([]);
   const [isLoadingPhoneNumbers, setIsLoadingPhoneNumbers] = useState(false);
+  const [isCheckingOwnedNumbers, setIsCheckingOwnedNumbers] = useState(false);
+  const [ownedNumbersChecked, setOwnedNumbersChecked] = useState(false);
+  const [phoneKycRequired, setPhoneKycRequired] = useState(false);
   const [buyingPhoneNumber, setBuyingPhoneNumber] = useState<string | null>(null);
   const [isRemovingCallKey, setIsRemovingCallKey] = useState(false);
   const [phoneCountry, setPhoneCountry] = useState('IN');
@@ -389,6 +395,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const [aiModelMap, setAiModelMap] = useState<AiModelMap>(FALLBACK_AI_MODELS);
   const [openSelectKey, setOpenSelectKey] = useState<string | null>(null);
   const selectMenuRef = useRef<HTMLDivElement | null>(null);
+  const lastCheckedCallKeyRef = useRef('');
 
   useEffect(() => {
     setOpenSelectKey(null);
@@ -435,7 +442,8 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const isConnected = setup.connected.includes(activeChannel.id);
   const connectedCount = setup.connected.length;
   const isSaving = isSavingAi || isSavingCall;
-  const hasCallKey = Boolean(String(setup.values.call?.apiKey || '').trim() || callKeyHint);
+  const enteredCallKey = String(setup.values.call?.apiKey || '').trim();
+  const hasCallKey = Boolean(enteredCallKey || callKeyHint);
 
   // Hydrate the AI channel from the Credentials row. The key itself is never
   // returned; only its last four characters are used as a placeholder hint.
@@ -709,6 +717,115 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     }
   };
 
+  const checkOwnedNumbers = async (
+    apiKeyOverride: string = enteredCallKey,
+    { silent = false }: { silent?: boolean } = {}
+  ) => {
+    const apiKey = apiKeyOverride.trim();
+    if (!apiKey && !callKeyHint) {
+      setOwnedNumbersChecked(false);
+      return;
+    }
+
+    setIsCheckingOwnedNumbers(true);
+    try {
+      const response = await fetch('/api/dialnexa-phone-numbers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          uid: customerUid,
+          email: customerEmail,
+          action: 'owned',
+          apiKey,
+        }),
+      });
+
+      const raw = await response.text().catch(() => '');
+      let data: {
+        success?: boolean;
+        error?: string;
+        phoneNumbers?: unknown[];
+        count?: number;
+        warning?: string;
+      } = {};
+      try {
+        data = raw ? (JSON.parse(raw) as typeof data) : {};
+      } catch {
+        data = { error: raw.slice(0, 200) || `Request failed (${response.status}).` };
+      }
+
+      if (!response.ok || !data.success) {
+        throw new Error(
+          data.error || `Could not check DialNexa phone numbers (HTTP ${response.status}).`
+        );
+      }
+
+      const numbers = normalizeSavedPhoneNumbers(data.phoneNumbers);
+      setCallPhoneNumbers((current) => {
+        const merged = [...current];
+        for (const number of numbers) {
+          if (!merged.includes(number)) merged.push(number);
+        }
+        return merged;
+      });
+      setPhoneKycRequired(false);
+      setOwnedNumbersChecked(true);
+
+      if (!silent) {
+        if (numbers.length) {
+          onToast?.(
+            'success',
+            'DialNexa number found',
+            `${numbers[0]}${
+              numbers.length > 1 ? ` + ${numbers.length - 1} more` : ''
+            } is already on your workspace and ready for calls.`
+          );
+        } else {
+          onToast?.(
+            'info',
+            'No phone number yet',
+            'Your DialNexa workspace has no outbound number. Buy one below to start calls.'
+          );
+        }
+      }
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Could not check DialNexa phone numbers.';
+      if (/kyc|verification/i.test(message)) setPhoneKycRequired(true);
+      if (!silent) {
+        onToast?.('warning', 'Could not check phone numbers', message);
+      }
+    } finally {
+      setIsCheckingOwnedNumbers(false);
+    }
+  };
+
+  // As soon as a usable DialNexa key is present, check the workspace's own
+  // numbers first. If one exists the purchase step is skipped; if not, the
+  // number search below becomes the "get a new number" option.
+  useEffect(() => {
+    if (activeId !== 'call') return;
+
+    const key = enteredCallKey || (callKeyHint ? '__saved__' : '');
+    if (!key) {
+      lastCheckedCallKeyRef.current = '';
+      setOwnedNumbersChecked(false);
+      setPhoneKycRequired(false);
+      return;
+    }
+
+    const ready = Boolean(callKeyHint) || enteredCallKey.length >= 16;
+    if (!ready || lastCheckedCallKeyRef.current === key) return;
+
+    const timer = window.setTimeout(() => {
+      lastCheckedCallKeyRef.current = key;
+      void checkOwnedNumbers(enteredCallKey, { silent: true });
+    }, enteredCallKey ? 900 : 0);
+
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId, enteredCallKey, callKeyHint]);
+
   const handleLoadPhoneNumbers = async () => {
     const keyField = activeChannel.fields.find((field) => field.key === 'apiKey');
     const apiKey = keyField ? getFieldValue(keyField).trim() : '';
@@ -769,6 +886,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
         : [];
 
       setCallPhoneOptions(options);
+      setPhoneKycRequired(false);
       if (!options.length) {
         onToast?.(
           'info',
@@ -778,11 +896,10 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
         );
       }
     } catch (error) {
-      onToast?.(
-        'warning',
-        'Could not load phone numbers',
-        error instanceof Error ? error.message : 'Check the DialNexa key and try again.'
-      );
+      const message =
+        error instanceof Error ? error.message : 'Check the DialNexa key and try again.';
+      if (/kyc|verification/i.test(message)) setPhoneKycRequired(true);
+      onToast?.('warning', 'Could not load phone numbers', message);
     } finally {
       setIsLoadingPhoneNumbers(false);
     }
@@ -854,6 +971,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       setCallPhoneOptions((current) =>
         current.filter((number) => number.phoneNumber !== option.phoneNumber)
       );
+      setPhoneKycRequired(false);
 
       onToast?.(
         'success',
@@ -865,11 +983,10 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       // catalogue once so the next step is ready.
       if (!callVoice && !callVoices.length) void handleLoadVoices();
     } catch (error) {
-      onToast?.(
-        'warning',
-        'Phone number not bought',
-        error instanceof Error ? error.message : 'Check the DialNexa key and try again.'
-      );
+      const message =
+        error instanceof Error ? error.message : 'Check the DialNexa key and try again.';
+      if (/kyc|verification/i.test(message)) setPhoneKycRequired(true);
+      onToast?.('warning', 'Phone number not bought', message);
     } finally {
       setBuyingPhoneNumber(null);
     }
@@ -911,6 +1028,9 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     setCallVoices([]);
     setCallVoiceQuery('');
     setCallPhoneOptions([]);
+    setOwnedNumbersChecked(false);
+    setPhoneKycRequired(false);
+    lastCheckedCallKeyRef.current = '';
 
     const next: ChannelSetupState = {
       ...setup,
@@ -1246,6 +1366,9 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       setSavedCallVoice(null);
       setCallVoices([]);
       setCallVoiceQuery('');
+      setOwnedNumbersChecked(false);
+      setPhoneKycRequired(false);
+      lastCheckedCallKeyRef.current = '';
       stopVoicePreview();
       setVoicePreviewNote('');
     }
@@ -1395,6 +1518,58 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                 {isConnected ? 'Connected' : 'Not configured'}
               </span>
             </div>
+
+            {/* DialNexa KYC onboarding for Voice Calls */}
+            {activeChannel.id === 'call' && (!hasCallKey || phoneKycRequired) && (
+              <div className="mt-4 rounded-xl border border-amber-300/70 bg-amber-50 p-3.5 dark:border-amber-500/40 dark:bg-amber-950/20">
+                <div className="flex items-start gap-2.5">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <div className="min-w-0">
+                    <span className="flex items-center gap-1.5 text-[11px] font-bold text-amber-900 dark:text-amber-200">
+                      Complete DialNexa KYC first
+                    </span>
+                    <p className="mt-1 text-[11px] leading-relaxed text-amber-800 dark:text-amber-300/90">
+                      {phoneKycRequired
+                        ? 'DialNexa needs approved telephony KYC before it will release numbers for this workspace.'
+                        : 'Log in to DialNexa and finish telephony KYC. Outbound numbers stay locked until KYC is approved.'}
+                    </p>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <a
+                        href={DIALNEXA_KYC_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-amber-700"
+                      >
+                        Open DialNexa KYC
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                      {hasCallKey && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void checkOwnedNumbers();
+                          }}
+                          disabled={isCheckingOwnedNumbers}
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-amber-700 transition-colors hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-300 dark:hover:bg-amber-950/40"
+                        >
+                          {isCheckingOwnedNumbers ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <RefreshCw className="h-3 w-3" />
+                          )}
+                          {isCheckingOwnedNumbers ? 'Checking…' : "I've completed KYC"}
+                        </button>
+                      )}
+                    </div>
+                    <p className="mt-2 text-[10px] leading-relaxed text-amber-700 dark:text-amber-300/80">
+                      Once KYC is approved, copy an API key from DialNexa Settings → API Keys and
+                      paste it in Connection details below. We will then check whether your workspace
+                      already has a number before offering a new one.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Requirements */}
             <div className="mt-4 rounded-xl border border-zinc-200 bg-zinc-50 p-3.5 dark:border-zinc-800 dark:bg-[#0E0F16]">
@@ -1590,7 +1765,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                                     : 'This key is not saved until you finalize Voice Calls.'}
                                   {callKeyHint &&
                                     !callPhoneNumbers.length &&
-                                    ' Buy a phone number below to continue.'}
+                                    ' We are checking your DialNexa workspace for an existing number. If none is found, buy one below.'}
                                   {callKeyHint &&
                                     callPhoneNumbers.length > 0 &&
                                     !callVoice &&
@@ -1633,34 +1808,54 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
 
             {activeChannel.id === 'call' && hasCallKey && (
               <div className="mt-4 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3.5 dark:border-indigo-900/50 dark:bg-indigo-950/20">
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <span className="flex items-center gap-1.5 text-[11px] font-bold text-zinc-800 dark:text-zinc-200">
                       <PhoneCall className="h-3.5 w-3.5 text-indigo-500" />
-                      Phone numbers
+                      {callPhoneNumbers.length ? 'Your DialNexa numbers' : 'Get a new number'}
                     </span>
                     <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
-                      Search live number inventory with your DialNexa key, then buy a number. Bought
-                      numbers are appended to this account.
+                      {callPhoneNumbers.length
+                        ? 'These numbers are already on your DialNexa workspace and ready for calls. You can still add another number below.'
+                        : isCheckingOwnedNumbers
+                          ? 'Checking your DialNexa workspace for an existing number…'
+                          : 'No outbound number is on your DialNexa workspace yet. Search live inventory and buy one to start calls.'}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleLoadPhoneNumbers}
-                    disabled={isLoadingPhoneNumbers}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
-                  >
-                    {isLoadingPhoneNumbers ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <RefreshCw className="h-3.5 w-3.5" />
-                    )}
-                    {isLoadingPhoneNumbers
-                      ? 'Searching…'
-                      : callPhoneOptions.length
-                        ? 'Search again'
-                        : 'Search numbers'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void checkOwnedNumbers();
+                      }}
+                      disabled={isCheckingOwnedNumbers}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
+                    >
+                      {isCheckingOwnedNumbers ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      )}
+                      {isCheckingOwnedNumbers ? 'Checking…' : 'Check my numbers'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleLoadPhoneNumbers}
+                      disabled={isLoadingPhoneNumbers}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
+                    >
+                      {isLoadingPhoneNumbers ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      )}
+                      {isLoadingPhoneNumbers
+                        ? 'Searching…'
+                        : callPhoneOptions.length
+                          ? 'Search again'
+                          : 'Search numbers'}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="mt-2.5 grid grid-cols-2 gap-1.5 sm:grid-cols-[minmax(0,7rem)_minmax(0,7rem)_minmax(0,1fr)]">
@@ -1697,10 +1892,26 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                   />
                 </div>
 
+                {!callPhoneNumbers.length && !isCheckingOwnedNumbers && (
+                  <div className="mt-2.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[10px] leading-relaxed text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-300">
+                    {ownedNumbersChecked
+                      ? 'No number was found on your DialNexa workspace. Buy a new number below to start calls. '
+                      : 'DialNexa needs approved telephony KYC before it can release a number. '}
+                    <a
+                      href={DIALNEXA_KYC_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-semibold underline decoration-amber-400 underline-offset-2 hover:text-amber-900 dark:hover:text-amber-200"
+                    >
+                      {ownedNumbersChecked ? 'Check KYC status' : 'Complete KYC'}
+                    </a>
+                  </div>
+                )}
+
                 {callPhoneNumbers.length > 0 && (
                   <div className="mt-2.5">
                     <span className="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400">
-                      Saved numbers
+                      Numbers on this workspace
                     </span>
                     <div className="mt-1 flex flex-wrap gap-1.5">
                       {callPhoneNumbers.map((number) => (
@@ -1768,10 +1979,10 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                 {!callPhoneOptions.length && !isLoadingPhoneNumbers && (
                   <p className="mt-2 text-[10px] text-zinc-500 dark:text-zinc-400">
                     {(activeValues.apiKey || '').trim()
-                      ? 'Choose a country, type and optional region, then press “Search numbers”.'
+                      ? 'Choose a country, type and optional region, then press “Search numbers” to see numbers you can buy.'
                       : callKeyHint
                         ? 'Using your saved key. Choose a country and type, then press “Search numbers”.'
-                        : 'Enter your DialNexa API key above, then search for numbers to buy.'}
+                        : 'Add your DialNexa API key above. We will check your workspace for an existing number first.'}
                   </p>
                 )}
               </div>

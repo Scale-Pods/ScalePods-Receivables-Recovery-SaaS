@@ -27,6 +27,7 @@ import {
   recordPartialPaymentInDb,
   saveInvoiceInDb, 
   addInvoiceToDb, 
+  deleteInvoiceFromDb,
   saveCustomerInDb, 
   syncFocusItemsInDb,
   syncInvoicesInLocalCache,
@@ -1397,7 +1398,10 @@ export function DashboardView({
   };
 
   // Smart Intake: Add newly parsed or manual invoice
-  const handleAddInvoice = async (newInv: Partial<Invoice>) => {
+  const handleAddInvoice = async (
+    newInv: Partial<Invoice>,
+    options?: { duplicateDecision?: DuplicateResolutionDecision }
+  ) => {
     // Check monthly quota before adding (Quota enforcement)
     if (quota.isInvoiceLimitReached) {
       addToast(
@@ -1411,11 +1415,28 @@ export function DashboardView({
       return;
     }
 
+    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+    const userEmail = currentUser?.email;
     const invoiceId = `inv-${Date.now()}`;
     const invNumber = (newInv.invoiceNumber || `INV-${Date.now().toString().slice(-4)}`).trim();
     const cleanGstin = newInv.gstin?.trim() || undefined;
     const matchedDuplicate = findMatchingDuplicateInvoice(invoices, invNumber, cleanGstin);
-    const isDuplicateApproval = Boolean(matchedDuplicate);
+    const duplicateDecision = matchedDuplicate ? options?.duplicateDecision ?? null : null;
+
+    // Keeping the existing copy means this entry never reaches the ledger.
+    if (matchedDuplicate && duplicateDecision === 'keep_existing') {
+      addToast(
+        'info',
+        'Kept Existing Invoice',
+        `Invoice #${invNumber} already exists. This entry was discarded and your ledger is unchanged.`
+      );
+      navigateToTab('ledger');
+      return;
+    }
+
+    // A decision supplied here resolves the duplicate immediately; only an
+    // unanswered duplicate falls back to the Approvals review queue.
+    const isDuplicateApproval = Boolean(matchedDuplicate) && !duplicateDecision;
     const resolvedEscalation = isDuplicateApproval
       ? formatManualDuplicateEscalation(invNumber, matchedDuplicate!.id)
       : newInv.escalation?.trim() || undefined;
@@ -1494,7 +1515,6 @@ export function DashboardView({
     };
 
     // Persist new invoice to Database first so Supabase row ID is attached cleanly
-    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
     const insertedRow = await addInvoiceToDb(
       userId, 
       fullInvoice, 
@@ -1512,10 +1532,34 @@ export function DashboardView({
           }
         : fullInvoice;
 
-    const nextInvoices = [persistedInvoice, ...invoices];
+    // Keeping the uploaded copy removes the earlier invoice in the same step,
+    // so there is no add-then-delete cycle through Approvals.
+    let baseInvoices = invoices;
+    if (matchedDuplicate && duplicateDecision === 'keep_new') {
+      await deleteInvoiceFromDb(userId, matchedDuplicate, planTier, currentUser?.email);
+      baseInvoices = invoices.filter((inv) => String(inv.id) !== String(matchedDuplicate.id));
+    }
+
+    const nextInvoices = [persistedInvoice, ...baseInvoices];
     setInvoices(nextInvoices);
     setCustomers(recoveryRowsToCustomers(nextInvoices));
     syncInvoicesInLocalCache(userId, nextInvoices, planTier, currentUser?.email);
+
+    if (matchedDuplicate && duplicateDecision) {
+      // Drop any leftover duplicate-review card for the copy that was removed.
+      const nextFocus = focusItems.filter(
+        (item) =>
+          !(
+            item.type === 'duplicate_review' &&
+            (String(item.details?.existingInvoiceId) === String(matchedDuplicate.id) ||
+              String(item.details?.newInvoiceId) === String(matchedDuplicate.id))
+          )
+      );
+      if (nextFocus.length !== focusItems.length) {
+        setFocusItems(nextFocus);
+        syncFocusItemsInDb(userId, nextFocus, planTier, currentUser?.email);
+      }
+    }
 
     if (isDuplicateApproval) {
       const duplicateItem = buildDuplicateFocusItem(persistedInvoice, nextInvoices, matchedDuplicate);

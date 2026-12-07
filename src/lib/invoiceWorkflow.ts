@@ -102,6 +102,10 @@ export interface InvoiceApprovalResult {
   success: boolean;
   inserted: boolean;
   duplicate: boolean;
+  /** Which copy the owner chose during the first approval, when supplied. */
+  duplicate_decision?: DuplicateResolutionDecision | null;
+  /** Existing row removed by a `keep_new` first-approval decision. */
+  removed_existing_id?: string | number | null;
   duplicate_of?: ExtractDuplicateInfo | null;
   message?: string;
   row?: Record<string, any>;
@@ -139,6 +143,11 @@ export interface InvoiceApprovalOptions {
   sequence?: unknown[];
   /** Label describing where the chosen sequence came from (preset, studio, upload-custom). */
   sequenceSource?: string;
+  /**
+   * Duplicate choice made on the upload review screen. When present the server
+   * resolves the duplicate immediately instead of pausing the row for Approvals.
+   */
+  duplicateDecision?: DuplicateResolutionDecision;
 }
 
 export type InvoiceDocumentBlock =
@@ -248,6 +257,7 @@ export async function approveInvoiceDraft(
       ? { sequence: options.sequence }
       : {}),
     ...(options.sequenceSource ? { sequenceSource: options.sequenceSource } : {}),
+    ...(options.duplicateDecision ? { duplicateDecision: options.duplicateDecision } : {}),
   });
 }
 

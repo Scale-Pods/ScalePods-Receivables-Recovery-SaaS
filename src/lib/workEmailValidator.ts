@@ -5,7 +5,9 @@ import { validateEmailFormat } from './contactValidation.mjs';
  * 
  * Enforces:
  * 1. Work Email Validation: Blocks consumer/personal and disposable email providers.
- * 2. Domain-Level Seat Quota Enforcement:
+ * 2. Domain-Level Seat Quota Enforcement. Plans are per account, so a new
+ *    teammate never inherits an upgrade purchased by another account on the
+ *    same domain. Seat limits are based on the account's own tier:
  *    - Free Tier: max 3 accounts per domain
  *    - Basic Tier: max 3 accounts per domain
  *    - Growth Tier: max 5 accounts per domain

@@ -1188,6 +1188,57 @@ export async function addInvoiceToDb(
   return null;
 }
 
+/**
+ * Removes an invoice from the active tier's Supabase table and the local cache.
+ * Used when the owner resolves a duplicate during the first approval by keeping
+ * the newly uploaded copy instead of the earlier one.
+ */
+export async function deleteInvoiceFromDb(
+  userId: string,
+  invoice: Pick<Invoice, 'id' | 'invoiceNumber'>,
+  planTier: PlanTier = 'free',
+  userEmail?: string
+): Promise<void> {
+  const safeUserId = userId || 'local_user';
+  const targetTable = getRecoveryTableName(planTier);
+  const normalizedEmail = (userEmail || '').toLowerCase().trim();
+
+  // 1. Update local cache
+  try {
+    const raw = localStorage.getItem(getInvoicesKey(safeUserId, planTier, normalizedEmail)) || '[]';
+    const invoices: Invoice[] = JSON.parse(raw);
+    localStorage.setItem(
+      getInvoicesKey(safeUserId, planTier, normalizedEmail),
+      JSON.stringify(invoices.filter((item) => String(item.id) !== String(invoice.id)))
+    );
+  } catch (err) {
+    console.warn('Local delete invoice error:', err);
+  }
+
+  // 2. Delete from Supabase targetTable, scoped to the signed-in account.
+  if (isSupabaseConfigured && supabase) {
+    try {
+      let query =
+        !isNaN(Number(invoice.id))
+          ? supabase.from(targetTable).delete().eq('id', Number(invoice.id))
+          : supabase.from(targetTable).delete().eq('bill_no', invoice.invoiceNumber);
+
+      if (safeUserId !== 'local_user') {
+        query = query.eq('customer_uid', safeUserId);
+      } else if (normalizedEmail) {
+        query = query.ilike('customer_email', normalizedEmail);
+      }
+
+      const { error } = await query;
+      if (error) {
+        console.warn(`Failed to delete invoice from ${targetTable}:`, error);
+      }
+    } catch (err) {
+      console.warn(`Error deleting invoice from ${targetTable}:`, err);
+    }
+  }
+}
+
 async function updateRecoveryRowWithRetry(
   targetTable: string,
   invoice: Pick<Invoice, 'id' | 'invoiceNumber'>,

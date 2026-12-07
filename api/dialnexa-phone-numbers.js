@@ -3,6 +3,10 @@
  *
  * GET  /api/dialnexa-phone-numbers?uid=...&email=...
  *      Returns the numbers already saved in Credentials."Call_PhNo".
+ * POST /api/dialnexa-phone-numbers  { uid, email, action: 'owned', apiKey? }
+ *      Checks DialNexa's GET /v1/organization-phone-numbers for numbers the
+ *      workspace already owns and saves them on the account. Run this before
+ *      offering a new-number purchase.
  * POST /api/dialnexa-phone-numbers  { uid, email, action: 'available', apiKey?,
  *                                     countryISO?, type?, region? }
  *      Searches DialNexa's live Plivo inventory for numbers that can be bought.
@@ -17,8 +21,10 @@
 
 import {
   fetchDialnexaAvailablePhoneNumbers,
+  fetchDialnexaOwnedPhoneNumbers,
   purchaseDialnexaPhoneNumber,
   resolveDialnexaPhoneKey,
+  saveCallPhoneNumbers,
   savePurchasedCallPhoneNumber,
   describeCallPhoneNumbers,
 } from '../server/dialnexaPhoneNumbers.js';
@@ -130,6 +136,36 @@ export default async function handler(req, res, env = process.env) {
     try {
       const key = await resolveDialnexaPhoneKey(env, { uid, email }, apiKey);
 
+      if (action === 'owned' || action === 'workspace' || action === 'existing') {
+        const owned = await fetchDialnexaOwnedPhoneNumbers(key, { env });
+        const ownedNumbers = owned.phoneNumbers.map((number) => number.phoneNumber);
+
+        let phoneNumbers = ownedNumbers;
+        let saved = false;
+        let warning = '';
+        if (ownedNumbers.length) {
+          try {
+            const stored = await saveCallPhoneNumbers(env, { uid, email }, ownedNumbers);
+            phoneNumbers = stored.phoneNumbers;
+            saved = true;
+          } catch (error) {
+            // Still return the live numbers so setup can continue offline.
+            warning =
+              error?.message || 'Could not save the existing numbers to this account.';
+          }
+        }
+
+        sendJson(res, 200, {
+          success: true,
+          phoneNumbers,
+          ownedPhoneNumbers: owned.phoneNumbers,
+          count: owned.count,
+          saved,
+          ...(warning ? { warning } : {}),
+        });
+        return;
+      }
+
       if (action === 'available' || action === 'search' || action === 'pricing' || action === 'list') {
         const result = await fetchDialnexaAvailablePhoneNumbers(
           key,
@@ -166,7 +202,7 @@ export default async function handler(req, res, env = process.env) {
 
       sendJson(res, 400, {
         success: false,
-        error: 'Unknown action. Use "available" or "purchase".',
+        error: 'Unknown action. Use "owned", "available" or "purchase".',
       });
     } catch (error) {
       errorResponse(res, error);

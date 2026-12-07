@@ -8,6 +8,7 @@ import {
   dueIsTodayOrPast,
   findDuplicate,
   findDuplicateStrict,
+  formatDuplicateEscalationValue,
   generateSchedule,
   getScheduleStartDate,
   hasPreDueSteps,
@@ -18,6 +19,7 @@ import {
   normalizePreparedBlocks,
   normalizeSequence,
   parsePaymentTermsDays,
+  resolveDuplicateAction,
 } from '../server/invoiceWorkflow.js';
 import { convertAmountWithRates, fetchLiveRates } from '../server/fxRates.js';
 import {
@@ -721,4 +723,159 @@ test('fetchLiveRates reads daily USD rates from Supabase exchange_rates before e
   assert.equal(snapshot.provider, 'supabase:exchange_rates');
   assert.equal(snapshot.rates.INR, 87.25);
   assert.equal(snapshot.updatedAt, '2026-12-02T01:00:00Z');
+});
+
+function createMutableRecoverySupabase(initialRows) {
+  const rows = initialRows.map((r) => ({ ...r }));
+
+  return {
+    rows,
+    from() {
+      const state = {
+        op: null,
+        patch: null,
+        filters: [],
+      };
+      return {
+        update(patch) {
+          state.op = 'update';
+          state.patch = { ...patch };
+          return this;
+        },
+        delete() {
+          state.op = 'delete';
+          return this;
+        },
+        eq(col, val) {
+          state.filters.push([col, val]);
+          return this;
+        },
+        select() {
+          const matches = rows.filter((row) =>
+            state.filters.every(([col, val]) => String(row[col] ?? '') === String(val ?? ''))
+          );
+          if (state.op === 'update') {
+            matches.forEach((row) => Object.assign(row, state.patch));
+            return Promise.resolve({ data: matches.map((r) => ({ ...r })), error: null });
+          }
+          if (state.op === 'delete') {
+            const deleted = matches.map((r) => ({ ...r }));
+            for (const target of matches) {
+              const idx = rows.indexOf(target);
+              if (idx >= 0) rows.splice(idx, 1);
+            }
+            return Promise.resolve({ data: deleted, error: null });
+          }
+          return Promise.resolve({ data: matches, error: null });
+        },
+      };
+    },
+  };
+}
+
+test('buildRecoveryRow pauses duplicate approvals and tags Escalation for Approvals tab', () => {
+  const extracted = normalizeExtracted(
+    {
+      party_name: 'Acme Pvt Ltd',
+      bill_no: 'INV-DUP-1',
+      overdue_amount: 12000,
+      due_date: '2026-01-10',
+    },
+    { customerEmail: 'owner@scalepods.co', customerPhone: '9999999999' }
+  );
+  const schedule = generateSchedule(
+    normalizeSequence([{ day: 1, stage: 'Friendly', channels: ['email'], headline: 'Day 1 Reminder' }]),
+    '2026-01-11'
+  );
+  const duplicate = { id: 39, bill_no: 'INV-DUP-1', gstin: '27AABCK1234F1Z9' };
+
+  const row = buildRecoveryRow({
+    extracted,
+    context: { userEmail: 'owner@scalepods.co', userTier: 'free', customer_uid: 'uid-1' },
+    sequenceInfo: { source: 'fallback', tier: 'free' },
+    schedule,
+    risk: { risk_score: 50, risk_reason: 'baseline' },
+    startDate: '2026-01-11',
+    duplicate,
+  });
+
+  assert.equal(row.status, 'Paused');
+  assert.equal(row.pause_reason, 'Pending duplicate review in Approvals');
+  assert.equal(row.Escalation, formatDuplicateEscalationValue(duplicate, extracted));
+  assert.ok(row.Escalation.includes('[ref:39]'));
+});
+
+test('resolveDuplicateAction supports keep_both, keep_new, keep_existing, and rejects wrong account', async () => {
+  const baseRows = [
+    {
+      id: 39,
+      bill_no: 'INV-900',
+      customer_uid: 'acct-1',
+      customer_email: 'owner@example.com',
+      status: 'Active',
+      Escalation: null,
+    },
+    {
+      id: 42,
+      bill_no: 'INV-900',
+      customer_uid: 'acct-1',
+      customer_email: 'owner@example.com',
+      status: 'Paused',
+      pause_reason: 'Pending duplicate review in Approvals',
+      Escalation: 'Duplicate invoice review — #INV-900 matches an existing invoice [ref:39]',
+    },
+  ];
+
+  // Wrong account cannot mutate rows
+  const sbDenied = createMutableRecoverySupabase(baseRows);
+  await assert.rejects(
+    () =>
+      resolveDuplicateAction(sbDenied, {
+        newInvoiceId: 42,
+        existingInvoiceId: 39,
+        decision: 'keep_new',
+        context: { customer_uid: 'other-acct', userEmail: 'other@example.com' },
+      }),
+    /Could not find the uploaded duplicate invoice/
+  );
+  assert.equal(sbDenied.rows.length, 2);
+
+  // keep_both keeps both rows and activates #42
+  const sbKeepBoth = createMutableRecoverySupabase(baseRows);
+  const resBoth = await resolveDuplicateAction(sbKeepBoth, {
+    newInvoiceId: 42,
+    existingInvoiceId: 39,
+    decision: 'keep_both',
+    context: { customer_uid: 'acct-1' },
+  });
+  assert.equal(resBoth.removedIds.length, 0);
+  assert.equal(sbKeepBoth.rows.length, 2);
+  assert.equal(sbKeepBoth.rows.find((r) => r.id === 42)?.status, 'Active');
+  assert.equal(sbKeepBoth.rows.find((r) => r.id === 42)?.Escalation, null);
+
+  // keep_new activates #42 and removes #39
+  const sbKeepNew = createMutableRecoverySupabase(baseRows);
+  const resNew = await resolveDuplicateAction(sbKeepNew, {
+    newInvoiceId: 42,
+    existingInvoiceId: 39,
+    decision: 'keep_new',
+    context: { customer_uid: 'acct-1' },
+  });
+  assert.deepEqual(resNew.removedIds, ['39']);
+  assert.equal(sbKeepNew.rows.length, 1);
+  assert.equal(sbKeepNew.rows[0].id, 42);
+  assert.equal(sbKeepNew.rows[0].status, 'Active');
+  assert.equal(sbKeepNew.rows[0].Escalation, null);
+
+  // keep_existing removes #42 and preserves #39
+  const sbKeepExisting = createMutableRecoverySupabase(baseRows);
+  const resExisting = await resolveDuplicateAction(sbKeepExisting, {
+    newInvoiceId: 42,
+    existingInvoiceId: 39,
+    decision: 'keep_existing',
+    context: { userEmail: 'owner@example.com' },
+  });
+  assert.deepEqual(resExisting.removedIds, ['42']);
+  assert.equal(sbKeepExisting.rows.length, 1);
+  assert.equal(sbKeepExisting.rows[0].id, 39);
 });

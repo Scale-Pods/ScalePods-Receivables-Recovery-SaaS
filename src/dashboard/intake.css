@@ -736,6 +736,27 @@
   background: rgba(217, 119, 6, 0.9);
 }
 
+.intake-invalid-badge {
+  padding: 2px 5px;
+  border-radius: 999px;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #fff1f2;
+  background: rgba(225, 29, 72, 0.9);
+}
+
+.intake-field-error {
+  font-size: 10px;
+  line-height: 1.35;
+  font-weight: 600;
+  color: #be123c;
+}
+
+.dark .intake-field-error {
+  color: #fda4af;
+}
+
 .intake-field-control {
   display: flex;
   align-items: center;

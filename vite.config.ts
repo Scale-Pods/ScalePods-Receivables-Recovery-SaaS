@@ -280,6 +280,7 @@ function invoiceWorkflowPlugin(env: Record<string, string>): Plugin {
   const routes: Record<string, ReturnType<typeof createInvoiceWorkflowHandler>> = {
     '/api/invoice-extract': createInvoiceWorkflowHandler('extract'),
     '/api/invoice-approve': createInvoiceWorkflowHandler('approve'),
+    '/api/invoice-resolve-duplicate': createInvoiceWorkflowHandler('resolve-duplicate'),
     '/api/sequence-save': createInvoiceWorkflowHandler('sequence'),
   }
 

@@ -1,3 +1,5 @@
+import { validateEmailFormat } from './contactValidation.mjs';
+
 /**
  * Work Email & Corporate Domain Validation and Seat Quota Rules
  * 
@@ -156,9 +158,14 @@ export function validateWorkEmail(email: string): {
     return { isValid: false, domain: '', rootDomain: '', error: 'Email address is required.' };
   }
 
-  // Basic RFC email format check
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
-    return { isValid: false, domain: '', rootDomain: '', error: 'Please enter a valid email address.' };
+  const formatCheck = validateEmailFormat(normalized);
+  if (!formatCheck.isValid) {
+    return {
+      isValid: false,
+      domain: '',
+      rootDomain: '',
+      error: formatCheck.error || 'Please enter a valid email address.',
+    };
   }
 
   const domain = extractEmailDomain(normalized);

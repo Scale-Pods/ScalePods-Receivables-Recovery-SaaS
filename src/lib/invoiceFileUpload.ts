@@ -80,7 +80,14 @@ function createCanvas(width: number, height: number): HTMLCanvasElement | null {
 }
 
 async function prepareImage(file: File, budgetChars: number): Promise<PreparedInvoiceUpload> {
-  const image = await loadImage(file);
+  let image: DrawableImage;
+  try {
+    image = await loadImage(file);
+  } catch (err: any) {
+    throw new Error(
+      err?.message || 'Unable to read this image. Make sure it is a valid PNG, JPG, or WEBP file.'
+    );
+  }
   try {
     const longestEdge = Math.max(image.width, image.height);
     let scale = Math.min(1, MAX_IMAGE_DIMENSION / longestEdge);
@@ -117,9 +124,24 @@ async function preparePdf(
 ): Promise<PreparedInvoiceUpload> {
   const bytes = new Uint8Array(await file.arrayBuffer());
   const loadingTask = pdfjsLib.getDocument({ data: bytes });
-  const pdf = await loadingTask.promise;
+  let pdf;
+  try {
+    pdf = await loadingTask.promise;
+  } catch (err: any) {
+    if (err?.name === 'PasswordException') {
+      throw new Error('This PDF is password-protected. Remove the password and upload again.');
+    }
+    throw new Error(
+      err?.message
+        ? `Could not read this PDF: ${err.message}`
+        : 'Could not read this PDF. Check that the file is not corrupted.'
+    );
+  }
 
   try {
+    if (!pdf.numPages) {
+      throw new Error('This PDF has no pages. Upload a valid invoice PDF.');
+    }
     const pageCount = Math.min(pdf.numPages, MAX_PDF_PAGES);
     const texts: string[] = [];
     const imagePages: number[] = [];
@@ -187,9 +209,13 @@ async function preparePdf(
  * serverless body limit without sending the original base64 file.
  */
 export async function prepareInvoiceUpload(file: File): Promise<PreparedInvoiceUpload> {
+  if (!file || file.size === 0) {
+    throw new Error('This file is empty (0 bytes). Select a non-empty invoice file.');
+  }
+
   const type = file.type.toLowerCase();
 
-  if (type.startsWith('image/')) {
+  if (type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(file.name)) {
     return prepareImage(file, MAX_INVOICE_FILE_BYTES);
   }
 
@@ -199,11 +225,14 @@ export async function prepareInvoiceUpload(file: File): Promise<PreparedInvoiceU
 
   if (type.startsWith('text/') || /\.(csv|txt)$/i.test(file.name)) {
     const text = await file.slice(0, MAX_TEXT_CHARS * 2).text();
+    if (!text.trim()) {
+      throw new Error('This text file is empty. Upload an invoice with readable text.');
+    }
     return {
       documentBlocks: [{ type: 'text', text: text.slice(0, MAX_TEXT_CHARS) }],
       compressed: false,
     };
   }
 
-  throw new Error('Unsupported file type. Use a PDF, image, CSV, or TXT invoice.');
+  throw new Error('Unsupported file type. Use a PDF, PNG, JPG, WEBP, CSV, or TXT invoice.');
 }

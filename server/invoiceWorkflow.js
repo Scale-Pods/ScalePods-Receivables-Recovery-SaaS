@@ -10,6 +10,7 @@ import {
 import { convertAmountWithRates, fetchLiveRates } from './fxRates.js';
 import { loadAiCredentials } from './aiCredentials.js';
 import { requestModelText } from './aiProvider.js';
+import { validateEmailFormat, validatePhoneNumber } from '../src/lib/contactValidation.mjs';
 
 const DRAFT_TTL_MS = 30 * 60 * 1000;
 // Serverless platforms (e.g. Vercel) cap request bodies at ~4.5 MB. Base64
@@ -489,7 +490,7 @@ function parseModelJson(text) {
     const first = cleaned.indexOf('{');
     const last = cleaned.lastIndexOf('}');
     if (first >= 0 && last > first) return JSON.parse(cleaned.slice(first, last + 1));
-    throw new Error('Anthropic did not return valid JSON for this invoice.');
+    throw new Error('The AI model did not return readable invoice data (JSON). Try a clearer file or re-run extraction.');
   }
 }
 
@@ -797,7 +798,7 @@ export function generateSchedule(sequence, startDate) {
 
 function duplicateAccountScopes(context) {
   const uid = asText(context?.customer_uid ?? context?.customerUid ?? context?.userId ?? context?.clientId);
-  const email = asText(context?.userEmail)
+  const email = (asText(context?.userEmail) || '')
     .toLowerCase()
     .trim();
 
@@ -821,7 +822,9 @@ async function runDuplicateLookup(supabase, extracted, context, strict) {
   for (const scope of scopes) {
     let query = supabase
       .from('recovery_outreach')
-      .select('id,bill_no,gstin,customer_uid,customer_email')
+      .select(
+        'id,bill_no,gstin,party_name,overdue_amount,currency,transaction_date,oldest_due_date,status,email,phone,customer_uid,customer_email'
+      )
       .eq('bill_no', billNo)
       .eq(scope.column, scope.value);
     if (gstin) query = query.eq('gstin', gstin);
@@ -836,6 +839,26 @@ async function runDuplicateLookup(supabase, extracted, context, strict) {
   }
 
   return null;
+}
+
+export function formatDuplicateEscalationValue(duplicate, extracted) {
+  const billNo = asText(duplicate?.bill_no || extracted?.bill_no) || 'Unknown';
+  const ref = duplicate?.id !== undefined && duplicate?.id !== null ? ` [ref:${duplicate.id}]` : '';
+  return `Duplicate invoice review — #${billNo} matches an existing invoice${ref}`;
+}
+
+export function formatDuplicateSummary(duplicate) {
+  if (!duplicate) return null;
+  return {
+    id: duplicate.id,
+    bill_no: duplicate.bill_no || null,
+    gstin: duplicate.gstin || null,
+    party_name: duplicate.party_name || null,
+    overdue_amount: duplicate.overdue_amount ?? null,
+    currency: duplicate.currency || null,
+    due_date: duplicate.oldest_due_date || duplicate.transaction_date || null,
+    status: duplicate.status || null,
+  };
 }
 
 export async function findDuplicate(supabase, extracted, context) {
@@ -1014,6 +1037,7 @@ export function buildRecoveryRow({
   schedule,
   risk,
   startDate: explicitStartDate,
+  duplicate = null,
 }) {
   const first = schedule.firstStep;
   const amount = Number(extracted.overdue_amount || 0);
@@ -1049,7 +1073,15 @@ export function buildRecoveryRow({
     current_stage: first?.stage || extracted.current_stage || 'Friendly',
     next_action: first?.headline || extracted.next_action || 'Day 1 Friendly Reminder',
     next_action_date: first?.scheduled_date || startDate,
-    status: 'Active',
+    ...(duplicate
+      ? {
+          status: 'Paused',
+          pause_reason: 'Pending duplicate review in Approvals',
+          Escalation: formatDuplicateEscalationValue(duplicate, extracted),
+        }
+      : {
+          status: 'Active',
+        }),
     dispute: extracted.dispute || 'no',
     founder_review: extracted.founder_review || 'no',
     cycle_started_date: startDate,
@@ -1198,7 +1230,7 @@ async function handleExtract(req, res, env) {
       recommended_sequence: risk.recommended_sequence,
       risk_reason: risk.risk_reason,
     },
-    duplicate: duplicate ? { id: duplicate.id, bill_no: duplicate.bill_no, gstin: duplicate.gstin } : null,
+    duplicate: formatDuplicateSummary(duplicate),
     schedule_preview: {
       start_date: previewStartDate,
       next_action: previewSchedule.firstStep?.headline || null,
@@ -1219,21 +1251,23 @@ async function handleApprove(req, res, env) {
   // approval preview wins over both.
   const baseExtracted = normalizeExtracted(draft.extracted, draft.context);
   const extracted = normalizeExtracted({ ...baseExtracted, ...(body.edits || {}) }, {});
+  if (!extracted.bill_no) {
+    throw new Error('Invoice number (bill_no) is required before approval.');
+  }
   if (!extracted.email || !extracted.phone) {
     throw new Error('Customer email and phone are required before approval.');
+  }
+  const emailCheck = validateEmailFormat(extracted.email);
+  if (!emailCheck.isValid) {
+    throw new Error(emailCheck.error || 'Customer email format is invalid.');
+  }
+  const phoneCheck = validatePhoneNumber(extracted.phone);
+  if (!phoneCheck.isValid) {
+    throw new Error(phoneCheck.error || 'Customer phone number format is invalid.');
   }
   const supabase = getSupabaseClient(env);
 
   const duplicate = await findDuplicateStrict(supabase, extracted, draft.context);
-  if (duplicate) {
-    return sendJson(res, 200, {
-      success: false,
-      inserted: false,
-      duplicate: true,
-      message: `Invoice ${extracted.bill_no || ''} already exists${duplicate.id ? ` (row ${duplicate.id})` : ''}. No new row was created.`,
-      extracted,
-    });
-  }
 
   const savedSequenceInfo = await loadSequence(supabase, draft.context, draft.fallbackSequence);
   const overrideSequence = Array.isArray(body.sequence) && body.sequence.length > 0
@@ -1297,6 +1331,7 @@ async function handleApprove(req, res, env) {
     schedule,
     risk,
     startDate: effectiveStartDate,
+    duplicate,
   });
 
   const payload = { ...row };
@@ -1309,17 +1344,7 @@ async function handleApprove(req, res, env) {
     error = resInsert.error;
     if (!error) break;
 
-    const msg = String(error.message || '');
-    const isMissingCol =
-      error.code === 'PGRST204' ||
-      error.code === '42703' ||
-      msg.toLowerCase().includes('column');
-    if (!isMissingCol) break;
-
-    const match =
-      msg.match(/Could not find the '([^']+)' column/i) ||
-      msg.match(/column "([^"]+)"/i);
-    const missingCol = match?.[1];
+    const missingCol = extractMissingColumnName(error);
     if (missingCol && missingCol in payload) {
       delete payload[missingCol];
       continue;
@@ -1338,7 +1363,8 @@ async function handleApprove(req, res, env) {
   return sendJson(res, 200, {
     success: true,
     inserted: true,
-    duplicate: false,
+    duplicate: Boolean(duplicate),
+    duplicate_of: formatDuplicateSummary(duplicate),
     row: data,
     extracted,
     start_date: effectiveStartDate,
@@ -1348,6 +1374,166 @@ async function handleApprove(req, res, env) {
     sequence_source: sequenceInfo.source,
     pre_due_skipped: preDueSkipped,
   });
+}
+
+function extractMissingColumnName(error) {
+  if (!error) return null;
+  const msg = String(error.message || '');
+  const isMissingCol =
+    error.code === 'PGRST204' ||
+    error.code === '42703' ||
+    msg.toLowerCase().includes('column');
+  if (!isMissingCol) return null;
+
+  const match =
+    msg.match(/Could not find the '([^']+)' column/i) ||
+    msg.match(/column "([^"]+)"/i);
+  return match?.[1] || null;
+}
+
+async function updateScopedRecoveryRow(supabase, rowId, initialPatch, scopes) {
+  for (const scope of scopes) {
+    const payload = { ...initialPatch };
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const { data, error } = await supabase
+        .from('recovery_outreach')
+        .update(payload)
+        .eq('id', rowId)
+        .eq(scope.column, scope.value)
+        .select('*');
+      if (!error) {
+        if (Array.isArray(data) && data.length > 0) return data[0];
+        break;
+      }
+      const missingCol = extractMissingColumnName(error);
+      if (missingCol && missingCol in payload) {
+        delete payload[missingCol];
+        continue;
+      }
+      throw new Error(`Failed to update invoice row: ${error.message}`);
+    }
+  }
+  return null;
+}
+
+async function deleteScopedRecoveryRow(supabase, rowId, scopes) {
+  for (const scope of scopes) {
+    const { data, error } = await supabase
+      .from('recovery_outreach')
+      .delete()
+      .eq('id', rowId)
+      .eq(scope.column, scope.value)
+      .select('id');
+    if (error) {
+      throw new Error(`Failed to remove duplicate invoice row: ${error.message}`);
+    }
+    if (Array.isArray(data) && data.length > 0) return data[0];
+  }
+  return null;
+}
+
+const DUPLICATE_DECISIONS = new Set(['keep_both', 'keep_new', 'keep_existing']);
+
+export async function resolveDuplicateAction(
+  supabase,
+  { newInvoiceId, existingInvoiceId = null, decision, context = {} }
+) {
+  if (!DUPLICATE_DECISIONS.has(decision)) {
+    throw new Error('decision must be one of keep_both, keep_new, or keep_existing.');
+  }
+  const cleanNewId = asText(newInvoiceId);
+  const cleanExistingId = asText(existingInvoiceId);
+  if (!cleanNewId) {
+    throw new Error('newInvoiceId is required.');
+  }
+
+  const scopes = duplicateAccountScopes(context);
+  if (!scopes.length) {
+    throw new Error('Account identity is required to resolve duplicates.');
+  }
+
+  if (decision === 'keep_both') {
+    const activatedRow = await updateScopedRecoveryRow(
+      supabase,
+      cleanNewId,
+      {
+        status: 'Active',
+        pause_until: null,
+        pause_reason: null,
+        Escalation: null,
+        updated_at: new Date().toISOString(),
+      },
+      scopes
+    );
+    if (!activatedRow) {
+      throw new Error('Could not find the uploaded duplicate invoice for this account.');
+    }
+    return {
+      success: true,
+      decision,
+      keptIds: [cleanNewId, ...(cleanExistingId && cleanExistingId !== cleanNewId ? [cleanExistingId] : [])],
+      removedIds: [],
+      row: activatedRow,
+    };
+  }
+
+  if (decision === 'keep_new') {
+    const activatedRow = await updateScopedRecoveryRow(
+      supabase,
+      cleanNewId,
+      {
+        status: 'Active',
+        pause_until: null,
+        pause_reason: null,
+        Escalation: null,
+        updated_at: new Date().toISOString(),
+      },
+      scopes
+    );
+    if (!activatedRow) {
+      throw new Error('Could not find the uploaded duplicate invoice for this account.');
+    }
+    const removedIds = [];
+    if (cleanExistingId && cleanExistingId !== cleanNewId) {
+      const deleted = await deleteScopedRecoveryRow(supabase, cleanExistingId, scopes);
+      if (deleted) removedIds.push(cleanExistingId);
+    }
+    return {
+      success: true,
+      decision,
+      keptIds: [cleanNewId],
+      removedIds,
+      row: activatedRow,
+    };
+  }
+
+  // decision === 'keep_existing'
+  const deleted = await deleteScopedRecoveryRow(supabase, cleanNewId, scopes);
+  if (!deleted) {
+    throw new Error('Could not find the uploaded duplicate invoice to remove for this account.');
+  }
+  return {
+    success: true,
+    decision,
+    keptIds: cleanExistingId && cleanExistingId !== cleanNewId ? [cleanExistingId] : [],
+    removedIds: [cleanNewId],
+    row: null,
+  };
+}
+
+async function handleResolveDuplicate(req, res, env) {
+  const body = await readJsonBody(req);
+  const supabase = getSupabaseClient(env);
+  const result = await resolveDuplicateAction(supabase, {
+    newInvoiceId: body.newInvoiceId,
+    existingInvoiceId: body.existingInvoiceId ?? null,
+    decision: body.decision,
+    context: {
+      customer_uid: body.customer_uid ?? body.customerUid ?? body.userId,
+      userEmail: body.userEmail,
+    },
+  });
+  return sendJson(res, 200, result);
 }
 
 async function handleSequenceSave(req, res, env) {
@@ -1401,6 +1587,7 @@ export function createInvoiceWorkflowHandler(action) {
       if (action === 'extract') return await handleExtract(req, res, env);
       if (action === 'approve') return await handleApprove(req, res, env);
       if (action === 'sequence') return await handleSequenceSave(req, res, env);
+      if (action === 'resolve-duplicate') return await handleResolveDuplicate(req, res, env);
       return sendJson(res, 404, { success: false, message: 'Unknown workflow action' });
     } catch (error) {
       console.error(`Invoice workflow (${action}) error:`, error);

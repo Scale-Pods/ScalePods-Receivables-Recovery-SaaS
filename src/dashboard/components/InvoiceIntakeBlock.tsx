@@ -22,6 +22,7 @@ import {
   Trash2,
   RotateCcw,
   Activity,
+  ArrowLeft,
   ArrowRight,
   KeyRound,
   ShieldCheck
@@ -94,6 +95,8 @@ import {
   needsStartTodayConfirmation,
   type RecoveryChannel,
 } from '../../lib/recoverySchedule';
+import { findMatchingDuplicateInvoice } from '../../lib/dashboardDb';
+import { validateEmailFormat, validatePhoneNumber } from '../../lib/contactValidation.mjs';
 import { InvoiceDocumentViewer } from './InvoiceDocumentViewer';
 import AiLoader from '@/components/ui/ai-loader';
 import '../intake.css';
@@ -101,7 +104,8 @@ import '../intake.css';
 interface InvoiceIntakeBlockProps {
   planTier: PlanTier;
   currentUser?: UserAccount | null;
-  onAddInvoice: (newInvoice: Partial<Invoice>) => void;
+  existingInvoices?: Invoice[];
+  onAddInvoice: (newInvoice: Partial<Invoice>) => void | Promise<void>;
   onInvoiceApproved?: (result: InvoiceApprovalResult) => void | Promise<void>;
   onUpgradePrompt: (tier: PlanTier) => void;
   quota?: QuotaUsage;
@@ -261,6 +265,7 @@ function resolvePreviewSequenceSteps(
 export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   planTier,
   currentUser,
+  existingInvoices = [],
   onAddInvoice,
   onInvoiceApproved,
   onUpgradePrompt,
@@ -650,8 +655,19 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   }, [dueDatePickerOpen]);
 
   // Accept one or many invoice files in the same Smart Invoice Intake tab.
+  const isSupportedUploadFile = (file: File) => {
+    const type = file.type.toLowerCase();
+    return (
+      type === 'application/pdf' ||
+      type.startsWith('image/') ||
+      type.startsWith('text/') ||
+      /\.(pdf|png|jpe?g|webp|csv|txt)$/i.test(file.name)
+    );
+  };
+
   const handleFilesPicked = (files: FileList | File[]) => {
     const list = Array.from(files);
+    if (fileInputRef.current) fileInputRef.current.value = '';
     if (!list.length) return;
 
     if (aiLocked) {
@@ -659,18 +675,33 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       return;
     }
 
-    // Files are downscaled/re-encoded during scanning. Only reject files that
-    // would be unreasonable to decode in the browser at all.
-    const oversized = list.filter((file) => file.size > MAX_RAW_UPLOAD_BYTES);
-    if (oversized.length) {
-      setUploadError(
-        `${oversized.length} file(s) exceed the ${formatFileSizeLabel(MAX_RAW_UPLOAD_BYTES)} upload limit: ${oversized.map((file) => file.name).join(', ')}.`
-      );
+    const rejectedReasons: string[] = [];
+    const accepted: File[] = [];
+
+    for (const file of list) {
+      if (!isSupportedUploadFile(file)) {
+        rejectedReasons.push(`${file.name}: unsupported format (use PDF, PNG, JPG, WEBP, CSV, or TXT)`);
+        continue;
+      }
+      if (file.size === 0) {
+        rejectedReasons.push(`${file.name}: file is empty (0 bytes)`);
+        continue;
+      }
+      if (file.size > MAX_RAW_UPLOAD_BYTES) {
+        rejectedReasons.push(
+          `${file.name}: exceeds the ${formatFileSizeLabel(MAX_RAW_UPLOAD_BYTES)} size limit`
+        );
+        continue;
+      }
+      accepted.push(file);
+    }
+
+    if (rejectedReasons.length) {
+      setUploadError(`Cannot upload ${rejectedReasons.join(' · ')}`);
     } else {
       setUploadError(null);
     }
 
-    const accepted = list.filter((file) => file.size <= MAX_RAW_UPLOAD_BYTES);
     if (!accepted.length) return;
 
     const items: BatchItem[] = accepted.map((file) => ({
@@ -698,12 +729,13 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
         .then((buf) => {
           const text = new TextDecoder('utf-8', { fatal: false }).decode(buf);
           const emailMatch = text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
-          const phoneMatch = text.match(/(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}\b/);
+          const phoneMatch = text.match(/(?:\+[1-9]\d{0,2}[\s.-]?)?(?:\(?\d{2,4}\)?[\s.-]?){2,4}\d{3,4}/);
+          const sniffedPhone = phoneMatch?.[0] && validatePhoneNumber(phoneMatch[0]).isValid ? phoneMatch[0].trim() : '';
           commitBatch(batchRef.current.map((entry) => entry.id === item.id ? {
             ...entry,
             documentText: text.slice(0, 20000),
             email: emailMatch?.[0] || entry.email,
-            phone: phoneMatch?.[0] || entry.phone,
+            phone: sniffedPhone || entry.phone,
           } : entry));
         })
         .catch(() => {
@@ -822,10 +854,35 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   ): Promise<boolean> => {
     if (!preview.draftToken || approvingRef.current) return false;
 
-    if (!preview.customerEmail?.trim() || !preview.customerPhone?.trim()) {
-      setUploadError('Add the highlighted email and phone before approving this invoice.');
-      if (!preview.customerEmail?.trim()) emailFieldRef.current?.focus();
-      else phoneFieldRef.current?.focus();
+    if (!preview.invoiceNumber?.trim()) {
+      setUploadError('Add the highlighted invoice number before approving this invoice.');
+      invoiceFieldRef.current?.focus();
+      return false;
+    }
+
+    if (!preview.customerEmail?.trim()) {
+      setUploadError('Add the highlighted email before approving this invoice.');
+      emailFieldRef.current?.focus();
+      return false;
+    }
+
+    const emailCheck = validateEmailFormat(preview.customerEmail);
+    if (!emailCheck.isValid) {
+      setUploadError(emailCheck.error || 'Enter a valid email address before approving this invoice.');
+      emailFieldRef.current?.focus();
+      return false;
+    }
+
+    if (!preview.customerPhone?.trim()) {
+      setUploadError('Add the highlighted phone number before approving this invoice.');
+      phoneFieldRef.current?.focus();
+      return false;
+    }
+
+    const phoneCheck = validatePhoneNumber(preview.customerPhone);
+    if (!phoneCheck.isValid) {
+      setUploadError(phoneCheck.error || 'Enter a valid phone number before approving this invoice.');
+      phoneFieldRef.current?.focus();
       return false;
     }
 
@@ -1100,6 +1157,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
 
     let duplicateCount = 0;
     let failureCount = 0;
+    const failureDetails: string[] = [];
 
     for (const item of queue) {
       updateAuditActivity({
@@ -1149,23 +1207,31 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
         if (err?.code === 'AI_NOT_CONFIGURED' || err?.status === 428) {
           // Keep the file queued so it can be extracted right after the user
           // connects a provider and key.
+          const setupMessage =
+            err?.message || 'Connect an AI provider (model + API key) in Configure Channels before uploading invoices.';
           updateBatchItem(item.id, { status: 'queued', error: null });
-          requestAiSetup(err?.message);
+          setUploadError(setupMessage);
+          requestAiSetup(setupMessage);
           break;
         }
+        const reason = err?.message || 'Extraction failed for this file.';
         failureCount += 1;
+        failureDetails.push(`${item.fileName}: ${reason}`);
         updateBatchItem(item.id, {
           status: 'error',
-          error: err?.message || 'Extraction failed for this file.',
+          error: reason,
         });
       }
     }
 
-    if (duplicateCount) {
+    if (failureCount > 0) {
+      setUploadError(
+        failureCount === 1
+          ? `Extraction failed — ${failureDetails[0]}`
+          : `${failureCount} files failed extraction: ${failureDetails.slice(0, 2).join(' · ')}${failureCount > 2 ? ` (+${failureCount - 2} more)` : ''}`
+      );
+    } else if (duplicateCount) {
       setUploadError(`${duplicateCount} invoice(s) look like duplicates — review them before approving.`);
-    }
-    if (failureCount) {
-      setUploadError(`${failureCount} file(s) could not be extracted. Remove them or try again.`);
     }
 
     await stopExtractionAnimation();
@@ -1397,6 +1463,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   const accountCurrency = getCurrencyCode(currentUser?.currency, 'INR');
   const accountCurrencySymbol = getCurrencySymbol(accountCurrency, '₹');
   const [manualInvoiceNo, setManualInvoiceNo] = useState('');
+  const [manualGstin, setManualGstin] = useState('');
   const [manualCompany, setManualCompany] = useState('');
   const [manualEmail, setManualEmail] = useState('');
   const [manualPhone, setManualPhone] = useState('');
@@ -1405,6 +1472,27 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   const [isManualCurrencyValid, setIsManualCurrencyValid] = useState(true);
   const [manualDueDate, setManualDueDate] = useState('2024-10-15');
   const [manualSequenceOverride, setManualSequenceOverride] = useState<SequencePresetId | null>(null);
+  const [manualError, setManualError] = useState<string | null>(null);
+  const [isSubmittingManual, setIsSubmittingManual] = useState(false);
+  const manualInvoiceFieldRef = useRef<HTMLInputElement | null>(null);
+  const manualGstinFieldRef = useRef<HTMLInputElement | null>(null);
+  const manualEmailFieldRef = useRef<HTMLInputElement | null>(null);
+  const manualPhoneFieldRef = useRef<HTMLInputElement | null>(null);
+
+  const manualDuplicateMatch = useMemo(
+    () => findMatchingDuplicateInvoice(existingInvoices, manualInvoiceNo, manualGstin),
+    [existingInvoices, manualInvoiceNo, manualGstin]
+  );
+
+  const manualEmailError = useMemo(
+    () => (manualEmail.trim() ? validateEmailFormat(manualEmail).error || null : null),
+    [manualEmail]
+  );
+
+  const manualPhoneError = useMemo(
+    () => (manualPhone.trim() ? validatePhoneNumber(manualPhone).error || null : null),
+    [manualPhone]
+  );
 
   useEffect(() => {
     setManualCurrency(accountCurrency);
@@ -1425,77 +1513,133 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
         due_date: manualDueDate,
         overdue_amount: manualAmount,
         currency_code: manualCurrency,
+        gstin: manualGstin.trim() || null,
         email: manualEmail || null,
         phone: manualPhone || null,
       }),
-    [manualDueDate, manualAmount, manualCurrency, manualEmail, manualPhone]
+    [manualDueDate, manualAmount, manualCurrency, manualGstin, manualEmail, manualPhone]
   );
 
   const handleEnrollManual = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!manualCompany || !manualInvoiceNo || !isManualCurrencyValid) return;
+    if (isSubmittingManual) return;
+    setManualError(null);
+
+    if (!manualInvoiceNo.trim()) {
+      setManualError('Add the invoice number before adding this invoice.');
+      manualInvoiceFieldRef.current?.focus();
+      return;
+    }
+
+    if (!manualCompany.trim()) {
+      setManualError('Add the customer or company name before adding this invoice.');
+      return;
+    }
+
+    if (manualEmail.trim()) {
+      const emailCheck = validateEmailFormat(manualEmail);
+      if (!emailCheck.isValid) {
+        setManualError(emailCheck.error || 'Enter a valid email address.');
+        manualEmailFieldRef.current?.focus();
+        return;
+      }
+    }
+
+    if (manualPhone.trim()) {
+      const phoneCheck = validatePhoneNumber(manualPhone);
+      if (!phoneCheck.isValid) {
+        setManualError(phoneCheck.error || 'Enter a valid phone number.');
+        manualPhoneFieldRef.current?.focus();
+        return;
+      }
+    }
+
+    if (!isManualCurrencyValid) {
+      setManualError('Select a valid currency before adding this invoice.');
+      return;
+    }
+
+    if (!Number.isFinite(Number(manualAmount)) || Number(manualAmount) <= 0) {
+      setManualError('Enter a valid amount greater than 0.');
+      return;
+    }
+
+    if (!manualDueDate) {
+      setManualError('Select a due date before adding this invoice.');
+      return;
+    }
 
     if (quota?.isInvoiceLimitReached) {
-      setUploadError(`Monthly quota of ${quota.invoiceLimit} invoices reached for ${planTier.toUpperCase()} tier. Please upgrade your plan to continue.`);
+      const msg = `Monthly quota of ${quota.invoiceLimit} invoices reached for ${planTier.toUpperCase()} tier. Please upgrade your plan to continue.`;
+      setManualError(msg);
+      setUploadError(msg);
       if (onUpgradePrompt) {
         onUpgradePrompt(planTier === 'free' ? 'basic' : 'growth');
       }
       return;
     }
 
-    let finalAmount = Number(manualAmount);
-    const rawOriginalAmount = Number(manualAmount);
-    const chosenCode = getCurrencyCode(manualCurrency, accountCurrency);
-    let convertedMeta: {
-      originalAmount?: number;
-      originalCurrency?: string;
-      originalCurrencyCode?: string;
-      fxRate?: number;
-    } = {
-      originalAmount: rawOriginalAmount,
-      originalCurrency: getCurrencySymbol(chosenCode, chosenCode),
-      originalCurrencyCode: chosenCode,
-    };
+    setIsSubmittingManual(true);
+    try {
+      let finalAmount = Number(manualAmount);
+      const rawOriginalAmount = Number(manualAmount);
+      const chosenCode = getCurrencyCode(manualCurrency, accountCurrency);
+      let convertedMeta: {
+        originalAmount?: number;
+        originalCurrency?: string;
+        originalCurrencyCode?: string;
+        fxRate?: number;
+      } = {
+        originalAmount: rawOriginalAmount,
+        originalCurrency: getCurrencySymbol(chosenCode, chosenCode),
+        originalCurrencyCode: chosenCode,
+      };
 
-    if (chosenCode !== accountCurrency) {
-      const snapshot = await fetchLiveExchangeRates();
-      const conv = convertCurrencyAmount(finalAmount, chosenCode, accountCurrency, snapshot.rates);
-      if (conv.converted) {
-        finalAmount = conv.amount;
-        convertedMeta.fxRate = conv.rate;
+      if (chosenCode !== accountCurrency) {
+        const snapshot = await fetchLiveExchangeRates();
+        const conv = convertCurrencyAmount(finalAmount, chosenCode, accountCurrency, snapshot.rates);
+        if (conv.converted) {
+          finalAmount = conv.amount;
+          convertedMeta.fxRate = conv.rate;
+        }
       }
+
+      const bucket = getManualBucket(manualDueDate);
+      const cadence: CadenceIntensity = manualSequenceOverride || manualRiskPreview.recommended_sequence;
+
+      await onAddInvoice({
+        invoiceNumber: manualInvoiceNo.trim(),
+        ...(manualGstin.trim() ? { gstin: manualGstin.trim() } : {}),
+        customerCompany: manualCompany.trim(),
+        customerName: manualCompany.trim() || 'Accounts Payable',
+        customerEmail: manualEmail.trim(),
+        customerPhone: manualPhone.trim(),
+        amount: finalAmount,
+        currency: accountCurrencySymbol,
+        ...convertedMeta,
+        dueDate: manualDueDate,
+        daysOverdue: manualRiskPreview.overdue_days,
+        bucket: bucket,
+        riskScore: manualRiskPreview.risk_score,
+        riskTier: manualRiskPreview.risk_tier,
+        riskReason: manualRiskPreview.risk_reason,
+        cadence: cadence,
+        status: 'active',
+        currentStage: bucket === 'early' ? 'Friendly' : 'Firm',
+      });
+
+      setManualInvoiceNo('');
+      setManualGstin('');
+      setManualCompany('');
+      setManualEmail('');
+      setManualPhone('');
+      setManualAmount(50000);
+      setManualCurrency(accountCurrency);
+      setManualSequenceOverride(null);
+      setManualError(null);
+    } finally {
+      setIsSubmittingManual(false);
     }
-
-    const bucket = getManualBucket(manualDueDate);
-    const cadence: CadenceIntensity = manualSequenceOverride || manualRiskPreview.recommended_sequence;
-
-    onAddInvoice({
-      invoiceNumber: manualInvoiceNo,
-      customerCompany: manualCompany,
-      customerName: manualCompany || 'Accounts Payable',
-      customerEmail: manualEmail || 'ap@' + manualCompany.toLowerCase().replace(/[^a-z]/g, '') + '.in',
-      customerPhone: manualPhone || '+91 98000 00000',
-      amount: finalAmount,
-      currency: accountCurrencySymbol,
-      ...convertedMeta,
-      dueDate: manualDueDate,
-      daysOverdue: manualRiskPreview.overdue_days,
-      bucket: bucket,
-      riskScore: manualRiskPreview.risk_score,
-      riskTier: manualRiskPreview.risk_tier,
-      riskReason: manualRiskPreview.risk_reason,
-      cadence: cadence,
-      status: 'active',
-      currentStage: bucket === 'early' ? 'Friendly' : 'Firm',
-    });
-
-    setManualInvoiceNo('');
-    setManualCompany('');
-    setManualEmail('');
-    setManualPhone('');
-    setManualAmount(50000);
-    setManualCurrency(accountCurrency);
-    setManualSequenceOverride(null);
   };
 
   const renderExtractField = (config: {
@@ -1507,16 +1651,19 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     mono?: boolean;
     conflict?: boolean;
     missing?: boolean;
+    invalidText?: string | null;
     inputRef?: React.Ref<HTMLInputElement>;
     prefix?: string;
   }) => {
     const isEmpty = config.value === null || config.value === '';
+    const hasInvalid = Boolean(config.invalidText);
 
     return (
-      <label className={`intake-field ${config.mono ? 'is-mono' : ''} ${isEmpty ? 'is-empty' : ''} ${config.conflict ? 'is-conflict' : ''} ${config.missing ? 'is-missing' : ''}`}>
+      <label className={`intake-field ${config.mono ? 'is-mono' : ''} ${isEmpty ? 'is-empty' : ''} ${config.conflict || hasInvalid ? 'is-conflict' : ''} ${config.missing ? 'is-missing' : ''}`}>
         <span className="intake-field-label">
           {config.label}
           {config.conflict && <span className="intake-conflict-badge">Duplicate</span>}
+          {!config.conflict && hasInvalid && <span className="intake-invalid-badge">Invalid</span>}
           {config.missing && <span className="intake-missing-badge">Required</span>}
         </span>
         <span className="intake-field-control">
@@ -1529,6 +1676,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
             onChange={config.onChange}
           />
         </span>
+        {config.invalidText && <span className="intake-field-error">{config.invalidText}</span>}
       </label>
     );
   };
@@ -1541,23 +1689,59 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
 
     return (
       <div className="intake-panel document-panel flex flex-col h-full min-h-0 overflow-hidden">
-        <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 border-b border-slate-200 dark:border-white/[0.08] shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 bg-purple-600 text-white">
+        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-200 dark:border-white/[0.08] shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={resetUploadState}
+              disabled={isScanning || isApproving}
+              title="Back to upload page to choose or replace files"
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold text-zinc-700 dark:text-zinc-200 border border-slate-200 dark:border-zinc-700 bg-white/80 dark:bg-zinc-900 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back</span>
+            </button>
+            <div className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 bg-purple-600 text-white">
               <FileText className="w-4 h-4" />
             </div>
             <div className="min-w-0">
               <div className="text-xs font-semibold text-zinc-900 dark:text-white truncate">
                 {batch.length > 1 ? `${batch.length} invoices · ${uploadedFileName}` : (uploadedFileName || 'Uploaded invoice')}
               </div>
-              <div className="text-[10px] text-zinc-500 dark:text-zinc-400 font-mono">
+              <div className="text-[10px] text-zinc-500 dark:text-zinc-400 font-mono truncate">
                 {uploadedFileSize} • {isScanning
                   ? pendingCount > 0
                     ? `AI extraction · ${readyCount}/${batch.length} ready`
                     : 'AI extraction in progress'
-                  : 'Uploaded document'}
+                  : activeItem?.status === 'error'
+                    ? 'Extraction failed'
+                    : 'Uploaded document'}
               </div>
             </div>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={isScanning || isApproving}
+              title="Add another invoice file"
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold text-zinc-700 dark:text-zinc-300 border border-slate-200 dark:border-zinc-700 bg-white/80 dark:bg-zinc-900 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Add</span>
+            </button>
+            {batch.length > 1 && activeItem && (
+              <button
+                type="button"
+                onClick={() => removeBatchItem(activeItem.id)}
+                disabled={isScanning || isApproving}
+                title="Remove this file"
+                className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-600 dark:text-zinc-400 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -1732,7 +1916,9 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
         </div>
       </div>
 
-      {activeTab === 'smart_upload' && uploadError && !scannedResult?.isDuplicate && (
+      {activeTab === 'smart_upload' &&
+        uploadError &&
+        !(scannedResult?.isDuplicate && Boolean(scannedResult?.invoiceNumber?.trim())) && (
         <div className="intake-inline-error">
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{uploadError}</span>
@@ -1746,6 +1932,17 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
             showSchedulePanel && !schedulePanelOpen ? 'schedule-collapsed' : ''
           }`}
         >
+          {/* Hidden real file input (kept mounted in both upload and review modes) */}
+          <input
+            type="file"
+            ref={fileInputRef}
+            multiple
+            accept=".pdf,.png,.jpg,.jpeg,.webp,.csv,.txt"
+            onChange={(e) => {
+              if (e.target.files) handleFilesPicked(e.target.files);
+            }}
+            className="hidden"
+          />
           {isScanning || batch.length > 0 ? (
             <div className="intake-workspace-pane document-pane">{renderUploadedDocument(isActiveItemProcessing)}</div>
           ) : (
@@ -1828,18 +2025,6 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                   <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
                     Invoice Documents (PDF, Image, CSV, TXT) <span className="text-purple-600 dark:text-purple-400 font-bold">*</span>
                   </label>
-                  
-                  {/* Hidden real file input */}
-                  <input
-                    type="file"
-                    ref={fileInputRef}
-                    multiple
-                    accept=".pdf,.png,.jpg,.jpeg,.webp,.csv,.txt"
-                    onChange={(e) => {
-                      if (e.target.files) handleFilesPicked(e.target.files);
-                    }}
-                    className="hidden"
-                  />
 
                   {/* Dropzone / Selected File Card */}
                   {!selectedFile ? (
@@ -1956,13 +2141,15 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                     ) : null}
                   </div>
 
-                  {showComparison && scannedResult?.isDuplicate && (
+                  {showComparison && scannedResult?.isDuplicate && Boolean(scannedResult.invoiceNumber?.trim()) && (
                     <div className="duplicate-alert" role="alert">
                       <span className="duplicate-alert-pulse" />
                       <AlertCircle className="w-4 h-4 shrink-0" />
                       <div className="duplicate-alert-content">
                         <div className="duplicate-alert-title">
-                          Duplicate Invoice Detected — Resolve Invoice # or GSTIN to enable approval
+                          {scannedResult.gstin?.trim()
+                            ? 'Duplicate Invoice Detected — Fix Invoice # or GSTIN, or approve to review in Approvals'
+                            : 'Duplicate Invoice # Detected — Update Invoice #, or approve to review in Approvals'}
                         </div>
                         {uploadError && <div className="duplicate-detail">{uploadError}</div>}
                       </div>
@@ -1974,13 +2161,15 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                         >
                           Fix Invoice #
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => gstinFieldRef.current?.focus()}
-                          className="duplicate-alert-btn"
-                        >
-                          Fix GSTIN
-                        </button>
+                        {scannedResult.gstin?.trim() && (
+                          <button
+                            type="button"
+                            onClick={() => gstinFieldRef.current?.focus()}
+                            className="duplicate-alert-btn"
+                          >
+                            Fix GSTIN
+                          </button>
+                        )}
                       </div>
                     </div>
                   )}
@@ -1995,20 +2184,47 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                 )}
 
                 {!isActiveItemProcessing && !scannedResult && activeItem?.status === 'error' && (
-                  <div className="flex-1 flex flex-col items-center justify-center text-center space-y-2 py-10 px-4">
-                    <AlertCircle className="w-8 h-8 mx-auto text-rose-500" />
-                    <div className="text-xs font-semibold text-zinc-800 dark:text-zinc-100">Extraction failed for this file</div>
-                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 max-w-xs">
-                      {activeItem.error || 'Try again or remove this file.'}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => void handleProcessUpload()}
-                      disabled={isScanning}
-                      className="px-3 py-1.5 rounded-lg text-[11px] font-semibold text-purple-700 dark:text-purple-300 border border-purple-500/30 bg-purple-500/[0.06] hover:bg-purple-500/[0.12] transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
-                    >
-                      Retry extraction
-                    </button>
+                  <div className="flex-1 flex flex-col items-center justify-center text-center space-y-3 py-8 px-4">
+                    <div className="w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-rose-600 dark:text-rose-400 flex items-center justify-center">
+                      <AlertCircle className="w-5 h-5" />
+                    </div>
+                    <div className="space-y-1 max-w-sm">
+                      <div className="text-xs font-bold text-zinc-900 dark:text-white">
+                        Upload or extraction failed
+                      </div>
+                      <div className="rounded-lg border border-rose-200 dark:border-rose-500/30 bg-rose-50/80 dark:bg-rose-500/10 px-3 py-2 text-[11px] font-medium text-rose-800 dark:text-rose-200 leading-relaxed break-words">
+                        {activeItem.error || 'Unknown error while reading or extracting this file.'}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={resetUploadState}
+                        disabled={isScanning}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold text-zinc-700 dark:text-zinc-200 border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                        <span>Back to upload</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleProcessUpload()}
+                        disabled={isScanning}
+                        className="px-3 py-1.5 rounded-lg text-[11px] font-semibold text-purple-700 dark:text-purple-300 border border-purple-500/30 bg-purple-500/[0.06] hover:bg-purple-500/[0.12] transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                      >
+                        Retry extraction
+                      </button>
+                      {batch.length > 1 && activeItem && (
+                        <button
+                          type="button"
+                          onClick={() => removeBatchItem(activeItem.id)}
+                          disabled={isScanning}
+                          className="px-3 py-1.5 rounded-lg text-[11px] font-semibold text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30 bg-rose-50/60 dark:bg-rose-500/10 hover:bg-rose-100 dark:hover:bg-rose-500/20 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                        >
+                          Remove file
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -2079,7 +2295,8 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                         placeholder: 'Add invoice number',
                         onChange: (e) => setScannedResult({ ...scannedResult, invoiceNumber: e.target.value.trim() || null }),
                         mono: true,
-                        conflict: scannedResult.isDuplicate,
+                        missing: !scannedResult.invoiceNumber?.trim(),
+                        conflict: Boolean(scannedResult.isDuplicate && scannedResult.invoiceNumber?.trim()),
                         inputRef: invoiceFieldRef,
                       })}
                       {renderExtractField({
@@ -2088,7 +2305,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                         placeholder: 'Add buyer GSTIN',
                         onChange: (e) => setScannedResult({ ...scannedResult, gstin: e.target.value.trim() || null }),
                         mono: true,
-                        conflict: scannedResult.isDuplicate,
+                        conflict: Boolean(scannedResult.isDuplicate && scannedResult.gstin?.trim()),
                         inputRef: gstinFieldRef,
                       })}
                       {renderExtractField({
@@ -2103,16 +2320,22 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                         placeholder: 'Add debtor email',
                         onChange: (e) => setScannedResult({ ...scannedResult, customerEmail: e.target.value.trim() || null }),
                         type: 'email',
-                        missing: !scannedResult.customerEmail,
+                        missing: !scannedResult.customerEmail?.trim(),
+                        invalidText: scannedResult.customerEmail?.trim()
+                          ? validateEmailFormat(scannedResult.customerEmail).error || null
+                          : null,
                         inputRef: emailFieldRef,
                       })}
                       {renderExtractField({
                         label: 'Phone',
                         value: scannedResult.customerPhone,
-                        placeholder: 'Add WhatsApp number',
-                        onChange: (e) => setScannedResult({ ...scannedResult, customerPhone: e.target.value.trim() || null }),
+                        placeholder: 'Add phone number with country code',
+                        onChange: (e) => setScannedResult({ ...scannedResult, customerPhone: e.target.value || null }),
                         type: 'tel',
-                        missing: !scannedResult.customerPhone,
+                        missing: !scannedResult.customerPhone?.trim(),
+                        invalidText: scannedResult.customerPhone?.trim()
+                          ? validatePhoneNumber(scannedResult.customerPhone).error || null
+                          : null,
                         inputRef: phoneFieldRef,
                       })}
                       <div className="intake-field">
@@ -2664,9 +2887,17 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                       </>
                     )}
                   </button>
-                  {(!scannedResult.customerEmail || !scannedResult.customerPhone) && (
+                  {(!scannedResult.invoiceNumber?.trim() ||
+                    !scannedResult.customerEmail?.trim() ||
+                    !scannedResult.customerPhone?.trim() ||
+                    !validateEmailFormat(scannedResult.customerEmail).isValid ||
+                    !validatePhoneNumber(scannedResult.customerPhone).isValid) && (
                     <p className="text-[10px] text-amber-600 dark:text-amber-400 text-center">
-                      Fill the highlighted email and phone before approving.
+                      {!scannedResult.invoiceNumber?.trim() ||
+                      !scannedResult.customerEmail?.trim() ||
+                      !scannedResult.customerPhone?.trim()
+                        ? 'Fill the highlighted required fields before approving.'
+                        : 'Fix the highlighted email or phone format before approving.'}
                     </p>
                   )}
                 </div>
@@ -2864,17 +3095,97 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
             <p className="text-xs text-zinc-500 dark:text-zinc-400">Ageing bucket and sequence are assigned automatically.</p>
           </div>
 
-          <form onSubmit={handleEnrollManual} className="space-y-3 text-xs">
+          {manualError && (
+            <div className="intake-inline-error">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{manualError}</span>
+            </div>
+          )}
+
+          {Boolean(manualInvoiceNo.trim() && manualDuplicateMatch) && (
+            <div className="duplicate-alert" role="alert">
+              <span className="duplicate-alert-pulse" />
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <div className="duplicate-alert-content">
+                <div className="duplicate-alert-title">
+                  {manualGstin.trim()
+                    ? 'Duplicate Invoice Detected — Fix Invoice # or GSTIN, or add to review in Approvals'
+                    : 'Duplicate Invoice # Detected — Update Invoice #, or add to review in Approvals'}
+                </div>
+                <div className="duplicate-detail">
+                  Matches existing invoice {manualDuplicateMatch?.invoiceNumber}
+                  {manualDuplicateMatch?.customerCompany ? ` (${manualDuplicateMatch.customerCompany})` : ''}. Adding it will send it to Approvals to keep both or remove one.
+                </div>
+              </div>
+              <div className="duplicate-alert-actions">
+                <button
+                  type="button"
+                  onClick={() => manualInvoiceFieldRef.current?.focus()}
+                  className="duplicate-alert-btn"
+                >
+                  Fix Invoice #
+                </button>
+                {manualGstin.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => manualGstinFieldRef.current?.focus()}
+                    className="duplicate-alert-btn"
+                  >
+                    Fix GSTIN
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          <form noValidate onSubmit={handleEnrollManual} className="space-y-3 text-xs">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-zinc-700 dark:text-zinc-300 font-mono mb-1">Invoice Number</label>
+                <label className="flex items-center gap-1.5 text-zinc-700 dark:text-zinc-300 font-mono mb-1">
+                  <span>Invoice Number</span>
+                  {!manualInvoiceNo.trim() && <span className="intake-missing-badge">Required</span>}
+                  {Boolean(manualInvoiceNo.trim() && manualDuplicateMatch) && (
+                    <span className="intake-conflict-badge">Duplicate</span>
+                  )}
+                </label>
                 <input
+                  ref={manualInvoiceFieldRef}
                   type="text"
                   required
                   placeholder="INV-2024-001"
                   value={manualInvoiceNo}
-                  onChange={(e) => setManualInvoiceNo(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white placeholder-zinc-400 dark:placeholder-zinc-600 focus:outline-none focus:border-zinc-400 dark:focus:border-zinc-600"
+                  onChange={(e) => {
+                    setManualInvoiceNo(e.target.value);
+                    if (manualError) setManualError(null);
+                  }}
+                  className={`w-full px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-900 border text-zinc-900 dark:text-white placeholder-zinc-400 dark:placeholder-zinc-600 focus:outline-none font-mono ${
+                    Boolean(manualInvoiceNo.trim() && manualDuplicateMatch)
+                      ? 'border-rose-400 dark:border-rose-500/70 focus:border-rose-500'
+                      : !manualInvoiceNo.trim()
+                        ? 'border-amber-400/80 dark:border-amber-500/60 focus:border-amber-500'
+                        : 'border-zinc-200 dark:border-zinc-800 focus:border-zinc-400 dark:focus:border-zinc-600'
+                  }`}
+                />
+              </div>
+
+              <div>
+                <label className="flex items-center gap-1.5 text-zinc-700 dark:text-zinc-300 font-mono mb-1">
+                  <span>GSTIN</span>
+                  {Boolean(manualGstin.trim() && manualDuplicateMatch) && (
+                    <span className="intake-conflict-badge">Duplicate</span>
+                  )}
+                </label>
+                <input
+                  ref={manualGstinFieldRef}
+                  type="text"
+                  placeholder="Optional buyer GSTIN"
+                  value={manualGstin}
+                  onChange={(e) => setManualGstin(e.target.value)}
+                  className={`w-full px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-900 border text-zinc-900 dark:text-white placeholder-zinc-400 dark:placeholder-zinc-600 focus:outline-none font-mono ${
+                    Boolean(manualGstin.trim() && manualDuplicateMatch)
+                      ? 'border-rose-400 dark:border-rose-500/70 focus:border-rose-500'
+                      : 'border-zinc-200 dark:border-zinc-800 focus:border-zinc-400 dark:focus:border-zinc-600'
+                  }`}
                 />
               </div>
 
@@ -2885,31 +3196,66 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                   required
                   placeholder="Company Name"
                   value={manualCompany}
-                  onChange={(e) => setManualCompany(e.target.value)}
+                  onChange={(e) => {
+                    setManualCompany(e.target.value);
+                    if (manualError) setManualError(null);
+                  }}
                   className="w-full px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white placeholder-zinc-400 dark:placeholder-zinc-600 focus:outline-none focus:border-zinc-400 dark:focus:border-zinc-600"
                 />
               </div>
 
               <div>
-                <label className="block text-zinc-700 dark:text-zinc-300 font-mono mb-1">Email</label>
+                <label className="flex items-center gap-1.5 text-zinc-700 dark:text-zinc-300 font-mono mb-1">
+                  <span>Email</span>
+                  {manualEmailError && <span className="intake-invalid-badge">Invalid</span>}
+                </label>
                 <input
+                  ref={manualEmailFieldRef}
                   type="email"
-                  placeholder="ap@company.com"
+                  placeholder="ap@company.com or name@gmail.com"
                   value={manualEmail}
-                  onChange={(e) => setManualEmail(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white placeholder-zinc-400 dark:placeholder-zinc-600 focus:outline-none focus:border-zinc-400 dark:focus:border-zinc-600"
+                  onChange={(e) => {
+                    setManualEmail(e.target.value);
+                    if (manualError) setManualError(null);
+                  }}
+                  className={`w-full px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-900 border text-zinc-900 dark:text-white placeholder-zinc-400 dark:placeholder-zinc-600 focus:outline-none ${
+                    manualEmailError
+                      ? 'border-rose-400 dark:border-rose-500/70 focus:border-rose-500'
+                      : 'border-zinc-200 dark:border-zinc-800 focus:border-zinc-400 dark:focus:border-zinc-600'
+                  }`}
                 />
+                {manualEmailError && (
+                  <p className="mt-1 text-[10px] font-medium text-rose-600 dark:text-rose-400">
+                    {manualEmailError}
+                  </p>
+                )}
               </div>
 
               <div>
-                <label className="block text-zinc-700 dark:text-zinc-300 font-mono mb-1">WhatsApp / Mobile (+91)</label>
+                <label className="flex items-center gap-1.5 text-zinc-700 dark:text-zinc-300 font-mono mb-1">
+                  <span>WhatsApp / Phone</span>
+                  {manualPhoneError && <span className="intake-invalid-badge">Invalid</span>}
+                </label>
                 <input
-                  type="text"
-                  placeholder="+91 98000 00000"
+                  ref={manualPhoneFieldRef}
+                  type="tel"
+                  placeholder="Phone with country code (e.g. +1 415 555 0100)"
                   value={manualPhone}
-                  onChange={(e) => setManualPhone(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white placeholder-zinc-400 dark:placeholder-zinc-600 focus:outline-none focus:border-zinc-400 dark:focus:border-zinc-600"
+                  onChange={(e) => {
+                    setManualPhone(e.target.value);
+                    if (manualError) setManualError(null);
+                  }}
+                  className={`w-full px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-900 border text-zinc-900 dark:text-white placeholder-zinc-400 dark:placeholder-zinc-600 focus:outline-none ${
+                    manualPhoneError
+                      ? 'border-rose-400 dark:border-rose-500/70 focus:border-rose-500'
+                      : 'border-zinc-200 dark:border-zinc-800 focus:border-zinc-400 dark:focus:border-zinc-600'
+                  }`}
                 />
+                {manualPhoneError && (
+                  <p className="mt-1 text-[10px] font-medium text-rose-600 dark:text-rose-400">
+                    {manualPhoneError}
+                  </p>
+                )}
               </div>
 
               <div>
@@ -3012,10 +3358,11 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
             <div className="pt-3 border-t border-zinc-200 dark:border-zinc-800 flex justify-end">
               <button
                 type="submit"
-                className="px-4 py-2 rounded-xl font-bold text-xs text-white bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-600 hover:opacity-95 shadow-md shadow-purple-600/30 transition-all flex items-center gap-1.5 cursor-pointer"
+                disabled={isSubmittingManual}
+                className="px-4 py-2 rounded-xl font-bold text-xs text-white bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-600 hover:opacity-95 shadow-md shadow-purple-600/30 transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Add Invoice</span>
+                <span>{isSubmittingManual ? 'Saving...' : 'Add Invoice'}</span>
               </button>
             </div>
           </form>

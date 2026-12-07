@@ -539,6 +539,7 @@ export function recoveryRowToInvoice(row: any, defaultCurrency = 'INR'): Invoice
   return {
     id: String(row.id),
     invoiceNumber,
+    ...(row.gstin ? { gstin: String(row.gstin).trim() } : {}),
     customerId: `cust-${row.id}`,
     customerName: partyName,
     customerEmail,
@@ -599,6 +600,7 @@ export function invoiceToRecoveryRow(
     party_name: inv.customerCompany || inv.customerName,
     email: inv.customerEmail,
     phone: inv.customerPhone,
+    gstin: inv.gstin || null,
     bill_no: inv.invoiceNumber,
     voucher_no: extraProps.voucher_no || `VCH-${inv.invoiceNumber}`,
     currency: currencyCode,
@@ -614,6 +616,9 @@ export function invoiceToRecoveryRow(
     next_action_date: inv.dueDate,
     status: inv.status === 'paid' ? 'Paid' : inv.status === 'paused' ? 'Paused' : 'Active',
     closed: inv.status === 'paid' ? 'yes' : 'no',
+    ...(inv.escalation ? { Escalation: inv.escalation } : {}),
+    ...(inv.pauseReason ? { pause_reason: inv.pauseReason } : {}),
+    ...(inv.pauseUntil ? { pause_until: inv.pauseUntil } : {}),
     transaction_date: inv.dueDate,
     oldest_due_date: inv.dueDate,
     max_overdue_days: String(inv.daysOverdue),
@@ -703,6 +708,163 @@ export function recoveryRowsToCustomers(invoices: Invoice[]): Record<string, Cus
   return map;
 }
 
+export function isDuplicateEscalation(escalation?: string | null): boolean {
+  return String(escalation || '').toLowerCase().includes('duplicate invoice');
+}
+
+export function parseDuplicateRefId(escalation?: string | null): string | null {
+  const match = String(escalation || '').match(/\[ref:([^\]]+)\]/i);
+  return match?.[1] ? String(match[1]).trim() : null;
+}
+
+export function stripDuplicateRefTag(escalation?: string | null): string {
+  return String(escalation || '').replace(/\s*\[ref:[^\]]+\]/gi, '').trim();
+}
+
+export function formatManualDuplicateEscalation(
+  billNo?: string | null,
+  existingId?: string | number | null
+): string {
+  const cleanBill = String(billNo || '').trim() || 'Unknown';
+  const ref = existingId !== undefined && existingId !== null ? ` [ref:${existingId}]` : '';
+  return `Duplicate invoice review — #${cleanBill} matches an existing invoice${ref}`;
+}
+
+export function findMatchingDuplicateInvoice(
+  invoices: Invoice[],
+  billNo?: string | null,
+  gstin?: string | null
+): Invoice | undefined {
+  const cleanBill = String(billNo || '').trim();
+  if (!cleanBill) return undefined;
+  const cleanGstin = String(gstin || '').trim();
+
+  const matches = invoices.filter((inv) => {
+    if ((inv.invoiceNumber || '').trim() !== cleanBill) return false;
+    if (cleanGstin) {
+      return (inv.gstin || '').trim() === cleanGstin;
+    }
+    return true;
+  });
+
+  if (matches.length === 0) return undefined;
+  return matches.find((inv) => !isDuplicateEscalation(inv.escalation)) || matches[0];
+}
+
+export interface DuplicateComparisonSnapshot {
+  id?: string;
+  invoiceNumber: string;
+  gstin?: string;
+  company: string;
+  amount: number;
+  currency?: string;
+  dueDate?: string;
+  status?: string;
+}
+
+export function buildDuplicateFocusItem(
+  newInv: Invoice,
+  allInvoices: Invoice[],
+  duplicateOfHint?: {
+    id?: string | number | null;
+    bill_no?: string | null;
+    gstin?: string | null;
+    party_name?: string | null;
+    overdue_amount?: number | string | null;
+    currency?: string | null;
+    due_date?: string | null;
+    status?: string | null;
+  } | null
+): FocusItem {
+  const refId =
+    (duplicateOfHint?.id !== undefined && duplicateOfHint?.id !== null
+      ? String(duplicateOfHint.id)
+      : null) || parseDuplicateRefId(newInv.escalation);
+
+  const normalizedBill = (newInv.invoiceNumber || '').trim();
+  const sameBillMatches = allInvoices.filter(
+    (candidate) =>
+      String(candidate.id) !== String(newInv.id) &&
+      (candidate.invoiceNumber || '').trim() === normalizedBill
+  );
+  const existingInv =
+    (refId
+      ? allInvoices.find(
+          (candidate) => String(candidate.id) === refId && String(candidate.id) !== String(newInv.id)
+        )
+      : undefined) ||
+    sameBillMatches.find((candidate) => !isDuplicateEscalation(candidate.escalation)) ||
+    sameBillMatches[0];
+
+  const existingSnapshot: DuplicateComparisonSnapshot | null = existingInv
+    ? {
+        id: existingInv.id,
+        invoiceNumber: existingInv.invoiceNumber,
+        ...(existingInv.gstin ? { gstin: existingInv.gstin } : {}),
+        company: existingInv.customerCompany,
+        amount: existingInv.amount,
+        currency: existingInv.currency,
+        dueDate: existingInv.dueDate,
+        status: existingInv.status,
+      }
+    : duplicateOfHint
+      ? {
+          ...(duplicateOfHint.id != null ? { id: String(duplicateOfHint.id) } : {}),
+          invoiceNumber: String(duplicateOfHint.bill_no || newInv.invoiceNumber),
+          ...(duplicateOfHint.gstin ? { gstin: String(duplicateOfHint.gstin) } : {}),
+          company: String(duplicateOfHint.party_name || newInv.customerCompany),
+          amount: Number(duplicateOfHint.overdue_amount ?? newInv.amount ?? 0),
+          ...(duplicateOfHint.currency ? { currency: getCurrencySymbol(duplicateOfHint.currency) } : {}),
+          ...(duplicateOfHint.due_date ? { dueDate: String(duplicateOfHint.due_date) } : {}),
+          ...(duplicateOfHint.status ? { status: String(duplicateOfHint.status) } : {}),
+        }
+      : null;
+
+  const newSnapshot: DuplicateComparisonSnapshot = {
+    id: newInv.id,
+    invoiceNumber: newInv.invoiceNumber,
+    ...(newInv.gstin ? { gstin: newInv.gstin } : {}),
+    company: newInv.customerCompany,
+    amount: newInv.amount,
+    currency: newInv.currency,
+    dueDate: newInv.dueDate,
+    status: newInv.status,
+  };
+
+  const cleanNote = stripDuplicateRefTag(newInv.escalation);
+
+  return {
+    id: `focus-dup-${newInv.id}`,
+    type: 'duplicate_review',
+    title: `Duplicate Invoice Review: ${newInv.customerCompany}`,
+    customerName: newInv.customerName,
+    company: newInv.customerCompany,
+    invoiceId: newInv.invoiceNumber,
+    amount: newInv.amount,
+    badgeText: 'Duplicate Review',
+    badgeVariant: 'amber',
+    description:
+      cleanNote ||
+      `Invoice #${newInv.invoiceNumber} matches an existing invoice. Choose whether to keep both or remove one.`,
+    actionPrimary: {
+      label: 'Keep Both',
+      actionKey: 'duplicate_keep_both',
+    },
+    actionSecondary: {
+      label: 'Keep Existing & Remove New',
+      actionKey: 'duplicate_keep_existing',
+    },
+    details: {
+      kind: 'duplicate',
+      newInvoiceId: String(newInv.id),
+      existingInvoiceId: existingInv?.id || (refId ?? undefined),
+      newInvoiceSnapshot: newSnapshot,
+      existingInvoiceSnapshot: existingSnapshot,
+      escalation: cleanNote,
+    },
+  };
+}
+
 export function recoveryRowsToFocusItems(invoices: Invoice[], rawRows: any[] = []): FocusItem[] {
   const items: FocusItem[] = [];
 
@@ -713,27 +875,31 @@ export function recoveryRowsToFocusItems(invoices: Invoice[], rawRows: any[] = [
     // 1. Approvals — only rows with a value in recovery_outreach."Escalation"
     const escalation = getEscalationValue(raw);
     if (escalation) {
-      items.push({
-        id: `focus-esc-${inv.id}`,
-        type: 'approval',
-        title: `Escalation Review: ${inv.customerCompany}`,
-        customerName: inv.customerName,
-        company: inv.customerCompany,
-        invoiceId: inv.invoiceNumber,
-        amount: inv.amount,
-        badgeText: 'Escalation Approval',
-        badgeVariant: 'amber',
-        description: `Escalation flagged: ${escalation}. Requires owner approval before the next recovery step.`,
-        actionPrimary: {
-          label: 'Approve & Send',
-          actionKey: 'human_approval',
-        },
-        actionSecondary: {
-          label: 'Pause Outreach',
-          actionKey: 'pause_invoice',
-        },
-        details: { escalation },
-      });
+      if (isDuplicateEscalation(escalation)) {
+        items.push(buildDuplicateFocusItem({ ...inv, escalation }, invoices));
+      } else {
+        items.push({
+          id: `focus-esc-${inv.id}`,
+          type: 'approval',
+          title: `Escalation Review: ${inv.customerCompany}`,
+          customerName: inv.customerName,
+          company: inv.customerCompany,
+          invoiceId: inv.invoiceNumber,
+          amount: inv.amount,
+          badgeText: 'Escalation Approval',
+          badgeVariant: 'amber',
+          description: `Escalation flagged: ${escalation}. Requires owner approval before the next recovery step.`,
+          actionPrimary: {
+            label: 'Approve & Send',
+            actionKey: 'human_approval',
+          },
+          actionSecondary: {
+            label: 'Pause Outreach',
+            actionKey: 'pause_invoice',
+          },
+          details: { escalation },
+        });
+      }
     }
 
     // 2. Active Disputes
@@ -969,7 +1135,7 @@ export async function addInvoiceToDb(
   planTier: PlanTier = 'free',
   userEmail?: string,
   userName?: string
-): Promise<void> {
+): Promise<Record<string, any> | null> {
   const safeUserId = userId || 'local_user';
   const targetTable = getRecoveryTableName(planTier);
   const normalizedEmail = (userEmail || '').toLowerCase().trim();
@@ -1013,11 +1179,13 @@ export async function addInvoiceToDb(
         console.error(`Failed to insert into ${targetTable}:`, error);
       } else if (data) {
         console.log(`Successfully added invoice ${data.bill_no} (id: ${data.id}) to ${targetTable} for client ${normalizedEmail || safeUserId}`);
+        return data;
       }
     } catch (err) {
       console.error(`Error saving invoice to ${targetTable}:`, err);
     }
   }
+  return null;
 }
 
 async function updateRecoveryRowWithRetry(
@@ -1323,5 +1491,20 @@ export async function syncFocusItemsInDb(
     localStorage.setItem(getFocusKey(safeUserId, planTier, normalizedEmail), JSON.stringify(items));
   } catch (err) {
     console.warn('Local sync focus items error:', err);
+  }
+}
+
+export function syncInvoicesInLocalCache(
+  userId: string,
+  invoices: Invoice[],
+  planTier: PlanTier = 'free',
+  userEmail?: string
+): void {
+  const safeUserId = userId || 'local_user';
+  const normalizedEmail = (userEmail || '').toLowerCase().trim();
+  try {
+    localStorage.setItem(getInvoicesKey(safeUserId, planTier, normalizedEmail), JSON.stringify(invoices));
+  } catch (err) {
+    console.warn('Local sync invoices error:', err);
   }
 }

@@ -28,7 +28,13 @@ import {
   saveInvoiceInDb, 
   addInvoiceToDb, 
   saveCustomerInDb, 
-  syncFocusItemsInDb 
+  syncFocusItemsInDb,
+  syncInvoicesInLocalCache,
+  recoveryRowsToCustomers,
+  buildDuplicateFocusItem,
+  isDuplicateEscalation,
+  findMatchingDuplicateInvoice,
+  formatManualDuplicateEscalation
 } from '../lib/dashboardDb';
 
 import { Sidebar, ActiveTab } from './components/Sidebar';
@@ -63,7 +69,11 @@ import { convertCurrencyAmount, fetchLiveExchangeRates, revalueOpenForeignInvoic
 import type { ChannelTelemetryMap } from './utils/pipelineAnalytics.mjs';
 import { AccountProfileView } from './components/AccountProfileView';
 import { UserAccount } from '../types/auth';
-import { type InvoiceApprovalResult } from '../lib/invoiceWorkflow';
+import {
+  resolveDuplicateInvoice,
+  type DuplicateResolutionDecision,
+  type InvoiceApprovalResult,
+} from '../lib/invoiceWorkflow';
 import { buildQuotaMap, fetchPlanLimits, type DynamicPlanQuota } from '../lib/planLimits';
 import {
   computeDeterministicRisk,
@@ -200,6 +210,7 @@ export function DashboardView({
   const [keyMetrics] = useState(mockKeyMetrics);
   const [isCloudDb, setIsCloudDb] = useState<boolean>(false);
   const [isDbLoading, setIsDbLoading] = useState<boolean>(true);
+  const [resolvingDuplicateId, setResolvingDuplicateId] = useState<string | null>(null);
 
   // Load live data from Database (Supabase Cloud or Local Persistent DB)
   useEffect(() => {
@@ -263,38 +274,58 @@ export function DashboardView({
           setCustomers(loadedCustomers);
           
           // Approvals only contain rows that have a value in recovery_outreach."Escalation"
-          const escalationInvoiceIds = new Set(
+          const escalationInvoiceNumbers = new Set(
             loadedInvoices.filter((inv: Invoice) => Boolean(inv.escalation)).map((inv: Invoice) => inv.invoiceNumber)
           );
-          const baseFocus = loadedFocus.filter(
-            (f: FocusItem) => f.type !== 'approval' || escalationInvoiceIds.has(f.invoiceId)
+          const escalationInvoiceRowIds = new Set(
+            loadedInvoices.filter((inv: Invoice) => Boolean(inv.escalation)).map((inv: Invoice) => String(inv.id))
           );
-          const existingIds = new Set(baseFocus.map((f: FocusItem) => f.invoiceId));
+          const baseFocus = loadedFocus.filter((f: FocusItem) => {
+            if (f.type === 'duplicate_review') {
+              const targetId = f.details?.newInvoiceId ? String(f.details.newInvoiceId) : null;
+              return targetId ? escalationInvoiceRowIds.has(targetId) : escalationInvoiceNumbers.has(f.invoiceId);
+            }
+            return f.type !== 'approval' || escalationInvoiceNumbers.has(f.invoiceId);
+          });
+          const existingRowKeys = new Set(
+            baseFocus.map((f: FocusItem) =>
+              f.details?.newInvoiceId ? `id:${String(f.details.newInvoiceId)}` : `inv:${f.invoiceId}`
+            )
+          );
           const escalationItems: FocusItem[] = loadedInvoices
-            .filter((inv: Invoice) => Boolean(inv.escalation) && !existingIds.has(inv.invoiceNumber))
-            .map((inv: Invoice) => ({
-              id: `foc-esc-${inv.id}`,
-              type: 'approval' as const,
-              title: `Escalation Review: ${inv.customerCompany}`,
-              customerName: inv.customerName,
-              company: inv.customerCompany,
-              invoiceId: inv.invoiceNumber,
-              amount: inv.amount,
-              badgeText: 'Escalation Approval',
-              badgeVariant: 'amber' as const,
-              description: `Escalation flagged: ${inv.escalation}. Requires owner approval before the next recovery step.`,
-              actionPrimary: {
-                label: 'Approve & Send',
-                actionKey: 'human_approval',
-              },
-              actionSecondary: {
-                label: 'Pause Outreach',
-                actionKey: 'pause_invoice',
-              },
-              details: {
-                escalation: inv.escalation,
-              },
-            }));
+            .filter(
+              (inv: Invoice) =>
+                Boolean(inv.escalation) &&
+                !existingRowKeys.has(`id:${String(inv.id)}`) &&
+                (!isDuplicateEscalation(inv.escalation) ? !existingRowKeys.has(`inv:${inv.invoiceNumber}`) : true)
+            )
+            .map((inv: Invoice) =>
+              isDuplicateEscalation(inv.escalation)
+                ? buildDuplicateFocusItem(inv, loadedInvoices)
+                : {
+                    id: `foc-esc-${inv.id}`,
+                    type: 'approval' as const,
+                    title: `Escalation Review: ${inv.customerCompany}`,
+                    customerName: inv.customerName,
+                    company: inv.customerCompany,
+                    invoiceId: inv.invoiceNumber,
+                    amount: inv.amount,
+                    badgeText: 'Escalation Approval',
+                    badgeVariant: 'amber' as const,
+                    description: `Escalation flagged: ${inv.escalation}. Requires owner approval before the next recovery step.`,
+                    actionPrimary: {
+                      label: 'Approve & Send',
+                      actionKey: 'human_approval',
+                    },
+                    actionSecondary: {
+                      label: 'Pause Outreach',
+                      actionKey: 'pause_invoice',
+                    },
+                    details: {
+                      escalation: inv.escalation,
+                    },
+                  }
+            );
 
           setFocusItems([...escalationItems, ...baseFocus]);
           setPayments(res.payments);
@@ -1130,8 +1161,109 @@ export function DashboardView({
     );
   };
 
+  const handleResolveDuplicate = async (
+    item: FocusItem,
+    decision: DuplicateResolutionDecision
+  ) => {
+    const newInvoiceId = item.details?.newInvoiceId
+      ? String(item.details.newInvoiceId)
+      : invoices.find((inv) => inv.invoiceNumber === item.invoiceId && isDuplicateEscalation(inv.escalation))?.id;
+    const existingInvoiceId = item.details?.existingInvoiceId
+      ? String(item.details.existingInvoiceId)
+      : undefined;
+
+    if (!newInvoiceId) {
+      setFocusItems((prev) => prev.filter((f) => f.id !== item.id));
+      return;
+    }
+
+    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+    const userEmail = currentUser?.email;
+    setResolvingDuplicateId(item.id);
+
+    try {
+      const canCallServer = !String(newInvoiceId).startsWith('inv-');
+      if (canCallServer) {
+        await resolveDuplicateInvoice({
+          newInvoiceId,
+          existingInvoiceId: existingInvoiceId ?? null,
+          decision,
+          customer_uid: userId !== 'local_user' ? userId : undefined,
+          userEmail,
+        });
+      }
+
+      const nextInvoices = invoices
+        .filter((inv) => {
+          if (decision === 'keep_existing' && String(inv.id) === newInvoiceId) return false;
+          if (decision === 'keep_new' && existingInvoiceId && String(inv.id) === existingInvoiceId) return false;
+          return true;
+        })
+        .map((inv) => {
+          if (String(inv.id) !== newInvoiceId) return inv;
+          return {
+            ...inv,
+            status: 'active' as const,
+            escalation: undefined,
+            pauseUntil: undefined,
+            pauseReason: undefined,
+            timeline: [
+              {
+                id: `tl-dup-${Date.now()}`,
+                timestamp: 'Just now',
+                type: 'owner_action' as const,
+                title:
+                  decision === 'keep_new'
+                    ? 'Duplicate Resolved: Kept Uploaded Invoice'
+                    : 'Duplicate Resolved: Kept Both Invoices',
+                description:
+                  decision === 'keep_new'
+                    ? 'Removed previous duplicate invoice and activated recovery for this invoice.'
+                    : 'Owner confirmed keeping both invoices and activated recovery.',
+              },
+              ...inv.timeline,
+            ],
+          };
+        });
+
+      const nextFocus = focusItems.filter((f) => f.id !== item.id);
+      setInvoices(nextInvoices);
+      setCustomers(recoveryRowsToCustomers(nextInvoices));
+      setFocusItems(nextFocus);
+      syncInvoicesInLocalCache(userId, nextInvoices, planTier, userEmail);
+      syncFocusItemsInDb(userId, nextFocus, planTier, userEmail);
+
+      if (decision === 'keep_both') {
+        triggerConfetti();
+        addToast('success', 'Kept Both Invoices', `Both copies of ${item.invoiceId} are now active in your ledger.`);
+      } else if (decision === 'keep_new') {
+        triggerConfetti();
+        addToast('success', 'Kept New Invoice', `Removed the earlier invoice and activated the uploaded ${item.invoiceId}.`);
+      } else {
+        addToast('info', 'Removed Uploaded Duplicate', `Kept the existing ${item.invoiceId} and removed the duplicate upload.`);
+      }
+    } catch (err: any) {
+      addToast('warning', 'Could Not Update Duplicate', err?.message || 'Please retry.');
+    } finally {
+      setResolvingDuplicateId(null);
+    }
+  };
+
   // Focus action dispatcher
   const handleFocusAction = (item: FocusItem, actionKey: string) => {
+    if (actionKey === 'duplicate_keep_both') {
+      void handleResolveDuplicate(item, 'keep_both');
+      return;
+    }
+    if (actionKey === 'duplicate_keep_new') {
+      void handleResolveDuplicate(item, 'keep_new');
+      return;
+    }
+    if (actionKey === 'duplicate_keep_existing') {
+      void handleResolveDuplicate(item, 'keep_existing');
+      return;
+    }
+
     const targetInvoice = invoices.find((inv) => inv.invoiceNumber === item.invoiceId);
 
     if (actionKey === 'approve_settlement') {
@@ -1265,7 +1397,7 @@ export function DashboardView({
   };
 
   // Smart Intake: Add newly parsed or manual invoice
-  const handleAddInvoice = (newInv: Partial<Invoice>) => {
+  const handleAddInvoice = async (newInv: Partial<Invoice>) => {
     // Check monthly quota before adding (Quota enforcement)
     if (quota.isInvoiceLimitReached) {
       addToast(
@@ -1280,19 +1412,26 @@ export function DashboardView({
     }
 
     const invoiceId = `inv-${Date.now()}`;
-    const invNumber = newInv.invoiceNumber || `INV-${Date.now().toString().slice(-4)}`;
+    const invNumber = (newInv.invoiceNumber || `INV-${Date.now().toString().slice(-4)}`).trim();
+    const cleanGstin = newInv.gstin?.trim() || undefined;
+    const matchedDuplicate = findMatchingDuplicateInvoice(invoices, invNumber, cleanGstin);
+    const isDuplicateApproval = Boolean(matchedDuplicate);
+    const resolvedEscalation = isDuplicateApproval
+      ? formatManualDuplicateEscalation(invNumber, matchedDuplicate!.id)
+      : newInv.escalation?.trim() || undefined;
     const resolvedDueDate = newInv.dueDate || new Date().toISOString().split('T')[0];
     const resolvedAmount = newInv.amount || 50000;
     const resolvedCurrency = getCurrencySymbol(newInv.currency, accountCurrencySymbol);
-    const resolvedEmail = newInv.customerEmail || 'ap@company.in';
-    const resolvedPhone = newInv.customerPhone || '+91 98200 12345';
+    const resolvedEmail = newInv.customerEmail?.trim() || '';
+    const resolvedPhone = newInv.customerPhone?.trim() || '';
     const computedRisk = computeDeterministicRisk({
       due_date: resolvedDueDate,
       overdue_amount: resolvedAmount,
       currency: resolvedCurrency,
       currency_code: getCurrencyCode(resolvedCurrency),
-      email: resolvedEmail,
-      phone: resolvedPhone,
+      gstin: cleanGstin || null,
+      email: resolvedEmail || null,
+      phone: resolvedPhone || null,
     });
     const resolvedRiskScore = newInv.riskScore ?? computedRisk.risk_score;
     const resolvedRiskTier: CustomerRiskTier = newInv.riskTier || getRiskTierFromScore(resolvedRiskScore);
@@ -1303,6 +1442,7 @@ export function DashboardView({
     const fullInvoice: Invoice = {
       id: invoiceId,
       invoiceNumber: invNumber,
+      ...(cleanGstin ? { gstin: cleanGstin } : {}),
       customerId: `cust-${Date.now()}`,
       customerName: newInv.customerName || 'Accounts Payable',
       customerEmail: resolvedEmail,
@@ -1320,16 +1460,19 @@ export function DashboardView({
       daysOverdue: newInv.daysOverdue ?? computedRisk.overdue_days,
       bucket: newInv.bucket || 'early',
       bucketTone: newInv.bucket === '60+' ? 'Urgent Daily Call' : newInv.bucket === '30+' ? 'Firm with Calls' : newInv.bucket === '15+' ? 'Firm' : 'Friendly',
-      status: 'active',
+      status: isDuplicateApproval ? 'paused' : 'active',
       riskScore: resolvedRiskScore,
       riskTier: resolvedRiskTier,
       riskReason: resolvedRiskReason,
       cadence: resolvedCadence,
       currentStage: newInv.currentStage || 'Friendly',
-      escalation: newInv.escalation?.trim() || undefined,
+      escalation: resolvedEscalation,
+      ...(isDuplicateApproval ? { pauseReason: 'Pending duplicate review in Approvals' } : {}),
       lastTouch: {
         channel: 'email',
-        action: 'Enrolled in 21-Day Autonomous Cadence',
+        action: isDuplicateApproval
+          ? 'Queued in Approvals (Duplicate check)'
+          : 'Enrolled in 21-Day Autonomous Cadence',
         timestamp: 'Just now',
       },
       hasProofFile: false,
@@ -1339,28 +1482,68 @@ export function DashboardView({
         {
           id: `tl-${Date.now()}`,
           timestamp: 'Just now',
-          type: 'invoice_due',
-          title: 'Enrolled in Recovery Sequence',
-          description: `Invoice ${invNumber} enrolled in ${newInv.bucket?.toUpperCase()} ageing bucket. Autonomous sequence active.`,
+          type: isDuplicateApproval ? 'owner_action' : 'invoice_due',
+          title: isDuplicateApproval
+            ? 'Duplicate Invoice Sent to Approvals'
+            : 'Enrolled in Recovery Sequence',
+          description: isDuplicateApproval
+            ? `Matches existing invoice ${invNumber}. Decide in Approvals whether to keep both or remove one.`
+            : `Invoice ${invNumber} enrolled in ${newInv.bucket?.toUpperCase()} ageing bucket. Autonomous sequence active.`,
         }
       ],
     };
 
-    setInvoices((prev) => [fullInvoice, ...prev]);
+    // Persist new invoice to Database first so Supabase row ID is attached cleanly
+    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+    const insertedRow = await addInvoiceToDb(
+      userId, 
+      fullInvoice, 
+      planTier, 
+      currentUser?.email, 
+      currentUser?.companyName || currentUser?.name
+    );
+
+    const persistedInvoice: Invoice =
+      insertedRow?.id !== undefined && insertedRow?.id !== null
+        ? {
+            ...fullInvoice,
+            id: String(insertedRow.id),
+            customerId: `cust-${insertedRow.id}`,
+          }
+        : fullInvoice;
+
+    const nextInvoices = [persistedInvoice, ...invoices];
+    setInvoices(nextInvoices);
+    setCustomers(recoveryRowsToCustomers(nextInvoices));
+    syncInvoicesInLocalCache(userId, nextInvoices, planTier, currentUser?.email);
+
+    if (isDuplicateApproval) {
+      const duplicateItem = buildDuplicateFocusItem(persistedInvoice, nextInvoices, matchedDuplicate);
+      const nextFocus = [duplicateItem, ...focusItems];
+      setFocusItems(nextFocus);
+      syncFocusItemsInDb(userId, nextFocus, planTier, currentUser?.email);
+      addToast(
+        'warning',
+        `Duplicate Moved to Approvals: ${persistedInvoice.invoiceNumber}`,
+        'Choose in Approvals whether to keep both invoices or remove one.'
+      );
+      navigateToTab('focus');
+      return;
+    }
 
     // Only escalated invoices enter the Approvals queue.
-    if (fullInvoice.escalation) {
+    if (persistedInvoice.escalation) {
       const escalationFocusItem: FocusItem = {
-        id: `foc-esc-${fullInvoice.id}`,
+        id: `foc-esc-${persistedInvoice.id}`,
         type: 'approval',
-        title: `Escalation Review: ${fullInvoice.customerCompany}`,
-        customerName: fullInvoice.customerName,
-        company: fullInvoice.customerCompany,
-        invoiceId: fullInvoice.invoiceNumber,
-        amount: fullInvoice.amount,
+        title: `Escalation Review: ${persistedInvoice.customerCompany}`,
+        customerName: persistedInvoice.customerName,
+        company: persistedInvoice.customerCompany,
+        invoiceId: persistedInvoice.invoiceNumber,
+        amount: persistedInvoice.amount,
         badgeText: 'Escalation Approval',
         badgeVariant: 'amber',
-        description: `Escalation flagged: ${fullInvoice.escalation}. Requires owner approval before the next recovery step.`,
+        description: `Escalation flagged: ${persistedInvoice.escalation}. Requires owner approval before the next recovery step.`,
         actionPrimary: {
           label: 'Approve & Send',
           actionKey: 'human_approval',
@@ -1369,26 +1552,18 @@ export function DashboardView({
           label: 'Pause Outreach',
           actionKey: 'pause_invoice',
         },
-        details: { escalation: fullInvoice.escalation },
+        details: { escalation: persistedInvoice.escalation },
       };
-      setFocusItems((prev) => [escalationFocusItem, ...prev]);
+      const nextFocus = [escalationFocusItem, ...focusItems];
+      setFocusItems(nextFocus);
+      syncFocusItemsInDb(userId, nextFocus, planTier, currentUser?.email);
     }
-
-    // Persist new invoice to Database
-    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
-    addInvoiceToDb(
-      userId, 
-      fullInvoice, 
-      planTier, 
-      currentUser?.email, 
-      currentUser?.companyName || currentUser?.name
-    );
 
     triggerConfetti();
     addToast(
       'success', 
-      `Saved to Database: ${fullInvoice.invoiceNumber}`, 
-      `${fullInvoice.customerCompany} entered ${fullInvoice.bucket.toUpperCase()} bucket. Persisted in database.`
+      `Saved to Database: ${persistedInvoice.invoiceNumber}`, 
+      `${persistedInvoice.customerCompany} entered ${persistedInvoice.bucket.toUpperCase()} bucket. Persisted in database.`
     );
     navigateToTab('ledger');
   };
@@ -1463,9 +1638,14 @@ export function DashboardView({
         ? detectedSequenceType
         : recommendSequenceForRiskScore(riskScore);
 
+    const isDuplicateApproval =
+      Boolean(result.duplicate) || isDuplicateEscalation(String(row.Escalation ?? row.escalation ?? ''));
     const fullInvoice: Invoice = {
       id: String(row.id || `inv-${Date.now()}`),
       invoiceNumber: invNumber,
+      ...(row.gstin ?? extracted?.gstin
+        ? { gstin: String(row.gstin ?? extracted?.gstin).trim() }
+        : {}),
       customerId: `cust-${row.id || Date.now()}`,
       customerName: row.party_name || extracted?.party_name || 'Accounts Payable',
       customerEmail: row.email || extracted?.email || '',
@@ -1504,7 +1684,7 @@ export function DashboardView({
       daysOverdue,
       bucket,
       bucketTone: bucket === '60+' ? 'Urgent Daily Call' : bucket === '30+' ? 'Firm with Calls' : bucket === '15+' ? 'Firm' : 'Friendly',
-      status: 'active',
+      status: String(row.status || '').toLowerCase() === 'paused' || isDuplicateApproval ? 'paused' : 'active',
       riskScore,
       riskTier,
       riskReason,
@@ -1512,9 +1692,14 @@ export function DashboardView({
       outreachSequence,
       currentStage,
       escalation: String(row.Escalation ?? row.escalation ?? extracted?.Escalation ?? '').trim() || undefined,
+      ...(row.pause_reason ? { pauseReason: String(row.pause_reason).trim() } : {}),
       lastTouch: {
         channel: 'email',
-        action: result.next_action ? `Approved — ${result.next_action}` : 'Approved & scheduled',
+        action: isDuplicateApproval
+          ? 'Queued in Approvals (Duplicate check)'
+          : result.next_action
+            ? `Approved — ${result.next_action}`
+            : 'Approved & scheduled',
         timestamp: 'Just now',
       },
       nextScheduledStep: result.next_action,
@@ -1526,35 +1711,56 @@ export function DashboardView({
           id: `tl-approved-${Date.now()}`,
           timestamp: 'Just now',
           type: 'owner_action',
-          title: 'Invoice Approved & Added to Supabase',
-          description: result.next_action_date
-            ? `${result.next_action || 'Recovery sequence'} scheduled for ${result.next_action_date}.`
-            : 'Recovery sequence scheduled from the saved cadence.',
+          title: isDuplicateApproval
+            ? 'Duplicate Invoice Sent to Approvals'
+            : 'Invoice Approved & Added to Supabase',
+          description: isDuplicateApproval
+            ? `Matches existing invoice ${invNumber}. Decide in Approvals whether to keep both or remove one.`
+            : result.next_action_date
+              ? `${result.next_action || 'Recovery sequence'} scheduled for ${result.next_action_date}.`
+              : 'Recovery sequence scheduled from the saved cadence.',
         },
       ],
     };
 
-    setInvoices((prev) => [fullInvoice, ...prev]);
+    const nextInvoices = [fullInvoice, ...invoices];
+    setInvoices(nextInvoices);
+    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+    syncInvoicesInLocalCache(userId, nextInvoices, planTier, currentUser?.email);
+
+    if (isDuplicateApproval) {
+      const duplicateItem = buildDuplicateFocusItem(fullInvoice, nextInvoices, result.duplicate_of);
+      const nextFocus = [duplicateItem, ...focusItems];
+      setFocusItems(nextFocus);
+      syncFocusItemsInDb(userId, nextFocus, planTier, currentUser?.email);
+      addToast(
+        'warning',
+        `Duplicate Moved to Approvals: ${invNumber}`,
+        'Choose in Approvals whether to keep both invoices or remove one.'
+      );
+      navigateToTab('focus');
+      return;
+    }
 
     if (fullInvoice.escalation) {
-      setFocusItems((prev) => [
-        {
-          id: `foc-esc-${fullInvoice.id}`,
-          type: 'approval',
-          title: `Escalation Review: ${fullInvoice.customerCompany}`,
-          customerName: fullInvoice.customerName,
-          company: fullInvoice.customerCompany,
-          invoiceId: fullInvoice.invoiceNumber,
-          amount: fullInvoice.amount,
-          badgeText: 'Escalation Approval',
-          badgeVariant: 'amber',
-          description: `Escalation flagged: ${fullInvoice.escalation}. Requires owner approval before the next recovery step.`,
-          actionPrimary: { label: 'Approve & Send', actionKey: 'human_approval' },
-          actionSecondary: { label: 'Pause Outreach', actionKey: 'pause_invoice' },
-          details: { escalation: fullInvoice.escalation },
-        },
-        ...prev,
-      ]);
+      const escalationItem: FocusItem = {
+        id: `foc-esc-${fullInvoice.id}`,
+        type: 'approval',
+        title: `Escalation Review: ${fullInvoice.customerCompany}`,
+        customerName: fullInvoice.customerName,
+        company: fullInvoice.customerCompany,
+        invoiceId: fullInvoice.invoiceNumber,
+        amount: fullInvoice.amount,
+        badgeText: 'Escalation Approval',
+        badgeVariant: 'amber',
+        description: `Escalation flagged: ${fullInvoice.escalation}. Requires owner approval before the next recovery step.`,
+        actionPrimary: { label: 'Approve & Send', actionKey: 'human_approval' },
+        actionSecondary: { label: 'Pause Outreach', actionKey: 'pause_invoice' },
+        details: { escalation: fullInvoice.escalation },
+      };
+      const nextFocus = [escalationItem, ...focusItems];
+      setFocusItems(nextFocus);
+      syncFocusItemsInDb(userId, nextFocus, planTier, currentUser?.email);
     }
 
     triggerConfetti();
@@ -1994,10 +2200,14 @@ export function DashboardView({
                 items={focusItems}
                 planTier={planTier}
                 currency={accountCurrency}
+                resolvingItemId={resolvingDuplicateId}
                 onActionClick={handleFocusAction}
                 onUpgradePrompt={() => handleUpgradePrompt('growth')}
                 onViewDetails={(item) => {
-                  const inv = invoices.find((i) => i.invoiceNumber === item.invoiceId);
+                  const targetRowId = item.details?.newInvoiceId ? String(item.details.newInvoiceId) : null;
+                  const inv =
+                    (targetRowId ? invoices.find((i) => String(i.id) === targetRowId) : undefined) ||
+                    invoices.find((i) => i.invoiceNumber === item.invoiceId);
                   if (inv) setSelectedInvoiceForTimeline(inv);
                 }}
               />
@@ -2010,6 +2220,7 @@ export function DashboardView({
               <InvoiceIntakeBlock
                 planTier={planTier}
                 currentUser={currentUser}
+                existingInvoices={invoices}
                 onAddInvoice={handleAddInvoice}
                 onInvoiceApproved={handleApprovedInvoice}
                 onUpgradePrompt={handleUpgradePrompt}

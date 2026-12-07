@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { notifyAiCredentialsUpdated } from '../../lib/aiCredentials';
+import { validateEmailFormat, validatePhoneNumber } from '../../lib/contactValidation.mjs';
 import { supabase } from '../../lib/supabase';
 import {
   X,
@@ -999,6 +1000,24 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       return;
     }
 
+    for (const field of activeChannel.fields) {
+      const rawValue = getFieldValue(field).trim();
+      if (!rawValue) continue;
+      if (field.type === 'email') {
+        const check = validateEmailFormat(rawValue);
+        if (!check.isValid) {
+          onToast?.('warning', `Invalid ${field.label}`, check.error || 'Enter a valid email address.');
+          return;
+        }
+      } else if (field.type === 'tel') {
+        const check = validatePhoneNumber(rawValue);
+        if (!check.isValid) {
+          onToast?.('warning', `Invalid ${field.label}`, check.error || 'Enter a valid phone number.');
+          return;
+        }
+      }
+    }
+
     const normalizedValues = activeChannel.fields.reduce<Record<string, string>>((acc, field) => {
       acc[field.key] = getFieldValue(field).trim();
       return acc;
@@ -1513,21 +1532,43 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                         )
                       ) : (
                         <>
-                          <input
-                            id={inputId}
-                            type={field.type === 'password' ? 'password' : field.type === 'email' ? 'email' : field.type === 'tel' ? 'tel' : 'text'}
-                            value={value}
-                            placeholder={
-                              field.key === 'apiKey' && activeChannel.id === 'ai' && aiKeyHint
-                                ? `Saved key ${aiKeyHint} — leave blank to keep`
-                                : field.key === 'apiKey' && activeChannel.id === 'call' && callKeyHint
-                                  ? `Saved key ${callKeyHint} — leave blank to keep`
-                                  : field.placeholder
-                            }
-                            autoComplete="off"
-                            onChange={(event) => handleFieldChange(field, event.target.value)}
-                            className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 font-mono text-xs text-zinc-900 outline-none transition-colors placeholder:text-zinc-400 focus:border-purple-400 focus:ring-2 focus:ring-purple-500/20 dark:border-zinc-800 dark:bg-zinc-900 dark:text-white dark:placeholder:text-zinc-600"
-                          />
+                          {(() => {
+                            const trimmedVal = value.trim();
+                            const formatError =
+                              trimmedVal && field.type === 'email'
+                                ? validateEmailFormat(trimmedVal).error || null
+                                : trimmedVal && field.type === 'tel'
+                                  ? validatePhoneNumber(trimmedVal).error || null
+                                  : null;
+                            return (
+                              <>
+                                <input
+                                  id={inputId}
+                                  type={field.type === 'password' ? 'password' : field.type === 'email' ? 'email' : field.type === 'tel' ? 'tel' : 'text'}
+                                  value={value}
+                                  placeholder={
+                                    field.key === 'apiKey' && activeChannel.id === 'ai' && aiKeyHint
+                                      ? `Saved key ${aiKeyHint} — leave blank to keep`
+                                      : field.key === 'apiKey' && activeChannel.id === 'call' && callKeyHint
+                                        ? `Saved key ${callKeyHint} — leave blank to keep`
+                                        : field.placeholder
+                                  }
+                                  autoComplete="off"
+                                  onChange={(event) => handleFieldChange(field, event.target.value)}
+                                  className={`w-full rounded-lg border bg-white px-3 py-2 font-mono text-xs text-zinc-900 outline-none transition-colors placeholder:text-zinc-400 focus:ring-2 dark:bg-zinc-900 dark:text-white dark:placeholder:text-zinc-600 ${
+                                    formatError
+                                      ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-500/20 dark:border-rose-500/70'
+                                      : 'border-zinc-200 focus:border-purple-400 focus:ring-purple-500/20 dark:border-zinc-800'
+                                  }`}
+                                />
+                                {formatError && (
+                                  <p className="mt-1 text-[10px] font-medium text-rose-600 dark:text-rose-400">
+                                    {formatError}
+                                  </p>
+                                )}
+                              </>
+                            );
+                          })()}
                           {field.key === 'apiKey' && activeChannel.id === 'ai' && aiKeyHint && (
                             <p className="mt-1 text-[10px] text-emerald-600 dark:text-emerald-400">
                               Encrypted key ending in {aiKeyHint} is saved on your account.

@@ -56,6 +56,11 @@ export interface ExtractDuplicateInfo {
   id: string | number;
   bill_no?: string | null;
   gstin?: string | null;
+  party_name?: string | null;
+  overdue_amount?: number | string | null;
+  currency?: string | null;
+  due_date?: string | null;
+  status?: string | null;
 }
 
 export interface InvoiceRiskAssessment {
@@ -97,6 +102,7 @@ export interface InvoiceApprovalResult {
   success: boolean;
   inserted: boolean;
   duplicate: boolean;
+  duplicate_of?: ExtractDuplicateInfo | null;
   message?: string;
   row?: Record<string, any>;
   extracted?: ExtractedInvoiceDraft;
@@ -106,6 +112,24 @@ export interface InvoiceApprovalResult {
   scheduled_steps?: ScheduledSequenceStep[];
   sequence_source?: string;
   pre_due_skipped?: number;
+}
+
+export type DuplicateResolutionDecision = 'keep_both' | 'keep_new' | 'keep_existing';
+
+export interface DuplicateResolutionRequest {
+  newInvoiceId: string | number;
+  existingInvoiceId?: string | number | null;
+  decision: DuplicateResolutionDecision;
+  customer_uid?: string;
+  userEmail?: string;
+}
+
+export interface DuplicateResolutionResult {
+  success: boolean;
+  decision: DuplicateResolutionDecision;
+  keptIds: string[];
+  removedIds: string[];
+  row?: Record<string, any> | null;
 }
 
 export interface InvoiceApprovalOptions {
@@ -163,19 +187,38 @@ export function formatFileSizeLabel(bytes: number): string {
 }
 
 async function postJson<T>(url: string, payload: unknown): Promise<T> {
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  } catch (err: any) {
+    throw new Error(
+      err?.message && err.message !== 'Failed to fetch'
+        ? `Network error: ${err.message}`
+        : 'Could not reach the server. Check your internet connection and try again.'
+    );
+  }
 
-  const data = await response.json().catch(() => ({}));
+  const rawText = await response.text().catch(() => '');
+  let data: any = {};
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      data = {};
+    }
+  }
+
   if (!response.ok || data?.success === false) {
     if (response.status === 413) {
       throw new Error('Invoice is too large to upload even after compression. Try a smaller file or fewer pages.');
     }
+    const textFallback = rawText && !rawText.trim().startsWith('<') ? rawText.trim().slice(0, 180) : '';
     const error = Object.assign(
-      new Error(data?.message || data?.error || `Request failed (${response.status})`),
+      new Error(data?.message || data?.error || textFallback || `Request failed (HTTP ${response.status})`),
       {
         status: response.status,
         code: typeof data?.code === 'string' ? data.code : undefined,
@@ -210,6 +253,12 @@ export async function approveInvoiceDraft(
 
 export async function saveSequenceToSupabase(request: SequenceSaveRequest): Promise<{ success: boolean; steps: number }> {
   return postJson<{ success: boolean; steps: number }>('/api/sequence-save', request);
+}
+
+export async function resolveDuplicateInvoice(
+  request: DuplicateResolutionRequest
+): Promise<DuplicateResolutionResult> {
+  return postJson<DuplicateResolutionResult>('/api/invoice-resolve-duplicate', request);
 }
 
 /**

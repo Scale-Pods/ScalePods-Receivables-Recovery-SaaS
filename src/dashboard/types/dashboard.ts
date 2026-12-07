@@ -116,6 +116,7 @@ export interface ProofFile {
 export interface Invoice {
   id: string;
   invoiceNumber: string;
+  gstin?: string;
   customerId: string;
   customerName: string;
   customerEmail: string;
@@ -173,7 +174,7 @@ export interface Invoice {
 
 export interface FocusItem {
   id: string;
-  type: 'approval' | 'dispute' | 'broken_promise' | 'customer_ticket' | 'payment_confirmation';
+  type: 'approval' | 'duplicate_review' | 'dispute' | 'broken_promise' | 'customer_ticket' | 'payment_confirmation';
   title: string;
   customerName: string;
   company: string;

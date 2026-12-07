@@ -7,6 +7,7 @@
 
 import { createClient } from '@supabase/supabase-js';
 import { createHash, pbkdf2Sync, randomBytes } from 'node:crypto';
+import { validateEmailFormat } from '../src/lib/contactValidation.mjs';
 
 const RESET_TTL_MS = 30 * 60 * 1000;
 const PBKDF2_ITERATIONS = 100000;
@@ -218,8 +219,9 @@ export async function handleForgotPassword(req, res, env = process.env) {
   try {
     const body = await readJsonBody(req);
     const email = normalizeEmail(body.email ?? body.customerEmail);
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      return sendJson(res, 400, { success: false, message: 'Enter a valid email address.' });
+    const emailCheck = validateEmailFormat(email);
+    if (!emailCheck.isValid) {
+      return sendJson(res, 400, { success: false, message: emailCheck.error || 'Enter a valid email address.' });
     }
 
     const supabase = getPasswordResetSupabaseClient(env);

@@ -23,6 +23,7 @@ import {
 } from '../lib/supabase';
 import { requestPasswordReset } from '../lib/passwordReset';
 import { validateWorkEmail } from '../lib/workEmailValidator';
+import { validateEmailFormat } from '../lib/contactValidation.mjs';
 import { CurrencySelect } from './CurrencySelect';
 
 type AuthMode = 'signup' | 'signin' | 'forgot';
@@ -79,6 +80,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     return validateWorkEmail(email);
   }, [mode, email]);
 
+  const emailFormatFeedback = React.useMemo(() => {
+    if (mode === 'signup' || !email.includes('@')) return null;
+    return validateEmailFormat(email);
+  }, [mode, email]);
+
   // Reset or initialize on open
   React.useEffect(() => {
     setMode(initialMode);
@@ -125,6 +131,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     if (!email.trim()) {
       setErrorMsg('Enter the email address for your account.');
+      return;
+    }
+
+    const emailCheck = validateEmailFormat(email);
+    if (!emailCheck.isValid) {
+      setErrorMsg(emailCheck.error || 'Enter a valid email address.');
       return;
     }
 
@@ -227,6 +239,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       // Sign In mode
       if (!email.trim() || !password) {
         setErrorMsg('Please enter both email and password.');
+        return;
+      }
+
+      const emailCheck = validateEmailFormat(email);
+      if (!emailCheck.isValid) {
+        setErrorMsg(emailCheck.error || 'Enter a valid email address.');
         return;
       }
 
@@ -473,10 +491,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     ? 'border-rose-500/80 focus:border-rose-500 focus:ring-1 focus:ring-rose-500'
                     : mode === 'signup' && email.includes('@') && workEmailFeedback?.isValid
                     ? 'border-emerald-500/80 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500'
+                    : mode !== 'signup' && email.includes('@') && emailFormatFeedback && !emailFormatFeedback.isValid
+                    ? 'border-rose-500/80 focus:border-rose-500 focus:ring-1 focus:ring-rose-500'
                     : 'border-slate-200 dark:border-zinc-800 focus:border-purple-500 focus:ring-1 focus:ring-purple-500'
                 }`}
               />
             </div>
+            {mode !== 'signup' && email.includes('@') && emailFormatFeedback && !emailFormatFeedback.isValid && (
+              <p className="mt-1.5 text-[11px] text-rose-600 dark:text-rose-400 font-medium leading-tight">
+                {emailFormatFeedback.error}
+              </p>
+            )}
             {mode === 'signup' && email.includes('@') && workEmailFeedback && (
               <div className="mt-1.5 transition-all">
                 {!workEmailFeedback.isValid ? (

@@ -1,4 +1,4 @@
-﻿/* ============================================================
+/* ============================================================
    Invoice Intake & Extraction workspace
    ============================================================ */
 .intake-shell {
@@ -610,109 +610,6 @@
 
   .duplicate-alert-btn {
     flex: 1 1 0;
-  }
-}
-
-/* First-approval duplicate decision */
-.duplicate-decision-panel {
-  margin-bottom: 10px;
-  padding: 10px 11px;
-  border-radius: 10px;
-  background: rgba(255, 247, 237, 0.9);
-  border: 1px solid rgba(217, 119, 6, 0.32);
-}
-
-.dark .duplicate-decision-panel {
-  background: rgba(251, 191, 36, 0.08);
-  border-color: rgba(251, 191, 36, 0.28);
-}
-
-.duplicate-decision-title {
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 1.35;
-  color: #78350f;
-}
-
-.dark .duplicate-decision-title {
-  color: #fde68a;
-}
-
-.duplicate-decision-note {
-  margin-top: 3px;
-  font-size: 10px;
-  line-height: 1.45;
-  color: #92400e;
-}
-
-.dark .duplicate-decision-note {
-  color: rgba(254, 243, 199, 0.8);
-}
-
-.duplicate-decision-options {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-  margin-top: 8px;
-}
-
-.duplicate-decision-option {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 7px 8px;
-  border-radius: 8px;
-  text-align: left;
-  color: #78350f;
-  background: rgba(255, 255, 255, 0.88);
-  border: 1px solid rgba(180, 83, 9, 0.3);
-  cursor: pointer;
-  transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
-}
-
-.dark .duplicate-decision-option {
-  color: #fff7ed;
-  background: rgba(251, 191, 36, 0.1);
-  border-color: rgba(251, 191, 36, 0.3);
-}
-
-.duplicate-decision-option:hover {
-  background: #ffffff;
-  transform: translateY(-1px);
-}
-
-.dark .duplicate-decision-option:hover {
-  background: rgba(251, 191, 36, 0.2);
-}
-
-.duplicate-decision-option[aria-checked='true'] {
-  background: #b45309;
-  border-color: #b45309;
-  color: #ffffff;
-  box-shadow: 0 4px 12px -6px rgba(180, 83, 9, 0.75);
-}
-
-.dark .duplicate-decision-option[aria-checked='true'] {
-  background: #f59e0b;
-  border-color: #f59e0b;
-  color: #1c1917;
-}
-
-.duplicate-decision-option strong {
-  font-size: 10.5px;
-  font-weight: 700;
-  line-height: 1.25;
-}
-
-.duplicate-decision-option span {
-  font-size: 9.5px;
-  line-height: 1.35;
-  opacity: 0.86;
-}
-
-@media (max-width: 560px) {
-  .duplicate-decision-options {
-    grid-template-columns: 1fr;
   }
 }
 

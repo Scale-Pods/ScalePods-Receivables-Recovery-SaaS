@@ -101,12 +101,17 @@ import { InvoiceDocumentViewer } from './InvoiceDocumentViewer';
 import AiLoader from '@/components/ui/ai-loader';
 import '../intake.css';
 
+interface InvoiceApprovedMeta {
+  hasMoreInBatch?: boolean;
+  routeToApprovals?: boolean;
+}
+
 interface InvoiceIntakeBlockProps {
   planTier: PlanTier;
   currentUser?: UserAccount | null;
   existingInvoices?: Invoice[];
   onAddInvoice: (newInvoice: Partial<Invoice>) => void | Promise<void>;
-  onInvoiceApproved?: (result: InvoiceApprovalResult) => void | Promise<void>;
+  onInvoiceApproved?: (result: InvoiceApprovalResult, meta?: InvoiceApprovedMeta) => void | Promise<void>;
   onUpgradePrompt: (tier: PlanTier) => void;
   quota?: QuotaUsage;
   onOpenTopUp?: () => void;
@@ -364,6 +369,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   const auditHideTimerRef = useRef<number | null>(null);
   const extractionGateRef = useRef<{ promise: Promise<void>; finish: () => void } | null>(null);
   const hasRevealedReadyRef = useRef(false);
+  const batchQueuedDuplicateRef = useRef(false);
   const approvingRef = useRef(false);
   const invoiceFieldRef = useRef<HTMLInputElement>(null);
   const gstinFieldRef = useRef<HTMLInputElement>(null);
@@ -766,6 +772,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     commitBatch([]);
     selectActiveItem(null);
     setUploadError(null);
+    batchQueuedDuplicateRef.current = false;
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -813,9 +820,13 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     current_stage: preview.bucket === 'early' ? 'Friendly' : preview.bucket === '15+' ? 'Firm' : 'Escalation',
   });
 
-  const commitApprovedInvoice = async (preview: ParsedInvoicePreview, result: InvoiceApprovalResult) => {
+  const commitApprovedInvoice = async (
+    preview: ParsedInvoicePreview,
+    result: InvoiceApprovalResult,
+    meta?: InvoiceApprovedMeta
+  ) => {
     if (onInvoiceApproved) {
-      await onInvoiceApproved(result);
+      await onInvoiceApproved(result, meta);
       return;
     }
 
@@ -958,7 +969,15 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
         return false;
       }
 
-      await commitApprovedInvoice(approvalPreview, result);
+      const hasMoreInBatch = batchRef.current.some((item) => item.id !== itemId);
+      if (result.duplicate) batchQueuedDuplicateRef.current = true;
+      const routeToApprovals = !hasMoreInBatch && batchQueuedDuplicateRef.current;
+      if (!hasMoreInBatch) batchQueuedDuplicateRef.current = false;
+
+      await commitApprovedInvoice(approvalPreview, result, {
+        hasMoreInBatch,
+        routeToApprovals,
+      });
       removeBatchItem(itemId);
       return true;
     } catch (err: any) {
@@ -1145,6 +1164,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
 
     setUploadError(null);
     hasRevealedReadyRef.current = false;
+    batchQueuedDuplicateRef.current = false;
     startExtractionAnimation();
     setIsScanning(true);
     selectActiveItem(queue[0].id);
@@ -2883,7 +2903,9 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                     ) : (
                       <>
                         <Check className="w-3.5 h-3.5" />
-                        <span>Approve</span>
+                        <span>
+                          {batch.length > 1 ? `Approve & Next (${batch.length} remaining)` : 'Approve'}
+                        </span>
                       </>
                     )}
                   </button>

@@ -1570,7 +1570,10 @@ export function DashboardView({
 
   // Approval path: the server has already generated dates and inserted the row.
   // This handler only mirrors the approved record into the dashboard state.
-  const handleApprovedInvoice = (result: InvoiceApprovalResult) => {
+  const handleApprovedInvoice = (
+    result: InvoiceApprovalResult,
+    meta?: { hasMoreInBatch?: boolean; routeToApprovals?: boolean }
+  ) => {
     const row = result.row || {};
     const extracted = result.extracted;
     const invNumber = row.bill_no || extracted?.bill_no || `INV-${Date.now().toString().slice(-4)}`;
@@ -1725,8 +1728,12 @@ export function DashboardView({
 
     const nextInvoices = [fullInvoice, ...invoices];
     setInvoices(nextInvoices);
+    setCustomers(recoveryRowsToCustomers(nextInvoices));
     const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
     syncInvoicesInLocalCache(userId, nextInvoices, planTier, currentUser?.email);
+
+    const hasMoreInBatch = Boolean(meta?.hasMoreInBatch);
+    const shouldRouteToApprovals = Boolean(meta?.routeToApprovals || isDuplicateApproval);
 
     if (isDuplicateApproval) {
       const duplicateItem = buildDuplicateFocusItem(fullInvoice, nextInvoices, result.duplicate_of);
@@ -1736,9 +1743,11 @@ export function DashboardView({
       addToast(
         'warning',
         `Duplicate Moved to Approvals: ${invNumber}`,
-        'Choose in Approvals whether to keep both invoices or remove one.'
+        hasMoreInBatch
+          ? 'Saved to Approvals. Continue reviewing the remaining invoices in your batch.'
+          : 'Choose in Approvals whether to keep both invoices or remove one.'
       );
-      navigateToTab('focus');
+      if (!hasMoreInBatch) navigateToTab('focus');
       return;
     }
 
@@ -1767,11 +1776,15 @@ export function DashboardView({
     addToast(
       'success',
       `Approved & saved: ${invNumber}`,
-      result.next_action_date
-        ? `${result.next_action || 'Recovery sequence'} scheduled for ${result.next_action_date}.`
-        : 'Dates generated from your saved sequence.'
+      hasMoreInBatch
+        ? 'Continue reviewing the remaining uploaded invoices.'
+        : result.next_action_date
+          ? `${result.next_action || 'Recovery sequence'} scheduled for ${result.next_action_date}.`
+          : 'Dates generated from your saved sequence.'
     );
-    navigateToTab('ledger');
+    if (!hasMoreInBatch) {
+      navigateToTab(shouldRouteToApprovals ? 'focus' : 'ledger');
+    }
   };
 
   // Customer Portal: Payment simulation
@@ -2214,21 +2227,22 @@ export function DashboardView({
             </div>
           )}
 
-          {/* VIEW 2: SMART INVOICE INTAKE & OCR (BRD Feature #2) */}
-          {activeTab === 'intake' && (
-            <div>
-              <InvoiceIntakeBlock
-                planTier={planTier}
-                currentUser={currentUser}
-                existingInvoices={invoices}
-                onAddInvoice={handleAddInvoice}
-                onInvoiceApproved={handleApprovedInvoice}
-                onUpgradePrompt={handleUpgradePrompt}
-                quota={quota}
-                onOpenTopUp={() => setIsTopUpOpen(true)}
-              />
-            </div>
-          )}
+          {/* VIEW 2: SMART INVOICE INTAKE & OCR (kept mounted so multi-file batches survive tab switches) */}
+          <div
+            key={currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'guest'}
+            className={activeTab === 'intake' ? undefined : 'hidden'}
+          >
+            <InvoiceIntakeBlock
+              planTier={planTier}
+              currentUser={currentUser}
+              existingInvoices={invoices}
+              onAddInvoice={handleAddInvoice}
+              onInvoiceApproved={handleApprovedInvoice}
+              onUpgradePrompt={handleUpgradePrompt}
+              quota={quota}
+              onOpenTopUp={() => setIsTopUpOpen(true)}
+            />
+          </div>
 
           {/* VIEW 3: SEQUENCE STUDIO (BRD Feature #5) */}
           {activeTab === 'sequence' && (

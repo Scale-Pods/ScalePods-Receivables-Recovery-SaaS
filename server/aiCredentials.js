@@ -30,18 +30,24 @@ function normalizeEmail(value) {
   return String(value || '').trim().toLowerCase();
 }
 
+/**
+ * Secret used to encrypt new keys.
+ *
+ * Deliberately independent of PASSWORD_RESET_SECRET / DRAFT_SIGNING_SECRET:
+ * those belong to unrelated features, and rotating them used to make every
+ * saved AI key unreadable. SUPABASE_SERVICE_ROLE_KEY is the last resort because
+ * this module already requires it and every deployment that talks to the same
+ * database normally shares it.
+ */
 function getEncryptionSecret(env) {
   return (
     envValue(env, 'AI_CREDENTIALS_SECRET') ||
     envValue(env, 'AI_KEY_ENCRYPTION_SECRET') ||
-    envValue(env, 'PASSWORD_RESET_SECRET') ||
-    envValue(env, 'DRAFT_SIGNING_SECRET') ||
     envValue(env, 'SUPABASE_SERVICE_ROLE_KEY')
   );
 }
 
-function getEncryptionKey(env) {
-  const secret = getEncryptionSecret(env);
+function getEncryptionKey(env, secret = getEncryptionSecret(env)) {
   if (!secret) {
     throw new Error(
       'AI credential encryption is not configured. Set AI_CREDENTIALS_SECRET on the server.'
@@ -49,6 +55,39 @@ function getEncryptionKey(env) {
   }
   // Accept any secret length; SHA-256 always yields a 32-byte AES key.
   return createHash('sha256').update(secret).digest();
+}
+
+/**
+ * Every secret that may have encrypted a value already stored in the database,
+ * most likely first. Keys written by an older deployment may have used a
+ * previous AI secret or one of the unrelated legacy fallbacks, so decryption
+ * tries all of them instead of forcing the user to paste the key again.
+ *
+ * Previous secrets can be supplied as a comma/newline/semicolon separated list
+ * in AI_CREDENTIALS_SECRET_PREVIOUS (or AI_CREDENTIALS_SECRETS) when rotating
+ * AI_CREDENTIALS_SECRET deliberately.
+ */
+export function getDecryptionSecrets(env = process.env) {
+  const secrets = [];
+  const add = (value) => {
+    const secret = String(value || '').trim();
+    if (secret && !secrets.includes(secret)) secrets.push(secret);
+  };
+  const addList = (value) => {
+    String(value || '')
+      .split(/[\n,;]+/)
+      .forEach(add);
+  };
+
+  add(envValue(env, 'AI_CREDENTIALS_SECRET'));
+  add(envValue(env, 'AI_KEY_ENCRYPTION_SECRET'));
+  addList(envValue(env, 'AI_CREDENTIALS_SECRET_PREVIOUS'));
+  addList(envValue(env, 'AI_CREDENTIALS_SECRETS'));
+  add(envValue(env, 'SUPABASE_SERVICE_ROLE_KEY'));
+  add(envValue(env, 'PASSWORD_RESET_SECRET'));
+  add(envValue(env, 'DRAFT_SIGNING_SECRET'));
+
+  return secrets;
 }
 
 export function isEncryptedAiKey(value) {
@@ -67,30 +106,60 @@ export function encryptAiKey(value, env = process.env) {
   return `${ENC_PREFIX}${iv.toString('base64')}:${tag.toString('base64')}:${encrypted.toString('base64')}`;
 }
 
-/** Decrypt a stored key. Legacy plaintext values are returned unchanged. */
-export function decryptAiKey(value, env = process.env) {
+/**
+ * Decrypt a stored key and report whether it was written with a non-primary
+ * secret. Callers use `rotated` to re-encrypt the value with the current
+ * primary secret, self-healing keys saved by an older deployment.
+ */
+export function decryptAiKeyDetailed(value, env = process.env) {
   const text = String(value || '').trim();
-  if (!text) return '';
-  if (!isEncryptedAiKey(text)) return text;
+  if (!text) return { value: '', rotated: false, secretIndex: -1 };
+  if (!isEncryptedAiKey(text)) return { value: text, rotated: false, secretIndex: -1 };
 
   const [ivB64, tagB64, dataB64] = text.slice(ENC_PREFIX.length).split(':');
   if (!ivB64 || !tagB64 || !dataB64) {
     throw new Error('Stored AI key is malformed. Reconnect the AI channel.');
   }
 
-  try {
-    const decipher = createDecipheriv('aes-256-gcm', getEncryptionKey(env), Buffer.from(ivB64, 'base64'));
-    decipher.setAuthTag(Buffer.from(tagB64, 'base64'));
-    const decrypted = Buffer.concat([
-      decipher.update(Buffer.from(dataB64, 'base64')),
-      decipher.final(),
-    ]);
-    return decrypted.toString('utf8');
-  } catch {
+  const secrets = getDecryptionSecrets(env);
+  if (!secrets.length) {
     throw new Error(
-      'Stored AI key could not be decrypted. Reconnect the AI channel with the same AI_CREDENTIALS_SECRET.'
+      'AI credential encryption is not configured. Set AI_CREDENTIALS_SECRET on the server.'
     );
   }
+
+  const primary = String(getEncryptionSecret(env) || '').trim();
+
+  for (let index = 0; index < secrets.length; index += 1) {
+    try {
+      const decipher = createDecipheriv(
+        'aes-256-gcm',
+        getEncryptionKey(env, secrets[index]),
+        Buffer.from(ivB64, 'base64')
+      );
+      decipher.setAuthTag(Buffer.from(tagB64, 'base64'));
+      const decrypted = Buffer.concat([
+        decipher.update(Buffer.from(dataB64, 'base64')),
+        decipher.final(),
+      ]).toString('utf8');
+      return {
+        value: decrypted,
+        rotated: Boolean(primary) && secrets[index] !== primary,
+        secretIndex: index,
+      };
+    } catch {
+      // Wrong secret for this value; try the next candidate.
+    }
+  }
+
+  throw new Error(
+    'Stored AI key could not be decrypted. If AI_CREDENTIALS_SECRET was rotated, add the old value to AI_CREDENTIALS_SECRET_PREVIOUS, or re-enter the key to reconnect the AI channel.'
+  );
+}
+
+/** Decrypt a stored key. Legacy plaintext values are returned unchanged. */
+export function decryptAiKey(value, env = process.env) {
+  return decryptAiKeyDetailed(value, env).value;
 }
 
 export function maskAiKey(value) {
@@ -171,7 +240,23 @@ export async function loadAiCredentials(env, { uid, email } = {}) {
     const storedKey = String(row.ai_key || '').trim();
     if (!model && !storedKey) return null;
 
-    const apiKey = decryptAiKey(storedKey, env);
+    const decrypted = decryptAiKeyDetailed(storedKey, env);
+    const apiKey = decrypted.value;
+
+    // A key written by an older deployment may have been encrypted with a
+    // previous or legacy secret. Rewrite it with the current primary secret so
+    // that unrelated secret rotations can never break it again.
+    if (decrypted.rotated && apiKey) {
+      try {
+        const reencrypted = encryptAiKey(apiKey, env);
+        if (reencrypted && reencrypted !== storedKey) {
+          await supabase.from('Credentials').update({ ai_key: reencrypted }).eq('id', row.id);
+        }
+      } catch {
+        // Non-fatal: the key still works for this request.
+      }
+    }
+
     const inferred = model ? inferProviderFromModel(model) : inferProviderFromKey(apiKey);
     const provider = normalizeProvider(inferred, model);
 
@@ -263,21 +348,34 @@ export async function saveAiCredentials(env, { uid, email, provider, model, apiK
 
   const payload = { ai_model: cleanModel };
   const plainKey = String(apiKey || '').trim();
-  const existingKey = String(row.ai_key || '');
+  const existingKey = String(row.ai_key || '').trim();
 
-  // A saved key that this server cannot decrypt would leave the account marked
-  // connected while every extraction still fails. Force a fresh key instead.
-  if (!plainKey && existingKey) {
+  let existingPlainKey = '';
+  let existingRotated = false;
+  if (existingKey) {
     try {
-      decryptAiKey(existingKey, env);
+      const decrypted = decryptAiKeyDetailed(existingKey, env);
+      existingPlainKey = decrypted.value;
+      existingRotated = decrypted.rotated;
     } catch {
-      throw new Error(
-        'Your saved AI key cannot be read by this server. Re-enter your API key to reconnect the AI channel.'
-      );
+      // A saved key that this server cannot decrypt would leave the account
+      // marked connected while every extraction still fails. Require a fresh
+      // key instead, but only when the user is not already supplying one.
+      if (!plainKey) {
+        throw new Error(
+          'Your saved AI key cannot be read by this server. Re-enter your API key to reconnect the AI channel.'
+        );
+      }
     }
   }
 
-  if (plainKey) payload.ai_key = encryptAiKey(plainKey, env);
+  if (plainKey) {
+    payload.ai_key = encryptAiKey(plainKey, env);
+  } else if (existingPlainKey && (existingRotated || !isEncryptedAiKey(existingKey))) {
+    // Keep the existing key but store it with the current primary secret so it
+    // survives future rotations of a legacy encryption secret.
+    payload.ai_key = encryptAiKey(existingPlainKey, env);
+  }
 
   const { data, error } = await supabase
     .from('Credentials')

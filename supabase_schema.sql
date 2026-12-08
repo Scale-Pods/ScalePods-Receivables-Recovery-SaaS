@@ -71,6 +71,8 @@ comment on column public."Credentials".call_voice is
 -- 2. Domain Seat Quota & Subdomain Abuse Prevention Trigger
 -- ==============================================================================
 -- Atomically prevents race conditions when concurrent users sign up under the same corporate domain.
+-- Plans stay exclusive to each person; only the shared seat limit is common.
+-- The highest plan on the domain sets that seat limit.
 -- Matrix: Free (3), Basic (3), Growth (5), Enterprise (10 accounts).
 CREATE OR REPLACE FUNCTION public.check_domain_seat_quota()
 RETURNS trigger
@@ -113,7 +115,7 @@ BEGIN
     INTO domain_count, tier_rank
     FROM public."Credentials"
     WHERE lower("Email") LIKE '%@' || root_domain
-       OR lower("Email") LIKE '%.%' || root_domain;
+       OR lower("Email") LIKE '%.' || root_domain;
 
     -- Map rank to tier name and seat limits
     IF tier_rank = 4 THEN
@@ -132,13 +134,14 @@ BEGIN
 
     -- Atomically block transaction if company quota limit is reached
     IF domain_count >= max_seats THEN
-        RAISE EXCEPTION 'Your organization (%) has reached its limit of % accounts on the % plan. To add more team members, an existing team member must upgrade your company workspace to Growth (5 accounts) or Enterprise (10 accounts).',
-            root_domain, max_seats, upper(highest_tier);
+        RAISE EXCEPTION 'Your organization (%) has reached its % plan shared seat limit of % accounts. The highest plan on a domain sets its seat limit. Ask an owner to upgrade the workspace to Growth (5) or Enterprise (10), or sign in with an existing account.',
+            root_domain, upper(highest_tier), max_seats;
     END IF;
 
-    -- Automatically inherit organization's active tier
-    IF NEW."Tier" IS NULL OR lower(NEW."Tier") = 'free' THEN
-        NEW."Tier" := highest_tier;
+    -- Plans are exclusive to each person; only the seat limit is shared, so
+    -- the new account keeps its own tier instead of inheriting the domain's.
+    IF NEW."Tier" IS NULL THEN
+        NEW."Tier" := 'free';
     END IF;
 
     -- Mark account #1 as owner if no previous account existed for this domain

@@ -5,9 +5,9 @@ import { validateEmailFormat } from './contactValidation.mjs';
  * 
  * Enforces:
  * 1. Work Email Validation: Blocks consumer/personal and disposable email providers.
- * 2. Domain-Level Seat Quota Enforcement. Plans are per account, so a new
- *    teammate never inherits an upgrade purchased by another account on the
- *    same domain. Seat limits are based on the account's own tier:
+ * 2. Domain-Level Seat Quota Enforcement. Plans are exclusive to each person;
+ *    only the shared seat allowance on a domain is common. That allowance is
+ *    set by the highest plan held by any account on the domain:
  *    - Free Tier: max 3 accounts per domain
  *    - Basic Tier: max 3 accounts per domain
  *    - Growth Tier: max 5 accounts per domain
@@ -206,4 +206,37 @@ export function getHighestTier(tierA: string, tierB: string): string {
   const rankA = TIER_HIERARCHY[tierA.toLowerCase()] || 1;
   const rankB = TIER_HIERARCHY[tierB.toLowerCase()] || 1;
   return rankA >= rankB ? tierA.toLowerCase() : tierB.toLowerCase();
+}
+
+export interface DomainSeatResolution {
+  /** Highest plan held by any account on the domain; used only for seats. */
+  tier: string;
+  /** Number of accounts allowed on the domain for that plan. */
+  seats: number;
+  /** Accounts already on the domain (0 when resolving before a signup). */
+  accounts: number;
+  /** Seats still available on the domain. */
+  remaining: number;
+}
+
+/**
+ * Resolve a domain's shared seat allowance from its members. Plans stay
+ * exclusive to each person, but the highest plan on the domain sets how many
+ * accounts can join it (Free/Basic 3, Growth 5, Enterprise 10).
+ */
+export function resolveDomainSeatPlan(
+  tiers: Array<string | null | undefined>,
+  accounts = tiers.length
+): DomainSeatResolution {
+  const tier = tiers.reduce<string>(
+    (highest, current) => getHighestTier(highest, current || 'free'),
+    'free'
+  );
+  const seats = getTierSeatLimit(tier);
+  return {
+    tier,
+    seats,
+    accounts,
+    remaining: Math.max(0, seats - accounts),
+  };
 }

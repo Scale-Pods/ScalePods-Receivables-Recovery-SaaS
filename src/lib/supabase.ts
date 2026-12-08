@@ -1,7 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { UserAccount, PlanTierType, UserRole, STORAGE_KEY_USER, STORAGE_KEY_USERS_DB } from '../types/auth';
 import { hashPassword, verifyPassword } from './security';
-import { validateWorkEmail, getTierSeatLimit } from './workEmailValidator';
+import { extractRootDomain, validateWorkEmail, resolveDomainSeatPlan } from './workEmailValidator';
 import { getCurrencyCode } from './currency';
 
 // 1. Read Supabase credentials from Vite environment variables (.env)
@@ -153,9 +153,8 @@ export async function signUpUser(params: {
 
       // Phase 2: Domain-Level Seat Quota Enforcement
       // Checks across rootDomain to prevent subdomain bypass abuse (e.g. sales.acme.com vs eng.acme.com).
-      // Plans are per-account: a new teammate always starts on Free and never
-      // inherits a tier another account on the same domain purchased.
-      const assignedTier: PlanTierType = 'free';
+      // Plans stay exclusive to each person; only the shared seat limit comes
+      // from the highest plan held on the domain (Free/Basic 3, Growth 5, Enterprise 10).
       let isOrgOwner = true;
 
       const { data: domainAccounts, error: domainCheckError } = await supabase
@@ -167,16 +166,22 @@ export async function signUpUser(params: {
         console.warn('Domain quota check notice:', domainCheckError);
       }
 
-      if (domainAccounts && domainAccounts.length > 0) {
+      const domainRows = domainAccounts || [];
+      const domainPlan = resolveDomainSeatPlan(
+        domainRows.map((row: any) => row.Tier ?? row.tier ?? row.plan_tier),
+        domainRows.length
+      );
+      // The new account keeps its own plan; it does not inherit the domain's
+      // highest plan. Only the seat allowance is shared.
+      const assignedTier: PlanTierType = 'free';
+
+      if (domainRows.length > 0) {
         isOrgOwner = false; // Existing account(s) exist; this user is a team member
 
-        // Seat capacity comes from this new account's own plan, not from an
-        // upgrade another account on the domain has paid for.
-        const maxSeats = getTierSeatLimit(assignedTier);
-        if (domainAccounts.length >= maxSeats) {
+        if (domainRows.length >= domainPlan.seats) {
           return {
             account: null,
-            error: `Your domain (${rootDomain}) already has ${domainAccounts.length} accounts, the Free plan limit of ${maxSeats}. Upgrades are per account, so another account's paid plan does not add seats here. Sign in to an existing account or use a different work email address.`,
+            error: `Your domain (${rootDomain}) already has ${domainRows.length} accounts, the ${domainPlan.tier.toUpperCase()} plan limit of ${domainPlan.seats}. The highest plan on a domain sets its shared seat limit. Ask a workspace owner to upgrade, or sign in with an existing account.`,
           };
         }
       }
@@ -287,25 +292,26 @@ export async function signUpUser(params: {
     }
 
     // Phase 2: Domain-Level Seat Quota in Local Storage (matches across root domain).
-    // Plans are per-account, so new users always start on Free and never inherit
-    // an upgraded tier from another account on the same domain.
+    // Plans stay exclusive to each person; only the shared seat limit comes
+    // from the highest plan held on the domain (Free/Basic 3, Growth 5, Enterprise 10).
     const domainAccounts = usersDb.filter((u: any) => {
-      const e = (u.email || '').toLowerCase();
-      return e.endsWith(`@${rootDomain}`) || e.includes(`.${rootDomain}`);
+      const email = String(u.email || '').toLowerCase();
+      return extractRootDomain(email) === rootDomain;
     });
+    const domainPlan = resolveDomainSeatPlan(
+      domainAccounts.map((u: any) => u.planTier || 'free'),
+      domainAccounts.length
+    );
+    // The new account keeps its own plan; it does not inherit the domain's
+    // highest plan. Only the seat allowance is shared.
     const assignedTier: PlanTierType = 'free';
     const isOrgOwner = domainAccounts.length === 0;
 
-    if (domainAccounts.length > 0) {
-      // Seat capacity comes from this new account's own plan, not from an
-      // upgrade another account on the domain has paid for.
-      const maxSeats = getTierSeatLimit(assignedTier);
-      if (domainAccounts.length >= maxSeats) {
-        return {
-          account: null,
-          error: `Your domain (${rootDomain}) already has ${domainAccounts.length} accounts, the Free plan limit of ${maxSeats}. Upgrades are per account, so another account's paid plan does not add seats here. Sign in to an existing account or use a different work email address.`,
-        };
-      }
+    if (domainAccounts.length > 0 && domainAccounts.length >= domainPlan.seats) {
+      return {
+        account: null,
+        error: `Your domain (${rootDomain}) already has ${domainAccounts.length} accounts, the ${domainPlan.tier.toUpperCase()} plan limit of ${domainPlan.seats}. The highest plan on a domain sets its shared seat limit. Ask a workspace owner to upgrade, or sign in with an existing account.`,
+      };
     }
 
     const assignedRole: UserRole = isOrgOwner ? 'owner' : (role || 'client');

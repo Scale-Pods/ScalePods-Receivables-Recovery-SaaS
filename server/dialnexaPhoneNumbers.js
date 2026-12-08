@@ -75,6 +75,17 @@ export function parseCallPhoneNumbers(value) {
   return numbers;
 }
 
+/**
+ * Reorder a stored `Call_PhNo` value so the selected outbound number is first.
+ * The first number is treated as the account's primary calling number.
+ */
+export function preferCallPhoneNumber(existing, selected) {
+  const preferred = text(selected);
+  if (!preferred) return parseCallPhoneNumbers(existing).join(',');
+  const rest = parseCallPhoneNumbers(existing).filter((number) => number !== preferred);
+  return [preferred, ...rest].join(',');
+}
+
 /** Append one or more numbers to an existing `Call_PhNo` value. */
 export function appendCallPhoneNumbers(existing, additions) {
   const numbers = parseCallPhoneNumbers(existing);

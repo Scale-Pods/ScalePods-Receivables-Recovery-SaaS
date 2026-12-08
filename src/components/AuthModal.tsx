@@ -557,14 +557,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
           )}
 
-          {/* Default Free Tier Reminder Badge */}
+          {/* Domain seat reminder badge */}
           {mode === 'signup' && (
-            <div className="p-2.5 rounded-xl bg-purple-50 dark:bg-purple-950/20 border border-purple-200 dark:border-purple-500/20 flex items-center justify-between text-[11px] font-mono">
-              <div className="flex items-center gap-1.5 text-zinc-700 dark:text-zinc-300">
-                <Sparkles className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400 shrink-0" />
-                <span>Assigned Plan: <strong className="text-zinc-900 dark:text-white">Free Tier</strong></span>
+            <div className="p-2.5 rounded-xl bg-purple-50 dark:bg-purple-950/20 border border-purple-200 dark:border-purple-500/20 flex flex-col gap-1 text-[11px] font-mono">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-zinc-700 dark:text-zinc-300">
+                  <Sparkles className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400 shrink-0" />
+                  <span>New domains start on the <strong className="text-zinc-900 dark:text-white">Free Tier</strong></span>
+                </div>
+                <span className="text-emerald-600 dark:text-emerald-400 font-bold">₹0 / month</span>
               </div>
-              <span className="text-emerald-600 dark:text-emerald-400 font-bold">₹0 / month</span>
+              <span className="text-[10px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                Each person keeps their own plan. Shared domain seats use the highest plan: Free/Basic 3 · Growth 5 · Enterprise 10.
+              </span>
             </div>
           )}
 

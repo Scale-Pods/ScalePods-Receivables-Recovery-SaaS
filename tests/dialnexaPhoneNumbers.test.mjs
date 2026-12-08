@@ -13,6 +13,7 @@ import {
   normalizeDialnexaPhoneNumber,
   normalizeDialnexaPhoneNumberList,
   parseCallPhoneNumbers,
+  preferCallPhoneNumber,
   purchaseDialnexaPhoneNumber,
 } from '../server/dialnexaPhoneNumbers.js';
 
@@ -35,6 +36,24 @@ test('appendCallPhoneNumbers appends new numbers without losing existing ones', 
     '14155552671,+919876543210'
   );
   assert.equal(appendCallPhoneNumbers('', '14155552671'), '14155552671');
+});
+
+test('preferCallPhoneNumber moves the selected number first without losing others', () => {
+  assert.equal(
+    preferCallPhoneNumber('14155552671,+919876543210', '+919876543210'),
+    '+919876543210,14155552671'
+  );
+  assert.equal(
+    preferCallPhoneNumber('14155552671', '14155552671'),
+    '14155552671'
+  );
+  assert.equal(
+    preferCallPhoneNumber('14155552671', '+919876543210'),
+    '+919876543210,14155552671'
+  );
+  // No selection keeps the stored order untouched.
+  assert.equal(preferCallPhoneNumber('14155552671,+919876543210', ''), '14155552671,+919876543210');
+  assert.equal(preferCallPhoneNumber('', ''), '');
 });
 
 test('normalizeDialnexaPhoneNumber handles flat and nested pricing rows', () => {

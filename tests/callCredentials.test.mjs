@@ -17,7 +17,7 @@ const FINAL_VOICE = {
   previewUrl: '',
 };
 
-test('call webhook payload carries the user details, plaintext key, and voice', () => {
+test('call webhook payload carries the user details, plaintext key, number, and voice', () => {
   const payload = buildCallWebhookPayload(
     {
       uid: '42',
@@ -26,10 +26,12 @@ test('call webhook payload carries the user details, plaintext key, and voice', 
       companyName: 'Acme Finance',
       Phone: '+919876543210',
       tier: 'growth',
+      Call_PhNo: '+919876543210,+919812345678',
     },
     { uid: '42', email: 'owner@example.com' },
     'dn_live_key_1234',
-    FINAL_VOICE
+    FINAL_VOICE,
+    '+919812345678'
   );
 
   assert.equal(payload.event, 'call_key_saved');
@@ -43,6 +45,9 @@ test('call webhook payload carries the user details, plaintext key, and voice', 
   assert.equal(payload.phone, '+919876543210');
   assert.equal(payload.planTier, 'growth');
   assert.equal(payload.apiKey, 'dn_live_key_1234');
+  assert.equal(payload.phoneNumber, '+919812345678');
+  assert.equal(payload.callingNumber, '+919812345678');
+  assert.deepEqual(payload.phoneNumbers, ['+919876543210', '+919812345678']);
   assert.equal(payload.voiceId, 'voice_a81fccdc55954d');
   assert.equal(payload.voiceName, 'Meera');
   assert.equal(payload.voiceProvider, 'cartesia');
@@ -64,6 +69,9 @@ test('call webhook payload falls back to the request identity and stays flat', (
   assert.equal(payload.name, '');
   assert.equal(payload.company, '');
   assert.equal(payload.apiKey, 'key');
+  assert.equal(payload.phoneNumber, '');
+  assert.equal(payload.callingNumber, '');
+  assert.deepEqual(payload.phoneNumbers, []);
   assert.equal(payload.voiceId, '');
   assert.equal(payload.voiceName, '');
   assert.equal(payload.voice, null);

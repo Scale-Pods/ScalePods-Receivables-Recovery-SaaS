@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { notifyAiCredentialsUpdated } from '../../lib/aiCredentials';
 import { validateEmailFormat, validatePhoneNumber } from '../../lib/contactValidation.mjs';
 import { supabase } from '../../lib/supabase';
@@ -333,6 +334,194 @@ const resolveFieldOptions = (
   return field.options || [];
 };
 
+interface SelectOption {
+  value: string;
+  label: string;
+}
+
+interface CustomSelectProps {
+  id?: string;
+  value: string;
+  options: Array<string | SelectOption>;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  ariaLabel?: string;
+  disabled?: boolean;
+  monospace?: boolean;
+  compact?: boolean;
+}
+
+/**
+ * Shared dropdown used by every channel setting.
+ *
+ * The menu is rendered in a portal with fixed positioning so it is never
+ * clipped by the modal's scroll container, and it flips above the trigger when
+ * there is not enough space below.
+ */
+const CustomSelect: React.FC<CustomSelectProps> = ({
+  id,
+  value,
+  options,
+  onChange,
+  placeholder = 'Select an option',
+  ariaLabel,
+  disabled = false,
+  monospace = false,
+  compact = false,
+}) => {
+  const [open, setOpen] = useState(false);
+  const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({});
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const normalizedOptions = useMemo<SelectOption[]>(
+    () =>
+      options.map((option) =>
+        typeof option === 'string' ? { value: option, label: option } : option
+      ),
+    [options]
+  );
+  const selected = normalizedOptions.find((option) => option.value === value);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+
+    const rect = trigger.getBoundingClientRect();
+    const gap = 6;
+    const viewportHeight = window.innerHeight;
+    const spaceBelow = viewportHeight - rect.bottom - gap - 12;
+    const spaceAbove = rect.top - gap - 12;
+    const openUp = spaceBelow < 200 && spaceAbove > spaceBelow;
+
+    setMenuStyle({
+      position: 'fixed',
+      left: rect.left,
+      top: openUp ? undefined : rect.bottom + gap,
+      bottom: openUp ? viewportHeight - rect.top + gap : undefined,
+      width: rect.width,
+      maxHeight: Math.max(140, Math.min(300, openUp ? spaceAbove : spaceBelow)),
+      zIndex: 100,
+    });
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    const closeOnReflow = (event: Event) => {
+      // Scrolling inside the menu is fine; scrolling the page/panel is not.
+      if (
+        event.type === 'scroll' &&
+        menuRef.current &&
+        event.target instanceof Node &&
+        menuRef.current.contains(event.target)
+      ) {
+        return;
+      }
+      setOpen(false);
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', closeOnReflow);
+    // Scrolling the panel would detach a fixed menu; close it instead.
+    window.addEventListener('scroll', closeOnReflow, true);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+      document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', closeOnReflow);
+      window.removeEventListener('scroll', closeOnReflow, true);
+    };
+  }, [open]);
+
+  return (
+    <div className="relative">
+      <button
+        ref={triggerRef}
+        type="button"
+        id={id}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={ariaLabel}
+        disabled={disabled}
+        onClick={() => setOpen((current) => !current)}
+        className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border bg-white text-left text-zinc-900 outline-none transition-colors hover:border-purple-300 focus:border-purple-400 focus:ring-2 focus:ring-purple-500/20 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-zinc-900 dark:text-white dark:hover:border-purple-500/50 ${
+          compact ? 'px-2 py-1.5 text-[11px]' : 'px-3 py-2 text-xs'
+        } ${
+          open
+            ? 'border-purple-400 ring-2 ring-purple-500/20 dark:border-purple-500/60'
+            : 'border-zinc-200 dark:border-zinc-800'
+        }`}
+      >
+        <span
+          className={`truncate ${monospace ? 'font-mono' : ''} ${
+            selected ? '' : 'text-zinc-400 dark:text-zinc-500'
+          }`}
+        >
+          {selected ? selected.label : placeholder}
+        </span>
+        <ChevronDown
+          className={`h-3.5 w-3.5 shrink-0 text-zinc-400 transition-transform ${
+            open ? 'rotate-180' : ''
+          }`}
+        />
+      </button>
+
+      {open &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="listbox"
+            aria-label={ariaLabel}
+            style={menuStyle}
+            className="overflow-y-auto rounded-xl border border-zinc-200 bg-white p-1 shadow-xl shadow-zinc-900/15 dark:border-zinc-700 dark:bg-[#0D0E16] dark:shadow-black/50"
+          >
+            {normalizedOptions.length === 0 ? (
+              <p className="px-2.5 py-3 text-center text-[11px] text-zinc-500 dark:text-zinc-400">
+                No options available.
+              </p>
+            ) : (
+              normalizedOptions.map((option) => {
+                const isSelected = option.value === value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    onClick={() => {
+                      onChange(option.value);
+                      setOpen(false);
+                    }}
+                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[11px] transition-colors ${
+                      monospace ? 'font-mono' : ''
+                    } ${
+                      isSelected
+                        ? 'bg-purple-500/10 text-purple-700 dark:bg-purple-500/15 dark:text-purple-300'
+                        : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <span className="truncate">{option.label}</span>
+                    {isSelected && <Check className="h-3.5 w-3.5 shrink-0" />}
+                  </button>
+                );
+              })
+            )}
+          </div>,
+          document.body
+        )}
+    </div>
+  );
+};
+
 const isFieldFilled = (field: ChannelField, values: Record<string, string>, aiModelMap?: AiModelMap): boolean => {
   const stored = values[field.key];
   if (field.type === 'select') {
@@ -382,6 +571,9 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const [isSavingAi, setIsSavingAi] = useState(false);
   const [isSavingCall, setIsSavingCall] = useState(false);
   const [callPhoneNumbers, setCallPhoneNumbers] = useState<string[]>([]);
+  const [callPhoneNumber, setCallPhoneNumber] = useState<string>(
+    () => String(setup.values.call?.phoneNumber || '')
+  );
   const [callPhoneOptions, setCallPhoneOptions] = useState<DialnexaPhoneNumber[]>([]);
   const [isLoadingPhoneNumbers, setIsLoadingPhoneNumbers] = useState(false);
   const [isCheckingOwnedNumbers, setIsCheckingOwnedNumbers] = useState(false);
@@ -393,31 +585,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const [phoneType, setPhoneType] = useState('local');
   const [phoneRegion, setPhoneRegion] = useState('');
   const [aiModelMap, setAiModelMap] = useState<AiModelMap>(FALLBACK_AI_MODELS);
-  const [openSelectKey, setOpenSelectKey] = useState<string | null>(null);
-  const selectMenuRef = useRef<HTMLDivElement | null>(null);
   const lastCheckedCallKeyRef = useRef('');
-
-  useEffect(() => {
-    setOpenSelectKey(null);
-  }, [activeId]);
-
-  useEffect(() => {
-    if (!openSelectKey) return;
-    const handlePointerDown = (event: PointerEvent) => {
-      if (selectMenuRef.current && !selectMenuRef.current.contains(event.target as Node)) {
-        setOpenSelectKey(null);
-      }
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpenSelectKey(null);
-    };
-    document.addEventListener('pointerdown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [openSelectKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -444,6 +612,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const isSaving = isSavingAi || isSavingCall;
   const enteredCallKey = String(setup.values.call?.apiKey || '').trim();
   const hasCallKey = Boolean(enteredCallKey || callKeyHint);
+  const selectedCallNumber = callPhoneNumber || callPhoneNumbers[0] || '';
 
   // Hydrate the AI channel from the Credentials row. The key itself is never
   // returned; only its last four characters are used as a placeholder hint.
@@ -502,7 +671,16 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       .then((response) => (response.ok ? response.json() : null))
       .then((data) => {
         if (cancelled || !data) return;
-        setCallPhoneNumbers(normalizeSavedPhoneNumbers(data.phoneNumbers));
+        const numbers = normalizeSavedPhoneNumbers(data.phoneNumbers);
+        const preferredNumber = String(data.phoneNumber || '').trim();
+        setCallPhoneNumbers(numbers);
+        setCallPhoneNumber(
+          (current) =>
+            (preferredNumber && numbers.includes(preferredNumber) ? preferredNumber : '') ||
+            (current && numbers.includes(current) ? current : '') ||
+            numbers[0] ||
+            ''
+        );
         if (!data.hasKey) {
           setSetup((prev) =>
             prev.connected.includes('call')
@@ -519,9 +697,19 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
         if (voice) setCallVoices([voice]);
         setSetup((prev) => {
           const previousCall = prev.values.call || {};
+          const chosenNumber =
+            (preferredNumber && numbers.includes(preferredNumber) ? preferredNumber : '') ||
+            (previousCall.phoneNumber && numbers.includes(previousCall.phoneNumber)
+              ? previousCall.phoneNumber
+              : '') ||
+            numbers[0] ||
+            '';
           return {
             ...prev,
-            values: { ...prev.values, call: { ...previousCall, apiKey: '' } },
+            values: {
+              ...prev.values,
+              call: { ...previousCall, apiKey: '', phoneNumber: chosenNumber },
+            },
             connected: data.configured
               ? prev.connected.includes('call') ? prev.connected : [...prev.connected, 'call']
               : prev.connected.filter((id) => id !== 'call'),
@@ -768,6 +956,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
         }
         return merged;
       });
+      if (numbers.length) setCallPhoneNumber((current) => current || numbers[0]);
       setPhoneKycRequired(false);
       setOwnedNumbersChecked(true);
 
@@ -968,6 +1157,8 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
           current.includes(option.phoneNumber) ? current : [...current, option.phoneNumber]
         );
       }
+      // A freshly bought number becomes the calling number for the next step.
+      setCallPhoneNumber(String(data.phoneNumber || option.phoneNumber));
       setCallPhoneOptions((current) =>
         current.filter((number) => number.phoneNumber !== option.phoneNumber)
       );
@@ -1072,6 +1263,19 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     } catch {
       // Storage may be unavailable (private mode); keep the in-memory setup.
     }
+  };
+
+  /** Choose the outbound number used for calls and sent to the n8n webhook. */
+  const chooseCallPhoneNumber = (number: string) => {
+    const value = String(number || '').trim();
+    setCallPhoneNumber(value);
+    setSetup((prev) => ({
+      ...prev,
+      values: {
+        ...prev.values,
+        call: { ...(prev.values.call || {}), phoneNumber: value },
+      },
+    }));
   };
 
   const handleFieldChange = (field: ChannelField, value: string) => {
@@ -1217,6 +1421,16 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
         return;
       }
 
+      const phoneNumber = selectedCallNumber.trim();
+      if (!phoneNumber || !callPhoneNumbers.includes(phoneNumber)) {
+        onToast?.(
+          'warning',
+          'Choose a calling number',
+          'Select the DialNexa number that outbound calls should use, then finalize the voice.'
+        );
+        return;
+      }
+
       if (!callVoice) {
         onToast?.(
           'warning',
@@ -1226,18 +1440,21 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
         return;
       }
 
+      normalizedValues.phoneNumber = phoneNumber;
+      const savedNumber = String(setup.values.call?.phoneNumber || '').trim();
       const unchanged =
         !apiKey &&
         Boolean(callKeyHint) &&
         Boolean(savedCallVoice) &&
-        savedCallVoice?.id === callVoice.id;
+        savedCallVoice?.id === callVoice.id &&
+        savedNumber === phoneNumber;
 
       if (unchanged && isConnected) {
         normalizedValues.apiKey = '';
         onToast?.(
           'info',
           'Voice Calls already connected',
-          `${callVoice.name} is already the finalized calling voice.`
+          `${callVoice.name} is already the finalized calling voice for ${phoneNumber}.`
         );
       } else {
         setIsSavingCall(true);
@@ -1249,6 +1466,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
               uid: customerUid,
               email: customerEmail,
               apiKey,
+              phoneNumber,
               voice: callVoice,
             }),
           });
@@ -1297,7 +1515,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
             onToast?.(
               'success',
               `${activeChannel.name} connected`,
-              `${finalizedVoice.name} is set as your calling voice and the workflow was notified.`
+              `${finalizedVoice.name} will call from ${phoneNumber} and the workflow was notified.`
             );
           }
         } catch (error) {
@@ -1388,7 +1606,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-md animate-in fade-in duration-200 sm:p-4">
-      <div className="relative my-auto flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white text-zinc-900 shadow-2xl dark:border-purple-500/30 dark:bg-[#090A10] dark:text-zinc-100">
+      <div className="relative my-auto flex h-[min(860px,94vh)] max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white text-zinc-900 shadow-2xl dark:border-purple-500/30 dark:bg-[#090A10] dark:text-zinc-100">
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between border-b border-zinc-200 bg-zinc-50 px-5 py-4 dark:border-zinc-800 dark:bg-[#0D0E16] sm:px-6">
           <div className="flex items-center gap-3">
@@ -1612,7 +1830,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
 
                   return (
                     <div
-                      key={field.key}
+                      key={`${activeChannel.id}-${field.key}`}
                       className={
                         field.key === 'replyTo' || (activeChannel.id === 'call' && field.key === 'apiKey')
                           ? 'sm:col-span-2'
@@ -1628,83 +1846,19 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                       </label>
 
                       {field.type === 'select' ? (
-                        activeChannel.id === 'ai' && field.key === 'model' ? (
-                          <div
-                            ref={openSelectKey === field.key ? selectMenuRef : null}
-                            className="relative"
-                          >
-                            <button
-                              type="button"
-                              id={inputId}
-                              aria-haspopup="listbox"
-                              aria-expanded={openSelectKey === field.key}
-                              onClick={() =>
-                                setOpenSelectKey((current) => (current === field.key ? null : field.key))
-                              }
-                              className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-left text-xs text-zinc-900 outline-none transition-colors hover:border-purple-300 focus:border-purple-400 focus:ring-2 focus:ring-purple-500/20 dark:border-zinc-800 dark:bg-zinc-900 dark:text-white dark:hover:border-purple-500/50"
-                            >
-                              <span className={`truncate font-mono ${value ? '' : 'text-zinc-400 dark:text-zinc-500'}`}>
-                                {value || 'Select a model'}
-                              </span>
-                              <ChevronDown
-                                className={`h-3.5 w-3.5 shrink-0 text-zinc-400 transition-transform ${
-                                  openSelectKey === field.key ? 'rotate-180' : ''
-                                }`}
-                              />
-                            </button>
-
-                            {openSelectKey === field.key && (
-                              <div
-                                role="listbox"
-                                aria-labelledby={inputId}
-                                className="absolute left-0 right-0 z-30 mt-1 max-h-60 overflow-y-auto rounded-xl border border-zinc-200 bg-white p-1 shadow-xl shadow-zinc-900/10 dark:border-zinc-700 dark:bg-[#0D0E16] dark:shadow-black/40"
-                              >
-                                {fieldOptions.length === 0 ? (
-                                  <p className="px-2.5 py-3 text-center text-[11px] text-zinc-500 dark:text-zinc-400">
-                                    No models available for this provider.
-                                  </p>
-                                ) : (
-                                  fieldOptions.map((option) => {
-                                    const selected = option === value;
-                                    return (
-                                      <button
-                                        key={option}
-                                        type="button"
-                                        role="option"
-                                        aria-selected={selected}
-                                        onClick={() => {
-                                          handleFieldChange(field, option);
-                                          setOpenSelectKey(null);
-                                        }}
-                                        className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[11px] font-mono transition-colors ${
-                                          selected
-                                            ? 'bg-purple-500/10 text-purple-700 dark:bg-purple-500/15 dark:text-purple-300'
-                                            : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-white/[0.06]'
-                                        }`}
-                                      >
-                                        <span className="truncate">{option}</span>
-                                        {selected && <Check className="h-3.5 w-3.5 shrink-0" />}
-                                      </button>
-                                    );
-                                  })
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <select
-                            id={inputId}
-                            value={value}
-                            onChange={(event) => handleFieldChange(field, event.target.value)}
-                            className="w-full cursor-pointer rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-900 outline-none transition-colors focus:border-purple-400 focus:ring-2 focus:ring-purple-500/20 dark:border-zinc-800 dark:bg-zinc-900 dark:text-white"
-                          >
-                            {fieldOptions.map((option) => (
-                              <option key={option} value={option}>
-                                {option}
-                              </option>
-                            ))}
-                          </select>
-                        )
+                        <CustomSelect
+                          id={inputId}
+                          value={value}
+                          options={fieldOptions}
+                          onChange={(next) => handleFieldChange(field, next)}
+                          placeholder={
+                            activeChannel.id === 'ai' && field.key === 'model'
+                              ? 'Select a model'
+                              : 'Select an option'
+                          }
+                          ariaLabel={field.label}
+                          monospace={activeChannel.id === 'ai' && field.key === 'model'}
+                        />
                       ) : (
                         <>
                           {(() => {
@@ -1859,30 +2013,32 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                 </div>
 
                 <div className="mt-2.5 grid grid-cols-2 gap-1.5 sm:grid-cols-[minmax(0,7rem)_minmax(0,7rem)_minmax(0,1fr)]">
-                  <select
-                    aria-label="Phone number country"
+                  <CustomSelect
+                    ariaLabel="Phone number country"
                     value={phoneCountry}
-                    onChange={(event) => setPhoneCountry(event.target.value)}
-                    className="cursor-pointer rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-[11px] text-zinc-900 outline-none transition-colors focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 dark:border-indigo-900/60 dark:bg-zinc-900 dark:text-white"
-                  >
-                    <option value="IN">India</option>
-                    <option value="US">United States</option>
-                    <option value="GB">United Kingdom</option>
-                    <option value="CA">Canada</option>
-                    <option value="AU">Australia</option>
-                    <option value="AE">UAE</option>
-                    <option value="SG">Singapore</option>
-                  </select>
-                  <select
-                    aria-label="Phone number type"
+                    onChange={(next) => setPhoneCountry(next)}
+                    compact
+                    options={[
+                      { value: 'IN', label: 'India' },
+                      { value: 'US', label: 'United States' },
+                      { value: 'GB', label: 'United Kingdom' },
+                      { value: 'CA', label: 'Canada' },
+                      { value: 'AU', label: 'Australia' },
+                      { value: 'AE', label: 'UAE' },
+                      { value: 'SG', label: 'Singapore' },
+                    ]}
+                  />
+                  <CustomSelect
+                    ariaLabel="Phone number type"
                     value={phoneType}
-                    onChange={(event) => setPhoneType(event.target.value)}
-                    className="cursor-pointer rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-[11px] text-zinc-900 outline-none transition-colors focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 dark:border-indigo-900/60 dark:bg-zinc-900 dark:text-white"
-                  >
-                    <option value="local">Local</option>
-                    <option value="tollfree">Tollfree</option>
-                    <option value="mobile">Mobile</option>
-                  </select>
+                    onChange={(next) => setPhoneType(next)}
+                    compact
+                    options={[
+                      { value: 'local', label: 'Local' },
+                      { value: 'tollfree', label: 'Tollfree' },
+                      { value: 'mobile', label: 'Mobile' },
+                    ]}
+                  />
                   <input
                     type="text"
                     value={phoneRegion}
@@ -1909,20 +2065,36 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                 )}
 
                 {callPhoneNumbers.length > 0 && (
-                  <div className="mt-2.5">
-                    <span className="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400">
-                      Numbers on this workspace
-                    </span>
-                    <div className="mt-1 flex flex-wrap gap-1.5">
-                      {callPhoneNumbers.map((number) => (
-                        <span
-                          key={number}
-                          className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-300"
-                        >
-                          {number}
+                  <div className="mt-3 rounded-lg border border-emerald-200 bg-white/80 p-2.5 dark:border-emerald-800/70 dark:bg-zinc-900/60">
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="call-outbound-number"
+                        className="flex items-center gap-1.5 text-[10px] font-semibold text-zinc-600 dark:text-zinc-300"
+                      >
+                        <span className="flex h-4 w-4 items-center justify-center rounded-full bg-indigo-600 text-[9px] font-bold text-white">
+                          1
                         </span>
-                      ))}
+                        Calling number
+                        <span className="text-rose-500">*</span>
+                      </label>
+                      <span className="text-[10px] text-zinc-400 dark:text-zinc-500">
+                        {callPhoneNumbers.length} on this workspace
+                      </span>
                     </div>
+                    <CustomSelect
+                      id="call-outbound-number"
+                      ariaLabel="Calling number"
+                      value={selectedCallNumber}
+                      onChange={chooseCallPhoneNumber}
+                      options={callPhoneNumbers.map((number) => ({
+                        value: number,
+                        label: number,
+                      }))}
+                      placeholder="Choose a number"
+                    />
+                    <p className="mt-1 text-[10px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                      Outbound calls and the provisioning webhook will use this number.
+                    </p>
                   </div>
                 )}
 
@@ -1993,11 +2165,14 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <span className="flex items-center gap-1.5 text-[11px] font-bold text-zinc-800 dark:text-zinc-200">
+                      <span className="flex h-4 w-4 items-center justify-center rounded-full bg-indigo-600 text-[9px] font-bold text-white">
+                        2
+                      </span>
                       <Volume2 className="h-3.5 w-3.5 text-indigo-500" />
                       Calling voice
                     </span>
                     <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
-                      Audition voices, then finalize one. Nothing is sent to the calling workflow until you finalize.
+                      Audition voices, then finalize one. The selected number, voice, key and account details are sent to the calling workflow only when you save.
                     </p>
                   </div>
                   <button

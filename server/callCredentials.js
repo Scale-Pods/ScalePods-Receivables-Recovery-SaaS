@@ -1,14 +1,16 @@
 /**
  * Per-account DialNexa call credentials.
  *
- * The call channel needs the DialNexa API key plus the voice selected during
- * setup. The key is encrypted with the same AES-256-GCM helper as AI keys and
- * stored in `Credentials.call_key`; the chosen voice is stored as JSON in
- * `Credentials.call_voice`.
+ * The call channel needs the DialNexa API key, the outbound number and the
+ * voice selected during setup. The key is encrypted with the same AES-256-GCM
+ * helper as AI keys and stored in `Credentials.call_key`; the chosen voice is
+ * stored as JSON in `Credentials.call_voice`. The selected number is persisted
+ * with the browser-local channel setup and forwarded to the webhook.
  *
  * Nothing is forwarded to n8n while the user is fetching or auditioning
- * voices. Only a finalize (key + selected voice) writes the credentials and
- * sends the one-time webhook so the calling workflow can be provisioned.
+ * voices. Only a finalize (key + number + selected voice) writes the
+ * credentials and sends the one-time webhook so the calling workflow can be
+ * provisioned.
  */
 
 import {
@@ -19,7 +21,10 @@ import {
   maskAiKey,
 } from './aiCredentials.js';
 import { normalizeDialnexaVoice } from './dialnexaVoices.js';
-import { parseCallPhoneNumbers } from './dialnexaPhoneNumbers.js';
+import {
+  parseCallPhoneNumbers,
+  preferCallPhoneNumber,
+} from './dialnexaPhoneNumbers.js';
 
 export const DEFAULT_CALL_WEBHOOK_URL =
   'https://n8n.srv1711190.hstgr.cloud/webhook/3a576a52-34b9-424a-b768-42dac0b14b2a';
@@ -44,6 +49,12 @@ function schemaErrorMessage(message, fallback) {
     /(does not exist|schema cache|Could not find|column)/i.test(raw)
   ) {
     return 'The Credentials.call_voice column is missing. Run the supabase_schema.sql migration, then retry.';
+  }
+  if (
+    /Call_PhNo/i.test(raw) &&
+    /(does not exist|schema cache|Could not find|column)/i.test(raw)
+  ) {
+    return 'The Credentials."Call_PhNo" column is missing. Run the supabase_schema.sql migration, then retry.';
   }
   return raw;
 }
@@ -70,8 +81,10 @@ export function parseStoredCallVoice(value) {
   return normalizeDialnexaVoice(raw);
 }
 
-export function buildCallWebhookPayload(row, { uid, email }, apiKey, voice) {
+export function buildCallWebhookPayload(row, { uid, email }, apiKey, voice, phoneNumber) {
   const selectedVoice = voice ? normalizeDialnexaVoice(voice) : null;
+  const savedNumbers = parseCallPhoneNumbers(row?.['Call_PhNo']);
+  const callingNumber = text(phoneNumber);
 
   return {
     // Keep the original event name so existing n8n flows keep matching.
@@ -86,6 +99,11 @@ export function buildCallWebhookPayload(row, { uid, email }, apiKey, voice) {
     phone: text(row?.Phone, row?.phone, row?.mobile, row?.Mobile),
     planTier: text(row?.Tier, row?.tier, row?.plan_tier),
     apiKey,
+    // `phoneNumber` is the outbound number selected during setup;
+    // `phoneNumbers` is every number saved on the account.
+    phoneNumber: callingNumber,
+    callingNumber,
+    phoneNumbers: savedNumbers,
     voiceId: selectedVoice?.id || '',
     voiceName: selectedVoice?.name || '',
     voiceProvider: selectedVoice?.provider || '',
@@ -126,15 +144,30 @@ async function sendCallWebhook(env, payload) {
 export async function describeCallCredentials(env, { uid, email } = {}) {
   const supabase = getCredentialsSupabaseClient(env);
   if (!supabase) {
-    return { configured: false, keyHint: '', hasKey: false, voice: null, phoneNumbers: [] };
+    return {
+      configured: false,
+      keyHint: '',
+      hasKey: false,
+      voice: null,
+      phoneNumber: '',
+      phoneNumbers: [],
+    };
   }
 
   try {
     const row = await findCredentialRow(supabase, { uid, email });
     const phoneNumbers = parseCallPhoneNumbers(row?.['Call_PhNo']);
+    const phoneNumber = phoneNumbers[0] || '';
     const storedKey = String(row?.call_key || '').trim();
     if (!row || !storedKey) {
-      return { configured: false, keyHint: '', hasKey: false, voice: null, phoneNumbers };
+      return {
+        configured: false,
+        keyHint: '',
+        hasKey: false,
+        voice: null,
+        phoneNumber,
+        phoneNumbers,
+      };
     }
 
     let keyHint = '';
@@ -143,7 +176,14 @@ export async function describeCallCredentials(env, { uid, email } = {}) {
     } catch {
       // The stored key cannot be read (for example the encryption secret
       // changed), so treat the channel as disconnected and ask for it again.
-      return { configured: false, keyHint: '', hasKey: false, voice: null, phoneNumbers };
+      return {
+        configured: false,
+        keyHint: '',
+        hasKey: false,
+        voice: null,
+        phoneNumber,
+        phoneNumbers,
+      };
     }
 
     const voice = parseStoredCallVoice(row.call_voice);
@@ -152,25 +192,42 @@ export async function describeCallCredentials(env, { uid, email } = {}) {
       keyHint,
       hasKey: true,
       voice,
+      phoneNumber,
       phoneNumbers,
     };
   } catch {
-    return { configured: false, keyHint: '', hasKey: false, voice: null, phoneNumbers: [] };
+    return {
+      configured: false,
+      keyHint: '',
+      hasKey: false,
+      voice: null,
+      phoneNumber: '',
+      phoneNumbers: [],
+    };
   }
 }
 
 /**
- * Encrypt and persist the DialNexa API key + selected voice, then forward the
- * user details, plaintext key, and voice to the n8n webhook once.
+ * Encrypt and persist the DialNexa API key + selected voice + calling number,
+ * then forward the user details, plaintext key, number, and voice to the n8n
+ * webhook once.
  *
  * A blank `apiKey` keeps the currently stored key, so an account that already
  * has a key can finalize a voice without re-entering it. A webhook failure
  * does not roll back the saved credentials; the response reports it so the UI
  * can surface a warning.
  */
-export async function saveCallCredentials(env, { uid, email, apiKey, voice } = {}) {
+export async function saveCallCredentials(
+  env,
+  { uid, email, apiKey, voice, phoneNumber } = {}
+) {
   const selectedVoice = normalizeCallVoice(voice);
   const submittedKey = String(apiKey || '').trim();
+  const selectedNumber = String(phoneNumber || '').trim();
+
+  if (!selectedNumber) {
+    throw new Error('Choose a calling number before finalizing Voice Calls.');
+  }
 
   const supabase = getCredentialsSupabaseClient(env);
   if (!supabase) throw new Error('Supabase is not configured on the server.');
@@ -179,6 +236,13 @@ export async function saveCallCredentials(env, { uid, email, apiKey, voice } = {
   if (!row) {
     throw new Error(
       'No account record was found for this login. Sign in again and retry, or create the Credentials row first.'
+    );
+  }
+
+  const ownedNumbers = parseCallPhoneNumbers(row['Call_PhNo']);
+  if (ownedNumbers.length && !ownedNumbers.includes(selectedNumber)) {
+    throw new Error(
+      'Choose a phone number saved on this account, then finalize the calling voice.'
     );
   }
 
@@ -197,20 +261,32 @@ export async function saveCallCredentials(env, { uid, email, apiKey, voice } = {
   }
 
   const encryptedKey = submittedKey ? encryptAiKey(submittedKey, env) : storedKey;
+  // Keep the chosen outbound number first in `Call_PhNo` so the selection
+  // survives reloads and is available to the webhook on future finalizes.
+  const preferredNumbers = preferCallPhoneNumber(row['Call_PhNo'], selectedNumber);
 
   const { data, error } = await supabase
     .from('Credentials')
-    .update({ call_key: encryptedKey, call_voice: selectedVoice })
+    .update({
+      call_key: encryptedKey,
+      call_voice: selectedVoice,
+      ...(preferredNumbers ? { 'Call_PhNo': preferredNumbers } : {}),
+    })
     .eq('id', row.id)
     .select('*')
     .maybeSingle();
 
   if (error) throw new Error(schemaErrorMessage(error.message, 'Could not save the call credentials.'));
 
-  const savedRow = data || { ...row, call_key: encryptedKey, call_voice: selectedVoice };
+  const savedRow = data || {
+    ...row,
+    call_key: encryptedKey,
+    call_voice: selectedVoice,
+    'Call_PhNo': preferredNumbers,
+  };
   const webhook = await sendCallWebhook(
     env,
-    buildCallWebhookPayload(savedRow, { uid, email }, plainKey, selectedVoice)
+    buildCallWebhookPayload(savedRow, { uid, email }, plainKey, selectedVoice, selectedNumber)
   );
   if (!webhook.sent) {
     console.warn('Call webhook was not notified:', webhook.error);
@@ -220,6 +296,7 @@ export async function saveCallCredentials(env, { uid, email, apiKey, voice } = {
     success: true,
     configured: true,
     keyHint: maskAiKey(plainKey),
+    phoneNumber: selectedNumber,
     voice: selectedVoice,
     webhookSent: webhook.sent,
     webhookError: webhook.error,

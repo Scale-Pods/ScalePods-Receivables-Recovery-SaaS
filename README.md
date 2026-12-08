@@ -102,21 +102,30 @@ upload is attempted without AI credentials, the intake screen shows a “Connect
 unlock invoice uploads” panel and opens Configure Channels. The API enforces the same
 rule with `428 AI_NOT_CONFIGURED`; there is no shared server-wide AI fallback key.
 
-### Per-account DialNexa call key and voice
+### Per-account DialNexa call key, number, and voice
 
-Open **Configure Channels → Voice Calls** and paste the DialNexa API key. Press
-**Load voices** to fetch the workspace catalogue through
-`POST /api/dialnexa-voices` (the key is used for that request only and is never
-persisted by the voice endpoint). Audition voices with the play button, then
-press **Finalize & connect**.
+Open **Configure Channels → Voice Calls** and paste the DialNexa API key. The
+setup runs in two steps:
+
+1. **Calling number** – the dashboard loads the workspace numbers through
+   `POST /api/dialnexa-phone-numbers` (`action: "owned"`) and shows them in a
+   custom dropdown. Buy a number from the live inventory if the workspace has
+   none. The chosen number is the outbound line for every call.
+2. **Calling voice** – press **Load voices** to fetch the catalogue through
+   `POST /api/dialnexa-voices` (the key is used for that request only and is
+   never persisted by the voice endpoint). Audition voices with the play button,
+   then press **Finalize & connect**.
 
 Only the finalize step calls `POST /api/call-credentials`. It encrypts the key
 with the same AES-256-GCM helper and stores it in `Credentials.call_key`, stores
-the chosen voice in `Credentials.call_voice`, and then posts the user details,
-plaintext key, and voice to `N8N_CALL_WEBHOOK_URL` exactly once so the calling
-workflow can provision that account. The browser never receives the key back,
-only a `••••1234` hint. Fetching or auditioning voices never writes credentials
-and never calls the webhook.
+the chosen voice in `Credentials.call_voice`, and moves the chosen number to the
+front of `Credentials."Call_PhNo"` so it survives reloads. It then posts the user
+details, plaintext key, calling number, and voice to `N8N_CALL_WEBHOOK_URL`
+exactly once so the calling workflow can provision that account. The payload
+includes `phoneNumber`, `callingNumber`, and `phoneNumbers` (the full saved
+list) alongside `apiKey`, `voiceId`, `voiceName`, and `voice`. The browser never
+receives the key back, only a `••••1234` hint. Fetching or auditioning voices
+never writes credentials and never calls the webhook.
 
 The save succeeds even if the webhook is temporarily unreachable; the response
 reports `webhookSent: false` and the UI shows a warning. Accounts that already
@@ -144,11 +153,20 @@ Required server env vars (see `.env.example`):
 
 ```env
 AI_CREDENTIALS_SECRET=a-long-random-value-that-stays-stable
+# Optional: old value(s) after a deliberate rotation, comma separated.
+# AI_CREDENTIALS_SECRET_PREVIOUS=previous-secret
 SUPABASE_URL=...
 SUPABASE_SERVICE_ROLE_KEY=...
 DRAFT_SIGNING_SECRET=a-long-random-value
 N8N_CALL_WEBHOOK_URL=https://n8n.srv1711190.hstgr.cloud/webhook/3a576a52-34b9-424a-b768-42dac0b14b2a
 ```
+
+`AI_CREDENTIALS_SECRET` is only used for `ai_key` encryption. It is deliberately
+independent from `PASSWORD_RESET_SECRET` / `DRAFT_SIGNING_SECRET`, so rotating
+those unrelated secrets can no longer make saved AI keys unreadable. Saved keys
+are re-encrypted with the current secret automatically the next time they are
+read, and keys written with an older secret are recovered by listing that secret
+in `AI_CREDENTIALS_SECRET_PREVIOUS`.
 
 Apply the call-voice migration from `supabase_schema.sql` before finalizing a
 voice (the API returns a clear error until the column exists):
@@ -298,7 +316,7 @@ recovr-landing-page/
 - **RBI Recovery Fair Practices**: Curfew guardrails prevent calls outside 9:00 AM – 7:00 PM local customer time.
 - **Section 16 MSMED Act 2006**: Automated compound interest calculations legally tied to 3x RBI bank rate.
 - **Data Privacy**: Complete tenant data isolation through Supabase Row Level Security (RLS).
-- **Per-account plans**: Tier upgrades are tied to the purchasing account. A teammate signing up on the same corporate domain starts on Free and never inherits another account's paid plan.
+- **Per-person plans, shared domain seats**: Each account keeps its own plan and never inherits another teammate's plan. The one shared rule is the domain seat limit, which is set by the highest plan held on that domain — Free/Basic 3, Growth 5, Enterprise 10.
 - **Immutable Audit Trail**: All customer notifications, calls, and owner approvals are logged with timestamps.
 
 ---

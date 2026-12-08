@@ -3,10 +3,11 @@
  *
  * GET    /api/call-credentials?uid=...&email=...
  *        Returns whether a key is saved, a masked key hint, and the saved voice.
- * POST   /api/call-credentials  { uid, email, apiKey?, voice }
+ * POST   /api/call-credentials  { uid, email, apiKey?, phoneNumber, voice }
  *        Finalizes the channel: encrypts the key (or keeps the saved one) into
  *        Credentials.call_key, stores Credentials.call_voice, and forwards the
- *        user details + plaintext key + voice to the n8n call webhook.
+ *        user details + plaintext key + calling number + voice to the n8n call
+ *        webhook.
  * DELETE /api/call-credentials  { uid, email, keyOnly? }
  *        Clears Credentials.call_key and Credentials.call_voice. With
  *        `keyOnly: true` only the key is cleared; the saved voice is kept.
@@ -113,9 +114,23 @@ export default async function handler(req, res, env = process.env) {
     const { uid, email } = identity(payload);
     const apiKey = String(payload.apiKey ?? payload.api_key ?? payload.callKey ?? '').trim();
     const voice = payload.voice ?? payload.selectedVoice ?? payload.callVoice ?? null;
+    const phoneNumber = String(
+      payload.phoneNumber ??
+        payload.phone_number ??
+        payload.callingNumber ??
+        payload.callPhoneNumber ??
+        ''
+    ).trim();
 
     if (!uid && !email) {
       sendJson(res, 400, { success: false, error: 'uid or email is required.' });
+      return;
+    }
+    if (!phoneNumber) {
+      sendJson(res, 400, {
+        success: false,
+        error: 'Choose a calling number before finalizing Voice Calls.',
+      });
       return;
     }
     if (!voice) {
@@ -124,7 +139,7 @@ export default async function handler(req, res, env = process.env) {
     }
 
     try {
-      const result = await saveCallCredentials(env, { uid, email, apiKey, voice });
+      const result = await saveCallCredentials(env, { uid, email, apiKey, phoneNumber, voice });
       sendJson(res, 200, result);
     } catch (error) {
       errorResponse(res, error);

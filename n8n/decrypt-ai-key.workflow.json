@@ -1,0 +1,87 @@
+{
+  "name": "Decrypt ScalePods AI key",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "73fe4b3e-0b99-4b27-9904-718f522f5dbb",
+      "name": "When clicking 'Execute workflow'",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cc90dd5c-865b-4444-90de-a2beb33607c7",
+              "name": "ai_key",
+              "value": "enc:v1:PASTE_YOUR_ENCRYPTED_KEY_HERE",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "c57673e3-9a2a-4401-857a-bff1a73ba3a5",
+      "name": "Encrypted key",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "/**\n * n8n Code node — decrypt a ScalePods AI key stored as:\n *   enc:v1:<iv base64>:<auth tag base64>:<ciphertext base64>\n *\n * Code node settings:\n *   Mode: \"Run Once for All Items\"\n *\n * Input (any of these fields on an item):\n *   ai_key | encrypted_key | encrypted | value     -> the enc:v1 string\n *   ai_secret | secrets[] | ai_secret_previous     -> optional extra secrets\n *   (a plain string item is treated as the encrypted key)\n *\n * Secrets are resolved in this order:\n *   1. Fields on the item (ai_secret, secrets[], ai_secret_previous)\n *   2. n8n variables ($vars.<NAME>)\n *   3. Environment variables ($env / process.env)\n *   4. Same fixed candidates as server/aiCredentials.js\n *\n * Self-hosted n8n needs these enabled to read env vars / node:crypto:\n *   N8N_BLOCK_ENV_ACCESS_IN_NODE=false\n *   NODE_FUNCTION_ALLOW_BUILTIN=crypto\n * If env access is blocked, pass the secret via an item field or $vars instead.\n *\n * Output per item:\n *   { api_key, decrypted, matched_secret, secret_index, rotated, error }\n *\n * WARNING: api_key is plaintext. n8n saves node output in execution history,\n * so disable saving successful executions or keep this workflow private.\n */\n\nconst ENC_PREFIX = 'enc:v1:';\n\nfunction readEnv(name) {\n  try {\n    if (typeof $env !== 'undefined' && $env && $env[name]) return String($env[name]);\n  } catch {}\n  try {\n    if (typeof $vars !== 'undefined' && $vars && $vars[name]) return String($vars[name]);\n  } catch {}\n  try {\n    if (typeof process !== 'undefined' && process && process.env && process.env[name]) {\n      return String(process.env[name]);\n    }\n  } catch {}\n  return '';\n}\n\nfunction splitList(value) {\n  return String(value == null ? '' : value).split(/[\\n,;]+/);\n}\n\nfunction buildCandidates(json) {\n  const candidates = [];\n  const add = (name, value) => {\n    const secret = String(value == null ? '' : value).trim();\n    if (!secret) return;\n    if (candidates.some((entry) => entry.secret === secret)) return;\n    candidates.push({ name, secret });\n  };\n  const addList = (name, value) => splitList(value).forEach((entry) => add(name, entry));\n\n  // 1. Explicit values supplied on the input item.\n  add('item.ai_secret', json.ai_secret);\n  addList('item.ai_secret_previous', json.ai_secret_previous);\n  if (Array.isArray(json.secrets)) {\n    json.secrets.forEach((entry) => add('item.secrets', entry));\n  } else {\n    addList('item.secrets', json.secrets);\n  }\n\n  // 2. Same order as server/aiCredentials.js -> getDecryptionSecrets().\n  add('AI_CREDENTIALS_SECRET', readEnv('AI_CREDENTIALS_SECRET'));\n  add('AI_KEY_ENCRYPTION_SECRET', readEnv('AI_KEY_ENCRYPTION_SECRET'));\n  addList('AI_CREDENTIALS_SECRET_PREVIOUS', readEnv('AI_CREDENTIALS_SECRET_PREVIOUS'));\n  addList('AI_CREDENTIALS_SECRETS', readEnv('AI_CREDENTIALS_SECRETS'));\n  add('SUPABASE_SERVICE_ROLE_KEY', readEnv('SUPABASE_SERVICE_ROLE_KEY'));\n  add('PASSWORD_RESET_SECRET', readEnv('PASSWORD_RESET_SECRET'));\n  add('DRAFT_SIGNING_SECRET', readEnv('DRAFT_SIGNING_SECRET'));\n\n  return candidates;\n}\n\nfunction base64ToBytes(value) {\n  if (typeof Buffer !== 'undefined') {\n    return new Uint8Array(Buffer.from(value, 'base64'));\n  }\n  const binary = atob(value);\n  const bytes = new Uint8Array(binary.length);\n  for (let index = 0; index < binary.length; index += 1) {\n    bytes[index] = binary.charCodeAt(index);\n  }\n  return bytes;\n}\n\nlet nodeCrypto = null;\ntry {\n  nodeCrypto = require('node:crypto');\n} catch {\n  nodeCrypto = null;\n}\n\nfunction parseEncrypted(value) {\n  const parts = value.slice(ENC_PREFIX.length).split(':');\n  const [ivB64, tagB64, dataB64] = parts;\n  if (!ivB64 || !tagB64 || !dataB64) {\n    throw new Error('Malformed enc:v1 value.');\n  }\n  return { ivB64, tagB64, dataB64 };\n}\n\nfunction decryptWithNodeCrypto(value, secret) {\n  const { ivB64, tagB64, dataB64 } = parseEncrypted(value);\n  const key = nodeCrypto.createHash('sha256').update(secret, 'utf8').digest();\n  const decipher = nodeCrypto.createDecipheriv('aes-256-gcm', key, base64ToBytes(ivB64));\n  decipher.setAuthTag(base64ToBytes(tagB64));\n  return Buffer.concat([\n    decipher.update(base64ToBytes(dataB64)),\n    decipher.final(),\n  ]).toString('utf8');\n}\n\nasync function decryptWithWebCrypto(value, secret) {\n  const webcrypto = globalThis.crypto;\n  if (!webcrypto || !webcrypto.subtle) {\n    throw new Error(\n      'No crypto available. Enable node:crypto in n8n (NODE_FUNCTION_ALLOW_BUILTIN=crypto).'\n    );\n  }\n\n  const { ivB64, tagB64, dataB64 } = parseEncrypted(value);\n  const iv = base64ToBytes(ivB64);\n  const tag = base64ToBytes(tagB64);\n  const data = base64ToBytes(dataB64);\n\n  // WebCrypto expects ciphertext || authTag as one buffer.\n  const ciphertext = new Uint8Array(data.length + tag.length);\n  ciphertext.set(data, 0);\n  ciphertext.set(tag, data.length);\n\n  const digest = await webcrypto.subtle.digest('SHA-256', new TextEncoder().encode(secret));\n  const key = await webcrypto.subtle.importKey(\n    'raw',\n    digest,\n    { name: 'AES-GCM' },\n    false,\n    ['decrypt']\n  );\n  const plain = await webcrypto.subtle.decrypt(\n    { name: 'AES-GCM', iv, tagLength: 128 },\n    key,\n    ciphertext\n  );\n  return new TextDecoder().decode(plain);\n}\n\nasync function decryptValue(value, secret) {\n  if (nodeCrypto) return decryptWithNodeCrypto(value, secret);\n  return decryptWithWebCrypto(value, secret);\n}\n\nconst items = $input.all();\nconst results = [];\n\nfor (const item of items) {\n  const json = item && item.json ? item.json : {};\n  const raw =\n    typeof item?.json === 'string'\n      ? item.json\n      : json.ai_key ?? json.encrypted_key ?? json.encrypted ?? json.value ?? '';\n  const encrypted = String(raw == null ? '' : raw).trim();\n  const candidates = buildCandidates(json);\n\n  if (!encrypted) {\n    results.push({\n      json: {\n        ...json,\n        api_key: '',\n        decrypted: false,\n        matched_secret: '',\n        secret_index: -1,\n        rotated: false,\n        error: 'No encrypted key found on this item.',\n      },\n    });\n    continue;\n  }\n\n  // Legacy values were stored unencrypted; return them as-is.\n  if (!encrypted.startsWith(ENC_PREFIX)) {\n    results.push({\n      json: {\n        ...json,\n        api_key: encrypted,\n        decrypted: true,\n        matched_secret: 'plaintext',\n        secret_index: -1,\n        rotated: false,\n        error: '',\n      },\n    });\n    continue;\n  }\n\n  if (!candidates.length) {\n    results.push({\n      json: {\n        ...json,\n        api_key: '',\n        decrypted: false,\n        matched_secret: '',\n        secret_index: -1,\n        rotated: false,\n        error:\n          'No candidate secrets available. Set AI_CREDENTIALS_SECRET (or pass ai_secret on the item / $vars).',\n      },\n    });\n    continue;\n  }\n\n  let apiKey = '';\n  let matched = '';\n  let matchedIndex = -1;\n  let lastError = '';\n\n  for (let index = 0; index < candidates.length; index += 1) {\n    try {\n      apiKey = await decryptValue(encrypted, candidates[index].secret);\n      matched = candidates[index].name;\n      matchedIndex = index;\n      break;\n    } catch (error) {\n      lastError = error && error.message ? error.message : String(error);\n    }\n  }\n\n  if (!apiKey) {\n    results.push({\n      json: {\n        ...json,\n        api_key: '',\n        decrypted: false,\n        matched_secret: '',\n        secret_index: -1,\n        rotated: false,\n        error:\n          'No configured secret could decrypt this key. Add the original secret to AI_CREDENTIALS_SECRET_PREVIOUS or ai_secret. ' +\n          (lastError ? `Last error: ${lastError}` : ''),\n      },\n    });\n    continue;\n  }\n\n  const primary = String(readEnv('AI_CREDENTIALS_SECRET') || '').trim();\n  const used = candidates[matchedIndex];\n  const rotated = Boolean(primary) && used && used.secret !== primary;\n\n  results.push({\n    json: {\n      ...json,\n      api_key: apiKey,\n      decrypted: true,\n      matched_secret: matched,\n      secret_index: matchedIndex,\n      rotated,\n      error: '',\n    },\n  });\n}\n\nreturn results;\n"
+      },
+      "id": "38666eb6-a669-40f9-a0af-9d50ec329bf0",
+      "name": "Decrypt AI key",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When clicking 'Execute workflow'": {
+      "main": [
+        [
+          {
+            "node": "Encrypted key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Encrypted key": {
+      "main": [
+        [
+          {
+            "node": "Decrypt AI key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "faa9180b-14db-421e-b96c-53e8a6937583",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

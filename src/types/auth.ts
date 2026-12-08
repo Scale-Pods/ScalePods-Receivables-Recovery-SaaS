@@ -18,6 +18,7 @@ export interface UserAccount {
   isOwner?: boolean;
   domain?: string;
   createdAt: string;
+  authenticatedAt?: string;
 }
 
 export const STORAGE_KEY_USER = 'recovr_user_account';

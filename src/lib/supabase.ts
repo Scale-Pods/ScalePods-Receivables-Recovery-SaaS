@@ -266,6 +266,7 @@ export async function signUpUser(params: {
         isOwner: isOrgOwner || assignedRole === 'owner',
         domain: rootDomain,
         createdAt: createdRow.created_at || new Date().toISOString(),
+        authenticatedAt: new Date().toISOString(),
       };
 
       // Persist active session in localStorage
@@ -322,6 +323,7 @@ export async function signUpUser(params: {
       isOwner: isOrgOwner,
       domain: rootDomain,
       createdAt: new Date().toISOString(),
+      authenticatedAt: new Date().toISOString(),
     };
 
     const hashedPassword = await hashPassword(password);
@@ -398,6 +400,7 @@ export async function signInUser(params: {
         currency: getCurrencyCode(userRow.currency ?? userRow.Currency, 'INR'),
         role: assignedRole,
         createdAt: userRow.created_at || new Date().toISOString(),
+        authenticatedAt: new Date().toISOString(),
       };
 
       // Persist active session in localStorage
@@ -443,6 +446,7 @@ export async function signInUser(params: {
       currency: getCurrencyCode(userRecord.currency, 'INR'),
       role: assignedRole,
       createdAt: userRecord.createdAt,
+      authenticatedAt: new Date().toISOString(),
     };
 
     localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(account));
@@ -503,6 +507,7 @@ function accountFromGoogleCredentialRow(row: any, fallbackEmail: string): UserAc
     isOwner: assignedRole === 'owner',
     domain,
     createdAt: row.created_at || new Date().toISOString(),
+    authenticatedAt: new Date().toISOString(),
   };
 }
 
@@ -581,6 +586,7 @@ export async function signInWithGoogleUser(params: {
         currency: getCurrencyCode(existing.currency, 'INR'),
         role: existing.role || 'client',
         createdAt: existing.createdAt || new Date().toISOString(),
+        authenticatedAt: new Date().toISOString(),
       };
       localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(account));
       return { account, error: null };
@@ -664,6 +670,7 @@ export interface RemoteAccountState {
   connectedEmail: string | null;
   currency: string | null;
   planExpiresAt: string | null;
+  passwordChangedAt: string | null;
 }
 
 export async function fetchRemoteAccountState(
@@ -697,6 +704,7 @@ export async function fetchRemoteAccountState(
         row?.PlanExpiry ??
         row?.expires_at
       ),
+      passwordChangedAt: text(row?.password_changed_at ?? row?.PasswordChangedAt),
     };
   };
 

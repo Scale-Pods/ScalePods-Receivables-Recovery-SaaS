@@ -1,15 +1,16 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AlertTriangle, ArrowRight, CheckCircle2, Eye, EyeOff, Loader2, Lock } from 'lucide-react';
 import { confirmPasswordReset } from '../lib/passwordReset';
+
+const PASSWORD_MIN_LENGTH = 8;
 
 interface ResetPasswordPageProps {
   onDone: () => void;
 }
 
 export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({ onDone }) => {
-  const token = useMemo(
-    () => new URLSearchParams(window.location.search).get('token') || '',
-    []
+  const [token] = useState(
+    () => new URLSearchParams(window.location.search).get('token') || ''
   );
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -17,6 +18,13 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({ onDone }) 
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Strip the one-time token from the browser URL bar/history as soon as it is read.
+  useEffect(() => {
+    if (window.location.search.includes('token=')) {
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+  }, []);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -26,8 +34,8 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({ onDone }) 
       setErrorMsg('This reset link is missing its token. Request a new one from the login page.');
       return;
     }
-    if (password.length < 6) {
-      setErrorMsg('Password must be at least 6 characters.');
+    if (password.length < PASSWORD_MIN_LENGTH) {
+      setErrorMsg(`Password must be at least ${PASSWORD_MIN_LENGTH} characters.`);
       return;
     }
     if (password !== confirmPassword) {
@@ -78,7 +86,7 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({ onDone }) 
           <>
             <h1 className="text-xl font-bold text-zinc-900 dark:text-white">Create a new password</h1>
             <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
-              Choose a password of at least 6 characters for your Recovr account.
+              Choose a password of at least 8 characters for your ScalePods account.
             </p>
 
             {errorMsg && (
@@ -96,6 +104,7 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({ onDone }) 
                   <input
                     type={showPassword ? 'text' : 'password'}
                     required
+                    minLength={PASSWORD_MIN_LENGTH}
                     placeholder="••••••••••••"
                     value={password}
                     onChange={(event) => setPassword(event.target.value)}

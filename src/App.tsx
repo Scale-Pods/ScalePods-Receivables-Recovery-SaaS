@@ -72,6 +72,22 @@ export function App() {
       const remote = await fetchRemoteAccountState(cached);
       if (!remote) return;
 
+      if (remote.passwordChangedAt) {
+        const changedAtMs = Date.parse(remote.passwordChangedAt);
+        const authAtMs = cached.authenticatedAt ? Date.parse(cached.authenticatedAt) : NaN;
+        if (!Number.isNaN(changedAtMs) && (Number.isNaN(authAtMs) || authAtMs < changedAtMs)) {
+          try {
+            localStorage.removeItem(STORAGE_KEY_USER);
+          } catch {}
+          setCurrentUser(null);
+          setActiveView((prev) => (prev === 'dashboard' ? 'landing' : prev));
+          if (isDashboardPath(window.location.pathname)) {
+            window.history.pushState({}, '', '/');
+          }
+          return;
+        }
+      }
+
       const mergeRemote = (account: UserAccount): UserAccount => ({
         ...account,
         ...(remote.tier && account.planTier !== remote.tier ? { planTier: remote.tier } : {}),

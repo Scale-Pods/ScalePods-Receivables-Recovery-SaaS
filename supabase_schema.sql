@@ -35,7 +35,8 @@ create table if not exists public."Credentials" (
   ai_model text,
   ai_key text,
   call_key text,
-  call_voice jsonb
+  call_voice jsonb,
+  password_changed_at timestamptz
 );
 
 -- Incremental migrations for existing installs
@@ -44,6 +45,7 @@ alter table public."Credentials" add column if not exists "Sequence" text;
 alter table public."Credentials" add column if not exists currency text not null default 'INR';
 alter table public."Credentials" add column if not exists "Call_PhNo" text;
 alter table public."Credentials" add column if not exists "Call_Key" text;
+alter table public."Credentials" add column if not exists password_changed_at timestamptz;
 
 -- Per-account AI provider credentials
 -- ai_model is the connected drafting/extraction model (gpt-*, claude-*, gemini-*).

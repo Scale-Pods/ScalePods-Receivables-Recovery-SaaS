@@ -50,8 +50,8 @@ import { LedgerTableBlock } from './components/LedgerTableBlock';
 import { ForecastAndTeamBlock } from './components/ForecastAndTeamBlock';
 import { SequenceEngineBlock } from './components/SequenceEngineBlock';
 import { InvoiceIntakeBlock } from './components/InvoiceIntakeBlock';
-import { CustomerPortalModal } from './components/CustomerPortalModal';
 import { PlanSettingsModal } from './components/PlanSettingsModal';
+import { fetchProofDownloadUrl } from '../lib/customerPortal';
 import { ChannelSetupModal } from './components/ChannelSetupModal';
 import { AI_SETUP_EVENT } from '../lib/aiCredentials';
 import { calculateQuotaUsage } from './utils/quota';
@@ -157,9 +157,7 @@ export function DashboardView({
     }
   }, [currentUser?.planTier]);
 
-  // Customer Portal Modal
-  const [isCustomerPortalOpen, setIsCustomerPortalOpen] = useState<boolean>(false);
-  const [selectedInvoiceForPortal, setSelectedInvoiceForPortal] = useState<Invoice | null>(null);
+  const [proofSignedUrl, setProofSignedUrl] = useState<string | null>(null);
 
   // Plan Settings Modal
   const [isPlanSettingsOpen, setIsPlanSettingsOpen] = useState<boolean>(false);
@@ -820,6 +818,16 @@ export function DashboardView({
   // Owner Action 2: View Proof
   const handleViewProof = (invoice: Invoice) => {
     setSelectedInvoiceForProof(invoice);
+    setProofSignedUrl(null);
+    if (invoice.id && !String(invoice.id).startsWith('inv-')) {
+      void fetchProofDownloadUrl({
+        invoiceId: String(invoice.id),
+        customerUid: currentUser?.customer_uid || currentUser?.uid || currentUser?.id,
+        customerEmail: currentUser?.email,
+      }).then((res) => {
+        if (res.signedUrl) setProofSignedUrl(res.signedUrl);
+      });
+    }
   };
 
   const handleConfirmVerification = (invoice: Invoice) => {
@@ -1255,8 +1263,72 @@ export function DashboardView({
 
     if (actionKey === 'approve_settlement') {
       if (targetInvoice) handleApproveSettlement(targetInvoice);
-    } else if (actionKey === 'confirm_unmatched_payment') {
+    } else if (actionKey === 'confirm_unmatched_payment' || actionKey === 'verify_paid') {
       if (targetInvoice) handleMarkPaid(targetInvoice);
+    } else if (actionKey === 'reject_hold') {
+      if (targetInvoice) {
+        const resumedStatus: InvoiceStatus = targetInvoice.promisedDate ? 'promise' : 'active';
+        let updatedInv: Invoice = { ...targetInvoice };
+        setInvoices((prev) =>
+          prev.map((inv) => {
+            if (inv.id !== targetInvoice.id) return inv;
+            updatedInv = {
+              ...inv,
+              status: resumedStatus,
+              pauseUntil: undefined,
+              pauseReason: undefined,
+              escalation: undefined,
+              timeline: [
+                {
+                  id: `t-${Date.now()}`,
+                  timestamp: new Date().toISOString(),
+                  type: 'owner_action',
+                  title: 'Verification Hold Rejected — Outreach Resumed',
+                  description: 'Owner could not verify reported payment and resumed recovery outreach.',
+                },
+                ...inv.timeline,
+              ],
+            };
+            return updatedInv;
+          })
+        );
+        const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+        saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
+      }
+      setFocusItems((prev) => prev.filter((f) => f.id !== item.id));
+      addToast('info', 'Outreach Resumed', `Verification hold cleared for ${item.invoiceId}.`);
+    } else if (actionKey === 'resolve_dispute') {
+      if (targetInvoice) {
+        const resumedStatus: InvoiceStatus = targetInvoice.promisedDate ? 'promise' : 'active';
+        let updatedInv: Invoice = { ...targetInvoice };
+        setInvoices((prev) =>
+          prev.map((inv) => {
+            if (inv.id !== targetInvoice.id) return inv;
+            updatedInv = {
+              ...inv,
+              status: resumedStatus,
+              hasDispute: false,
+              disputeReason: undefined,
+              escalation: undefined,
+              timeline: [
+                {
+                  id: `t-${Date.now()}`,
+                  timestamp: new Date().toISOString(),
+                  type: 'owner_action',
+                  title: 'Dispute Resolved — Outreach Resumed',
+                  description: 'Owner reviewed customer objection and resumed recovery sequence.',
+                },
+                ...inv.timeline,
+              ],
+            };
+            return updatedInv;
+          })
+        );
+        const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+        saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
+      }
+      setFocusItems((prev) => prev.filter((f) => f.id !== item.id));
+      addToast('success', 'Dispute Resolved', `Outreach resumed for ${item.invoiceId}.`);
     } else if (actionKey === 'view_wire_slip') {
       if (targetInvoice) handleViewProof(targetInvoice);
     } else if (actionKey === 'reissue_with_po') {
@@ -1796,160 +1868,6 @@ export function DashboardView({
     }
   };
 
-  // Customer Portal: Payment simulation
-  const handleCustomerPaymentSuccess = (invoice: Invoice, amountPaid: number, method: string) => {
-    const portalPaymentType: PaymentType = method.toLowerCase().includes('upi') ? 'UPI' : 'Bank Transfer';
-    if (amountPaid >= invoice.amount) {
-      // The portal already knows the Razorpay method, so skip the manual picker.
-      completeMarkPaid(invoice, {
-        mode: 'full',
-        paidNow: invoice.amount,
-        paymentType: portalPaymentType,
-        note: `Full payment of ${formatMoney(amountPaid, invoice.currency)} received via Razorpay (${method}).`,
-      });
-      addToast(
-        'success',
-        'Full Payment Cleared via Razorpay',
-        `${formatMoney(amountPaid, invoice.currency)} confirmed via ${method}. Outstanding: ${getCurrencySymbol(invoice.currency)}0.`
-      );
-    } else if (amountPaid > 0) {
-      completeMarkPaid(invoice, {
-        mode: 'partial',
-        paidNow: amountPaid,
-        promisedDate: invoice.promisedDate,
-        paymentType: portalPaymentType,
-        note: `Part payment of ${formatMoney(amountPaid, invoice.currency)} received via Razorpay (${method}).`,
-      });
-    }
-  };
-
-  // Customer Portal: "I Have Paid" 3-day hold
-  const handleReportPaidHold = (invoice: Invoice, proofNotes: string) => {
-    const pauseUntil = computePauseUntilDate('3 days');
-    const pauseReason = proofNotes || '3-day verification hold pending bank check';
-    let updatedInv: Invoice = { ...invoice };
-    setInvoices((prev) =>
-      prev.map((inv) => {
-        if (inv.id !== invoice.id) return inv;
-        updatedInv = {
-          ...inv,
-          status: 'paused',
-          pauseUntil,
-          pauseReason,
-          timeline: [
-            {
-              id: `tl-${Date.now()}`,
-              timestamp: new Date().toISOString(),
-              type: 'customer_reply',
-              title: 'Customer Reported "I Have Paid" — 3-Day Verification Hold',
-              description: `${proofNotes}. Reminders paused until ${pauseUntil} pending owner bank check.`,
-            },
-            ...inv.timeline,
-          ],
-        };
-        return updatedInv;
-      })
-    );
-    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
-    saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
-
-    setFocusItems((prev) => [
-      {
-        id: `foc-${Date.now()}`,
-        type: 'payment_confirmation',
-        title: 'Verify Bank NEFT / RTGS Credit',
-        customerName: invoice.customerName,
-        company: invoice.customerCompany,
-        invoiceId: invoice.invoiceNumber,
-        amount: invoice.amount,
-        badgeText: '3-Day Hold Active',
-        badgeVariant: 'amber',
-        description: `Customer submitted UTR payment on customer portal. Check bank credit or resume follow-up.`,
-        actionPrimary: { label: 'Confirm UTR Paid', actionKey: 'verify_paid' },
-        actionSecondary: { label: 'Reject & Resume', actionKey: 'reject_hold' },
-      },
-      ...prev,
-    ]);
-
-    addToast('warning', '3-Day Verification Hold Activated', `Automated outreach paused for ${invoice.customerCompany}.`);
-  };
-
-  // Customer Portal: Remittance Proof upload
-  const handleUploadProofFromPortal = (invoice: Invoice, fileName: string) => {
-    const nowIso = new Date().toISOString();
-    let updatedInv: Invoice = { ...invoice };
-    setInvoices((prev) =>
-      prev.map((inv) => {
-        if (inv.id !== invoice.id) return inv;
-        updatedInv = {
-          ...inv,
-          hasProofFile: true,
-          proofFile: {
-            id: `prf-${Date.now()}`,
-            filename: fileName,
-            fileType: 'pdf',
-            uploadDate: nowIso,
-            amountReported: invoice.amount,
-            bankReference: 'Customer Portal Upload',
-            customerName: invoice.customerName,
-            status: 'pending_review',
-          },
-          timeline: [
-            {
-              id: `tl-${Date.now()}`,
-              timestamp: nowIso,
-              type: 'proof_uploaded',
-              title: 'Remittance Proof File Uploaded',
-              description: `Customer attached ${fileName} (Status: Received). Awaiting Razorpay/bank reconciliation.`,
-            },
-            ...inv.timeline,
-          ],
-        };
-        return updatedInv;
-      })
-    );
-    if (selectedInvoiceForTimeline?.id === invoice.id) {
-      setSelectedInvoiceForTimeline(updatedInv);
-    }
-    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
-    saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
-    addToast('success', 'Proof Received', `${fileName} attached to ${invoice.invoiceNumber}.`);
-  };
-
-  // Customer Portal: Dispute ticket
-  const handleRaiseDisputeFromPortal = (invoice: Invoice, reason: string) => {
-    const nowIso = new Date().toISOString();
-    let updatedInv: Invoice = { ...invoice };
-    setInvoices((prev) =>
-      prev.map((inv) => {
-        if (inv.id !== invoice.id) return inv;
-        updatedInv = {
-          ...inv,
-          hasDispute: true,
-          disputeReason: reason,
-          status: 'disputed',
-          timeline: [
-            {
-              id: `tl-${Date.now()}`,
-              timestamp: nowIso,
-              type: 'dispute_opened',
-              title: 'Customer Dispute Raised',
-              description: `Customer filed ticket: "${reason}". Disputed balance isolated.`,
-            },
-            ...inv.timeline,
-          ],
-        };
-        return updatedInv;
-      })
-    );
-    if (selectedInvoiceForTimeline?.id === invoice.id) {
-      setSelectedInvoiceForTimeline(updatedInv);
-    }
-    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
-    saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
-    addToast('warning', 'Dispute Ticket Raised', `Outreach paused on disputed portion for ${invoice.customerCompany}.`);
-  };
-
   const handleAccountProfileSaved = async (updatedAccount: UserAccount) => {
     const prevCode = accountCurrency;
     const nextCode = getCurrencyCode(updatedAccount.currency, 'INR');
@@ -2120,10 +2038,6 @@ export function DashboardView({
         setSelectedEntity={setSelectedEntity}
         entities={mockBusinessEntities}
         pendingActionsCount={focusItems.length}
-        onOpenCustomerPortal={() => {
-          setSelectedInvoiceForPortal(invoices[0]);
-          setIsCustomerPortalOpen(true);
-        }}
         onOpenPlanSettings={() => setIsPlanSettingsOpen(true)}
         onOpenChannelSetup={() => setIsChannelSetupOpen(true)}
         quota={quota}
@@ -2142,10 +2056,6 @@ export function DashboardView({
           entities={entities}
           pendingActionsCount={focusItems.length}
           currentUser={currentUser}
-          onOpenCustomerPortal={() => {
-            setSelectedInvoiceForPortal(invoices[0]);
-            setIsCustomerPortalOpen(true);
-          }}
           onOpenPlanSettings={() => setIsPlanSettingsOpen(true)}
           onOpenAccount={() => navigateToTab('account')}
           onSwitchToLanding={onSwitchToLanding}
@@ -2358,7 +2268,11 @@ export function DashboardView({
       <ProofModal
         invoice={selectedInvoiceForProof}
         proof={selectedInvoiceForProof?.proofFile || null}
-        onClose={() => setSelectedInvoiceForProof(null)}
+        signedDownloadUrl={proofSignedUrl}
+        onClose={() => {
+          setSelectedInvoiceForProof(null);
+          setProofSignedUrl(null);
+        }}
         onConfirmVerification={handleConfirmVerification}
       />
 
@@ -2388,21 +2302,6 @@ export function DashboardView({
         customer={selectedCustomerForRisk}
         onClose={() => setSelectedCustomerForRisk(null)}
       />
-
-      {/* Customer Facing Payment Page Portal Modal (Feature #10) */}
-      {isCustomerPortalOpen && (
-        <CustomerPortalModal
-          invoice={selectedInvoiceForPortal || invoices[0]}
-          onClose={() => {
-            setIsCustomerPortalOpen(false);
-            setSelectedInvoiceForPortal(null);
-          }}
-          onPaymentSuccess={handleCustomerPaymentSuccess}
-          onReportPaidHold={handleReportPaidHold}
-          onUploadProof={handleUploadProofFromPortal}
-          onRaiseDispute={handleRaiseDisputeFromPortal}
-        />
-      )}
 
       {/* Plan Settings, Quotas & Safety Modal (Feature #13) */}
       {isPlanSettingsOpen && (

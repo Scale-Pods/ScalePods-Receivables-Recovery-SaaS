@@ -14,7 +14,6 @@ interface TopNavbarProps {
   entities?: BusinessEntity[];
   pendingActionsCount?: number;
   currentUser?: UserAccount | null;
-  onOpenCustomerPortal?: () => void;
   onOpenPlanSettings?: () => void;
   onSwitchToLanding?: () => void;
   onSignOut?: () => void;

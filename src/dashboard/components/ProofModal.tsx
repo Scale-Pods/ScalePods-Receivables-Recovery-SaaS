@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, Check } from 'lucide-react';
+import { X, Check, ExternalLink, FileText } from 'lucide-react';
 import { Invoice, ProofFile } from '../types/dashboard';
 import { formatMoney } from '../utils/formatters';
 import { getCurrencyCode } from '../../lib/currency';
@@ -7,6 +7,7 @@ import { getCurrencyCode } from '../../lib/currency';
 interface ProofModalProps {
   invoice: Invoice | null;
   proof: ProofFile | null;
+  signedDownloadUrl?: string | null;
   onClose: () => void;
   onConfirmVerification: (invoice: Invoice) => void;
 }
@@ -14,10 +15,17 @@ interface ProofModalProps {
 export const ProofModal: React.FC<ProofModalProps> = ({
   invoice,
   proof,
+  signedDownloadUrl,
   onClose,
   onConfirmVerification,
 }) => {
   if (!invoice || !proof) return null;
+
+  const attachmentUrl = signedDownloadUrl || (
+    proof.previewUrl && (proof.previewUrl.startsWith('data:') || proof.previewUrl.startsWith('https://'))
+      ? proof.previewUrl
+      : null
+  );
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150">
@@ -75,11 +83,31 @@ export const ProofModal: React.FC<ProofModalProps> = ({
               </div>
 
               <div className="pt-2.5 mt-2.5 border-t border-zinc-200 dark:border-zinc-800 flex items-baseline justify-between">
-                <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">Total Cleared:</span>
+                <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">Amount Reported:</span>
                 <span className="text-xl font-bold font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">
                   {formatMoney(proof.amountReported, invoice.currency)} {getCurrencyCode(invoice.currency)}
                 </span>
               </div>
+              {proof.filename && (
+                <div className="pt-2 flex items-center justify-between gap-2 text-[11px]">
+                  <span className="inline-flex items-center gap-1.5 text-zinc-600 dark:text-zinc-300 truncate">
+                    <FileText className="w-3.5 h-3.5 text-purple-500 shrink-0" />
+                    <span className="truncate">{proof.filename}</span>
+                  </span>
+                  {attachmentUrl && (
+                    <a
+                      href={attachmentUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      download={proof.filename}
+                      className="inline-flex items-center gap-1 text-purple-600 dark:text-purple-400 hover:underline font-semibold shrink-0"
+                    >
+                      <span>Open file</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 

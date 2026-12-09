@@ -22,6 +22,7 @@ import { OAuthCallbackHandler } from './components/OAuthCallbackHandler';
 import { GoogleAuthCallbackHandler } from './components/GoogleAuthCallbackHandler';
 import { ResetPasswordPage } from './components/ResetPasswordPage';
 import { LegalPage, type LegalDocType } from './components/LegalPage';
+import { CustomerPortalPage } from './components/CustomerPortalPage';
 import { AIChatWidget } from '@/components/ui/ai-chat-widget';
 import { nextPlanExpiry } from './lib/planExpiry';
 
@@ -55,6 +56,7 @@ export function App() {
     | 'reset-password'
     | 'privacy-policy'
     | 'terms-of-service'
+    | 'customer-portal'
   >('landing');
 
   // Auth state
@@ -182,6 +184,9 @@ export function App() {
         setIsPurchaseModalOpen(false);
       } else if (path === '/reset-password') {
         setActiveView('reset-password');
+        setIsPurchaseModalOpen(false);
+      } else if (path === '/portal' || path === '/pay') {
+        setActiveView('customer-portal');
         setIsPurchaseModalOpen(false);
       } else if (path === '/privacy-policy' || path === '/privacy') {
         setActiveView('privacy-policy');
@@ -355,6 +360,16 @@ export function App() {
   // One-time password reset page (/reset-password?token=...)
   if (activeView === 'reset-password') {
     return <ResetPasswordPage onDone={handleReturnToLogin} />;
+  }
+
+  // Independent debtor customer portal (/portal?token=...) — never renders SaaS dashboard
+  if (activeView === 'customer-portal') {
+    return (
+      <CustomerPortalPage
+        isDark={isDark}
+        onToggleTheme={() => setIsDark((prev) => !prev)}
+      />
+    );
   }
 
   // Legal pages (/privacy-policy and /terms-of-service)

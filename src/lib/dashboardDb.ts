@@ -509,7 +509,26 @@ export function recoveryRowToInvoice(row: any, defaultCurrency = 'INR'): Invoice
     escalation: getEscalationValue(row) || undefined,
     lastTouch,
     nextScheduledStep: row.next_action || (daysOverdue > 21 ? 'Manual Review' : 'Day 1 Friendly Email'),
-    hasProofFile: false,
+    hasProofFile: Boolean(row.proof_name || row.proof_url),
+    ...(row.proof_name || row.proof_url
+      ? {
+          proofFile: {
+            id: `prf-${row.id}`,
+            filename: String(row.proof_name || 'Customer_Payment_Proof'),
+            fileType: String(row.proof_name || '').toLowerCase().endsWith('.png')
+              ? 'png'
+              : String(row.proof_name || '').toLowerCase().match(/\.jpe?g$/)
+                ? 'jpeg'
+                : 'pdf',
+            uploadDate: String(row.proof_uploaded_at || row.updated_at || new Date().toISOString()),
+            amountReported: amount,
+            bankReference: pauseReasonValue || getEscalationValue(row) || 'Customer Portal',
+            customerName: partyName,
+            status: isPaidRow ? 'verified' : 'pending_review',
+            ...(row.proof_url ? { previewUrl: String(row.proof_url) } : {}),
+          },
+        }
+      : {}),
     hasTicket: false,
     hasDispute: Boolean(row.dispute === 'yes' || row.dispute === 'true'),
     disputeReason: row.dispute_reason || (row.dispute === 'yes' ? 'Dispute flagged during recovery' : undefined),
@@ -876,6 +895,28 @@ export function recoveryRowsToFocusItems(invoices: Invoice[], rawRows: any[] = [
     if (escalation) {
       if (isDuplicateEscalation(escalation)) {
         items.push(buildDuplicateFocusItem({ ...inv, escalation }, invoices));
+      } else if (/portal payment verification|payment proof uploaded/i.test(escalation)) {
+        items.push({
+          id: `focus-payver-${inv.id}`,
+          type: 'payment_confirmation',
+          title: `Verify Customer Payment: ${inv.customerCompany}`,
+          customerName: inv.customerName,
+          company: inv.customerCompany,
+          invoiceId: inv.invoiceNumber,
+          amount: inv.amount,
+          badgeText: inv.hasProofFile ? 'Proof Attached' : '3-Day Hold Active',
+          badgeVariant: 'amber',
+          description: `${escalation}. Confirm payment credit or reject to resume outreach.`,
+          actionPrimary: {
+            label: 'Confirm Paid',
+            actionKey: 'verify_paid',
+          },
+          actionSecondary: {
+            label: 'Reject & Resume',
+            actionKey: 'reject_hold',
+          },
+          details: { escalation, hasProofFile: inv.hasProofFile },
+        });
       } else {
         items.push({
           id: `focus-esc-${inv.id}`,

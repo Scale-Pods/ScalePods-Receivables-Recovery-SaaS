@@ -302,7 +302,11 @@ create table if not exists public.recovery_outreach (
   custom_sequence_config jsonb,
   custom_voice_config jsonb,
   custom_recovery_rules jsonb,
-  audit_log jsonb default '[]'::jsonb
+  audit_log jsonb default '[]'::jsonb,
+  proof_url text,
+  proof_name text,
+  proof_uploaded_at timestamptz,
+  opted_out_channels jsonb default '[]'::jsonb
 );
 
 -- Incremental migrations for existing recovery_outreach installs
@@ -323,6 +327,10 @@ alter table public.recovery_outreach add column if not exists pause_until date;
 alter table public.recovery_outreach add column if not exists pause_reason text;
 alter table public.recovery_outreach add column if not exists dispute_reason text;
 alter table public.recovery_outreach add column if not exists audit_log jsonb default '[]'::jsonb;
+alter table public.recovery_outreach add column if not exists proof_url text;
+alter table public.recovery_outreach add column if not exists proof_name text;
+alter table public.recovery_outreach add column if not exists proof_uploaded_at timestamptz;
+alter table public.recovery_outreach add column if not exists opted_out_channels jsonb default '[]'::jsonb;
 
 -- Custom voice & recovery rule configurations
 alter table public.recovery_outreach add column if not exists custom_voice_config jsonb;

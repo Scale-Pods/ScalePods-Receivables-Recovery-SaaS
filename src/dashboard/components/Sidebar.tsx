@@ -39,7 +39,6 @@ interface SidebarProps {
   setSelectedEntity: (entity: BusinessEntity) => void;
   entities: BusinessEntity[];
   pendingActionsCount: number;
-  onOpenCustomerPortal: () => void;
   onOpenPlanSettings: () => void;
   onOpenChannelSetup?: () => void;
   quota?: QuotaUsage;
@@ -52,7 +51,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isDark,
   setIsDark,
   pendingActionsCount,
-  onOpenCustomerPortal,
   onOpenPlanSettings,
   onOpenChannelSetup,
   quota,

@@ -13,6 +13,7 @@ import chatImageHandler from './api/chat-image.js'
 import forgotPasswordHandler from './api/forgot-password.js'
 import resetPasswordHandler from './api/reset-password.js'
 import changePasswordHandler from './api/change-password.js'
+import customerPortalHandler from './api/customer-portal.js'
 import exchangeRatesHandler from './api/exchange-rates.js'
 
 function googleTokenExchangePlugin(env: Record<string, string>): Plugin {
@@ -289,6 +290,19 @@ function invoiceWorkflowPlugin(env: Record<string, string>): Plugin {
   return {
     name: 'invoice-workflow-dev-middleware',
     configureServer(server) {
+      server.middlewares.use('/api/customer-portal', async (req, res) => {
+        await customerPortalHandler(req, res, env)
+      })
+      for (const [path, handler] of Object.entries(routes)) {
+        server.middlewares.use(path, async (req, res) => {
+          await handler(req, res, env)
+        })
+      }
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use('/api/customer-portal', async (req, res) => {
+        await customerPortalHandler(req, res, env)
+      })
       for (const [path, handler] of Object.entries(routes)) {
         server.middlewares.use(path, async (req, res) => {
           await handler(req, res, env)

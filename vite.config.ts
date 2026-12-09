@@ -12,6 +12,7 @@ import dialnexaPhoneNumbersHandler from './api/dialnexa-phone-numbers.js'
 import chatImageHandler from './api/chat-image.js'
 import forgotPasswordHandler from './api/forgot-password.js'
 import resetPasswordHandler from './api/reset-password.js'
+import changePasswordHandler from './api/change-password.js'
 import exchangeRatesHandler from './api/exchange-rates.js'
 
 function googleTokenExchangePlugin(env: Record<string, string>): Plugin {
@@ -146,6 +147,7 @@ function passwordResetPlugin(env: Record<string, string>): Plugin {
   const routes = [
     ['/api/forgot-password', forgotPasswordHandler],
     ['/api/reset-password', resetPasswordHandler],
+    ['/api/change-password', changePasswordHandler],
   ] as const
 
   const attach = (middlewares: {

@@ -6,7 +6,7 @@
  */
 
 import { createClient } from '@supabase/supabase-js';
-import { createHash, pbkdf2Sync, randomBytes } from 'node:crypto';
+import { createHash, pbkdf2Sync, randomBytes, timingSafeEqual } from 'node:crypto';
 import { validateEmailFormat } from '../src/lib/contactValidation.mjs';
 
 const RESET_TTL_MS = 30 * 60 * 1000;
@@ -199,6 +199,36 @@ export function hashPassword(password) {
   const salt = randomBytes(PBKDF2_SALT_BYTES);
   const derived = pbkdf2Sync(password, salt, PBKDF2_ITERATIONS, PBKDF2_KEY_LENGTH, 'sha256');
   return `pbkdf2:${PBKDF2_ITERATIONS}:${salt.toString('hex')}:${derived.toString('hex')}`;
+}
+
+export function verifyStoredPassword(plainText, storedValue) {
+  if (!plainText || !storedValue) return false;
+  const rawStored = String(storedValue);
+  const rawPlain = String(plainText);
+
+  if (rawStored.startsWith('pbkdf2:')) {
+    const parts = rawStored.split(':');
+    if (parts.length !== 4) return false;
+    const iterations = parseInt(parts[1], 10);
+    const saltHex = parts[2];
+    const expectedHex = parts[3];
+    if (!Number.isFinite(iterations) || iterations <= 0 || !saltHex || !expectedHex) {
+      return false;
+    }
+    try {
+      const salt = Buffer.from(saltHex, 'hex');
+      const expected = Buffer.from(expectedHex, 'hex');
+      if (!salt.length || !expected.length) return false;
+      const derived = pbkdf2Sync(rawPlain, salt, iterations, expected.length, 'sha256');
+      return derived.length === expected.length && timingSafeEqual(derived, expected);
+    } catch {
+      return false;
+    }
+  }
+
+  const a = Buffer.from(rawPlain, 'utf8');
+  const b = Buffer.from(rawStored, 'utf8');
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 function normalizeEmail(value) {
@@ -650,6 +680,112 @@ export async function handleResetPassword(req, res, env = process.env, deps = {}
     return sendJson(res, 500, {
       success: false,
       message: error?.message || 'Unable to reset the password right now.',
+    });
+  }
+}
+
+export async function handleChangePassword(req, res, env = process.env, deps = {}) {
+  cors(req, res, env);
+  if (req.method === 'OPTIONS') {
+    res.statusCode = 200;
+    return res.end();
+  }
+  if (req.method !== 'POST') {
+    return sendJson(res, 405, { success: false, message: 'Method not allowed' });
+  }
+
+  const ipLimit = consumeIpRateLimit('change', getClientIp(req), MAX_RESET_IP_REQUESTS, IP_RATE_WINDOW_MS);
+  if (!ipLimit.allowed) {
+    res.setHeader?.('Retry-After', String(ipLimit.retryAfterSeconds));
+    return sendJson(res, 429, {
+      success: false,
+      message: 'Too many password change attempts. Please wait a few minutes and try again.',
+    });
+  }
+
+  try {
+    const body = await readJsonBody(req);
+    const email = normalizeEmail(body.email);
+    const requestedUid = String(body.customer_uid ?? body.customerUid ?? body.uid ?? '').trim();
+    const currentPassword = String(body.currentPassword || '');
+    const newPassword = String(body.newPassword || '');
+
+    const emailCheck = validateEmailFormat(email);
+    if (!emailCheck.isValid) {
+      return sendJson(res, 400, {
+        success: false,
+        message: emailCheck.error || 'A valid account email is required.',
+      });
+    }
+    if (!currentPassword) {
+      return sendJson(res, 400, {
+        success: false,
+        message: 'Enter your current password.',
+      });
+    }
+    if (newPassword.length < PASSWORD_MIN_LENGTH) {
+      return sendJson(res, 400, {
+        success: false,
+        message: `New password must be at least ${PASSWORD_MIN_LENGTH} characters.`,
+      });
+    }
+    if (newPassword === currentPassword) {
+      return sendJson(res, 400, {
+        success: false,
+        message: 'New password must be different from your current password.',
+      });
+    }
+
+    const supabase = deps.supabase || getPasswordResetSupabaseClient(env);
+    const row = await findCredentialRow(supabase, email);
+    if (!row) {
+      return sendJson(res, 404, {
+        success: false,
+        message: NO_ACCOUNT_MESSAGE,
+      });
+    }
+
+    const rowUid = String(row.customer_uid ?? row.uid ?? '').trim();
+    if (requestedUid && requestedUid !== 'local_user' && rowUid && requestedUid !== rowUid && requestedUid !== String(row.id || '')) {
+      return sendJson(res, 403, {
+        success: false,
+        message: 'Account verification mismatch. Please sign in again.',
+      });
+    }
+
+    const storedPassword = row.Password ?? row.password;
+    if (!verifyStoredPassword(currentPassword, storedPassword)) {
+      return sendJson(res, 401, {
+        success: false,
+        message: 'Current password is incorrect.',
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    const updateError = await updateCredentialPassword(
+      supabase,
+      email,
+      hashPassword(newPassword),
+      nowIso
+    );
+    if (updateError) {
+      console.error('Change password write failed:', updateError.message);
+      return sendJson(res, 500, {
+        success: false,
+        message: 'Unable to update your password right now. Please try again.',
+      });
+    }
+
+    return sendJson(res, 200, {
+      success: true,
+      message: 'Password updated. Older sessions have been signed out.',
+      passwordChangedAt: nowIso,
+    });
+  } catch (error) {
+    console.error('Change password error:', error);
+    return sendJson(res, 500, {
+      success: false,
+      message: error?.message || 'Unable to change your password right now.',
     });
   }
 }

@@ -803,6 +803,8 @@ test('buildRecoveryRow pauses duplicate approvals and tags Escalation for Approv
   assert.equal(row.pause_reason, 'Pending duplicate review in Approvals');
   assert.equal(row.Escalation, formatDuplicateEscalationValue(duplicate, extracted));
   assert.ok(row.Escalation.includes('[ref:39]'));
+  assert.ok(Array.isArray(row.audit_log) && row.audit_log.length === 1);
+  assert.equal(row.audit_log[0].title, 'Duplicate Invoice Sent to Approvals');
 });
 
 test('resolveDuplicateAction supports keep_both, keep_new, keep_existing, and rejects wrong account', async () => {
@@ -866,6 +868,10 @@ test('resolveDuplicateAction supports keep_both, keep_new, keep_existing, and re
   assert.equal(sbKeepNew.rows[0].id, 42);
   assert.equal(sbKeepNew.rows[0].status, 'Active');
   assert.equal(sbKeepNew.rows[0].Escalation, null);
+  assert.ok(
+    Array.isArray(sbKeepNew.rows[0].audit_log) &&
+      sbKeepNew.rows[0].audit_log.some((evt) => evt.title === 'Duplicate Resolved: Kept Uploaded Invoice')
+  );
 
   // keep_existing removes #42 and preserves #39
   const sbKeepExisting = createMutableRecoverySupabase(baseRows);

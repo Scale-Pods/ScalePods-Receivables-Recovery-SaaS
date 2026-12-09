@@ -6,8 +6,11 @@ import {
   Check,
   ChevronRight,
   Coins,
+  Eye,
+  EyeOff,
   Fingerprint,
   Globe2,
+  KeyRound,
   Mail,
   MailCheck,
   Pencil,
@@ -18,9 +21,11 @@ import {
   UserRound,
   X,
 } from 'lucide-react';
-import { UserAccount } from '../../types/auth';
+import { STORAGE_KEY_USER, UserAccount } from '../../types/auth';
 import { updateUserProfileInSupabase } from '../../lib/supabase';
+import { changeAccountPassword } from '../../lib/passwordReset';
 import { nextPlanExpiry } from '../../lib/planExpiry';
+import { formatPlanName } from '../../lib/planLimits';
 import { getCurrencyCode, getCurrencyInfo } from '../../lib/currency';
 import { CurrencySelect } from '../../components/CurrencySelect';
 
@@ -63,6 +68,14 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
   const [isCurrencyValid, setIsCurrencyValid] = useState<boolean>(true);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState('');
+  const [isChangingPassword, setIsChangingPassword] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [isSavingPassword, setIsSavingPassword] = useState(false);
+  const [passwordError, setPasswordError] = useState('');
 
   if (!user) {
     return (
@@ -142,6 +155,78 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
     }
   };
 
+  const resetPasswordForm = () => {
+    setCurrentPassword('');
+    setNewPassword('');
+    setConfirmPassword('');
+    setShowCurrentPassword(false);
+    setShowNewPassword(false);
+    setPasswordError('');
+    setIsChangingPassword(false);
+  };
+
+  const handleChangePassword = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setPasswordError('');
+
+    if (!currentPassword) {
+      setPasswordError('Enter your current password.');
+      return;
+    }
+    if (newPassword.length < 8) {
+      setPasswordError('New password must be at least 8 characters.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordError('New passwords do not match.');
+      return;
+    }
+    if (newPassword === currentPassword) {
+      setPasswordError('New password must be different from your current password.');
+      return;
+    }
+
+    setIsSavingPassword(true);
+    try {
+      const result = await changeAccountPassword({
+        email: user.email,
+        customer_uid: user.customer_uid || user.uid || user.id,
+        currentPassword,
+        newPassword,
+      });
+
+      if (!result.success) {
+        const message = result.message || 'Unable to change password right now.';
+        setPasswordError(message);
+        onToast?.('warning', 'Password not changed', message);
+        return;
+      }
+
+      const nextAuthenticatedAt = result.passwordChangedAt || new Date().toISOString();
+      const updatedAccount: UserAccount = {
+        ...user,
+        authenticatedAt: nextAuthenticatedAt,
+      };
+      try {
+        localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(updatedAccount));
+      } catch {}
+      await onSaved(updatedAccount);
+
+      resetPasswordForm();
+      onToast?.(
+        'success',
+        'Password updated',
+        'Your new password is saved and older sessions have been signed out.'
+      );
+    } catch (err: any) {
+      const message = err?.message || 'Unexpected error while updating your password.';
+      setPasswordError(message);
+      onToast?.('warning', 'Password not changed', message);
+    } finally {
+      setIsSavingPassword(false);
+    }
+  };
+
   const isFreePlan = (user.planTier || 'free') === 'free';
   const planExpiry =
     user.planExpiresAt || nextPlanExpiry(user.createdAt, user.billingCycle || 'monthly');
@@ -184,7 +269,7 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
     {
       icon: Sparkles,
       label: 'Plan Tier',
-      value: `${(user.planTier || 'free').toUpperCase()} · ${user.billingCycle || 'monthly'}`,
+      value: `${formatPlanName(user.planTier)} · ${user.billingCycle || 'monthly'}`,
     },
     {
       icon: CalendarClock,
@@ -232,8 +317,8 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
             <h1 className="text-xl sm:text-2xl font-bold text-zinc-900 dark:text-white truncate">
               {user.name || 'Your profile'}
             </h1>
-            <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-purple-100 dark:bg-purple-500/15 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-500/30 capitalize">
-              {user.planTier || 'free'} plan
+            <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-purple-100 dark:bg-purple-500/15 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-500/30">
+              {formatPlanName(user.planTier)} Plan
             </span>
           </div>
           <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -415,6 +500,131 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
             </div>
           ))}
         </div>
+      </div>
+
+      {/* Security & Password */}
+      <div className="dashboard-card p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-zinc-900 dark:text-white flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-purple-500" />
+              Security &amp; Password
+            </h2>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+              Update your sign-in password. Updating it keeps this browser signed in and signs out older sessions.
+            </p>
+          </div>
+          {!isChangingPassword && (
+            <button
+              type="button"
+              onClick={() => {
+                setPasswordError('');
+                setIsChangingPassword(true);
+              }}
+              className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold text-zinc-800 dark:text-zinc-200 bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 hover:border-purple-500/50 hover:text-purple-700 dark:hover:text-purple-300 transition-colors cursor-pointer shrink-0"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              Change password
+            </button>
+          )}
+        </div>
+
+        {isChangingPassword && (
+          <form onSubmit={handleChangePassword} className="space-y-4 pt-2 border-t border-zinc-200 dark:border-zinc-800">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <label className="block space-y-1.5">
+                <span className="block text-xs font-semibold text-zinc-600 dark:text-zinc-300">
+                  Current Password
+                </span>
+                <div className="relative">
+                  <input
+                    type={showCurrentPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    value={currentPassword}
+                    onChange={(event) => setCurrentPassword(event.target.value)}
+                    placeholder="Enter current password"
+                    className="w-full pl-3 pr-9 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-white focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-all"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCurrentPassword((prev) => !prev)}
+                    aria-label={showCurrentPassword ? 'Hide current password' : 'Show current password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+                  >
+                    {showCurrentPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </label>
+
+              <label className="block space-y-1.5">
+                <span className="block text-xs font-semibold text-zinc-600 dark:text-zinc-300">
+                  New Password
+                </span>
+                <div className="relative">
+                  <input
+                    type={showNewPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(event) => setNewPassword(event.target.value)}
+                    placeholder="At least 8 characters"
+                    className="w-full pl-3 pr-9 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-white focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-all"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPassword((prev) => !prev)}
+                    aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+                  >
+                    {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </label>
+
+              <label className="block space-y-1.5">
+                <span className="block text-xs font-semibold text-zinc-600 dark:text-zinc-300">
+                  Confirm New Password
+                </span>
+                <input
+                  type={showNewPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(event) => setConfirmPassword(event.target.value)}
+                  placeholder="Re-enter new password"
+                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-white focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-all"
+                />
+              </label>
+            </div>
+
+            {passwordError && (
+              <p className="text-xs text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 rounded-lg px-3 py-2">
+                {passwordError}
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="submit"
+                  disabled={isSavingPassword}
+                  className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold text-white bg-gradient-to-r from-purple-600 to-indigo-600 hover:opacity-95 shadow-md shadow-purple-600/25 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-wait"
+                >
+                  {isSavingPassword ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                  {isSavingPassword ? 'Updating…' : 'Update password'}
+                </button>
+                <button
+                  type="button"
+                  onClick={resetPasswordForm}
+                  className="px-4 py-2 rounded-xl text-sm font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+              <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                Signed up with Google without a password? Sign out and use Forgot Password to set one.
+              </span>
+            </div>
+          </form>
+        )}
       </div>
 
       {/* Supporting note */}

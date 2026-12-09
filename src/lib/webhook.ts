@@ -611,7 +611,7 @@ export interface SequenceCustomizationWebhookPayload {
   planTier?: string;
   billingCycle?: string;
   invoiceLimit?: number;
-  voiceMinutesLimit?: number;
+  voiceCallsLimit?: number;
   totalDays: number;
   stepsCount: number;
   sequence: SequenceStepWebhookData[];
@@ -630,7 +630,7 @@ export async function sendSequenceCustomizationWebhook(data: SequenceCustomizati
 
   const tier = (data.planTier || 'free').toLowerCase();
   const invoiceLimit = data.invoiceLimit ?? (tier === 'enterprise' ? 5000 : tier === 'growth' ? 300 : tier === 'basic' ? 50 : 10);
-  const voiceMinutesLimit = data.voiceMinutesLimit ?? (tier === 'enterprise' ? 600 : tier === 'growth' ? 90 : 0);
+  const voiceCallsLimit = data.voiceCallsLimit ?? (tier === 'enterprise' ? 2500 : tier === 'growth' ? 500 : 0);
 
   const resolvedUid = data.customer_uid || data.customerUid || data.userId;
 
@@ -653,7 +653,7 @@ export async function sendSequenceCustomizationWebhook(data: SequenceCustomizati
       tierName: tier.toUpperCase(),
       billingCycle: data.billingCycle || 'monthly',
       invoiceQuotaLimit: invoiceLimit,
-      voiceMinutesLimit: voiceMinutesLimit,
+      voiceCallsLimit: voiceCallsLimit,
       voiceAIAvailable: tier === 'growth' || tier === 'enterprise',
     },
 

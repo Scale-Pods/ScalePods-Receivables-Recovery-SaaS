@@ -287,13 +287,31 @@ export function formatStepTiming(day: number): string {
   return `${Math.abs(day)} days before`;
 }
 
+export function applyVoiceQuotaToCaps(
+  caps: SequenceCapabilities,
+  isVoiceLimitReached?: boolean
+): SequenceCapabilities {
+  if (!isVoiceLimitReached || !caps.channels.voice) return caps;
+  return {
+    ...caps,
+    channels: {
+      ...caps.channels,
+      voice: false,
+    },
+  };
+}
+
 export function buildPreDueTemplateSteps(
   weeks: number,
   caps: SequenceCapabilities,
-  tier: PlanTier
+  tier: PlanTier,
+  allowPreDueVoice = true
 ): SequenceTemplateStep[] {
   if (weeks === 0) return [];
-  const mix = preDueChannelMix(tier).map((channel) => (caps.channels[channel] ? channel : 'email'));
+  const mix = preDueChannelMix(tier).map((channel) => {
+    if (channel === 'voice' && (!caps.channels.voice || !allowPreDueVoice)) return 'email';
+    return caps.channels[channel] ? channel : 'email';
+  });
 
   return Array.from({ length: weeks }).flatMap((_, weekIndex) => {
     const weeksPrior = weeks - weekIndex;

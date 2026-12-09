@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Menu, X, ArrowRight, LogOut, Sparkles, Building2, LayoutDashboard, Sun, Moon, UserRound } from 'lucide-react';
 import { navigationLinks } from '../data/landingData';
+import { formatPlanName } from '../lib/planLimits';
 import { UserAccount } from '../types/auth';
 
 interface NavbarProps {
@@ -135,8 +136,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                     {currentUser.companyName}
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-purple-100 dark:bg-purple-500/15 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-500/30 capitalize font-bold">
-                      {currentUser.planTier}
+                    <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-purple-100 dark:bg-purple-500/15 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-500/30 font-bold">
+                      {formatPlanName(currentUser.planTier)}
                     </span>
                     <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-mono hidden lg:inline truncate max-w-[90px]">
                       {currentUser.name}
@@ -211,9 +212,9 @@ export const Navbar: React.FC<NavbarProps> = ({
           {currentUser ? (
             <button
               onClick={onOpenUpgrade}
-              className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-white bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-600 hover:opacity-95 shadow-sm shadow-purple-600/30 capitalize"
+              className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-white bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-600 hover:opacity-95 shadow-sm shadow-purple-600/30"
             >
-              {currentUser.planTier}
+              {formatPlanName(currentUser.planTier)}
             </button>
           ) : (
             <div className="flex items-center gap-1.5">
@@ -271,8 +272,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                     <span className="font-bold text-sm text-zinc-900 dark:text-white truncate max-w-[200px]">
                       {currentUser.companyName}
                     </span>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-purple-100 dark:bg-purple-500/20 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-500/30 capitalize font-bold">
-                      {currentUser.planTier} Plan
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-purple-100 dark:bg-purple-500/20 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-500/30 font-bold">
+                      {formatPlanName(currentUser.planTier)} Plan
                     </span>
                   </div>
                   <div className="text-zinc-500 dark:text-zinc-400 font-mono text-[11px]">

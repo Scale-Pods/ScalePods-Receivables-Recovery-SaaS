@@ -15,7 +15,7 @@ import {
   OutreachFlowStep
 } from '../dashboard/types/dashboard';
 import { normalizeRecoverySequence } from './recoverySchedule';
-import { collectStepDeliveries } from './outreachFields.mjs';
+import { collectStepDeliveries, parseOutreachDate } from './outreachFields.mjs';
 import { getCurrencyCode, getCurrencySymbol } from './currency';
 import {
   clampRiskScore,
@@ -28,6 +28,10 @@ import {
   extractChannelTelemetryFromRows,
   type ChannelTelemetryMap,
 } from '../dashboard/utils/pipelineAnalytics.mjs';
+import {
+  buildLifecycleTimelineFromRow,
+  serializeAuditLog,
+} from './auditTimeline.mjs';
 
 // --------------------------------------------------------------------------
 // Consolidated Recovery Outreach Table
@@ -293,7 +297,7 @@ export function recoveryRowToInvoice(row: any, defaultCurrency = 'INR'): Invoice
   let bucketTone = 'Gentle Courtesy';
   if (daysOverdue >= 60) {
     bucket = '60+';
-    bucketTone = 'Legal / Exec Action';
+    bucketTone = 'Executive Hold';
   } else if (daysOverdue >= 30) {
     bucket = '30+';
     bucketTone = 'Formal Recovery';
@@ -406,104 +410,40 @@ export function recoveryRowToInvoice(row: any, defaultCurrency = 'INR'): Invoice
     currentStage = 'Done';
   }
 
-  // 7. Timeline events
-  const timeline: TimelineEvent[] = [];
-  if (row.transaction_date) {
-    timeline.push({
-      id: `evt-tx-${row.id}`,
-      timestamp: row.transaction_date,
-      type: 'invoice_due',
-      title: 'Invoice Issued',
-      description: `Bill #${invoiceNumber} for ${currency}${amount.toLocaleString('en-IN')} issued to ${partyName}`,
-    });
-  }
-  if (latestSentAt) {
-    timeline.push({
-      id: `evt-touch-${row.id}`,
-      timestamp: latestSentAt.toISOString(),
-      channel: latestChannel,
-      type: latestChannel === 'whatsapp' ? 'whatsapp_sent' : latestChannel === 'voice' ? 'voice_call' : 'email_sent',
-      title: latestActionName,
-      description: row.summary || `Touchpoint dispatched via ${latestChannel.toUpperCase()}`,
-    });
-  }
-  if (row.wa_conversation) {
-    timeline.push({
-      id: `evt-wa-conv-${row.id}`,
-      timestamp: row.updated_at || new Date().toISOString(),
-      channel: 'whatsapp',
-      type: 'whatsapp_sent',
-      title: 'WhatsApp Conversation Log',
-      description: row.wa_conversation,
-    });
-  }
-  if (row.email_conversation) {
-    timeline.push({
-      id: `evt-email-conv-${row.id}`,
-      timestamp: row.updated_at || new Date().toISOString(),
-      channel: 'email',
-      type: 'email_sent',
-      title: 'Email Conversation Log',
-      description: row.email_conversation,
-    });
-  }
-  if (row.intent || row.summary) {
-    timeline.push({
-      id: `evt-ai-summary-${row.id}`,
-      timestamp: row.intent
-        ? row.updated_at || row.created_at || new Date().toISOString()
-        : row.created_at || row.transaction_date || row.updated_at || new Date().toISOString(),
-      type: 'customer_reply',
-      title: row.intent ? `AI Debtor Intent: ${row.intent}` : 'AI Invoice Summary',
-      description: row.summary || `Intent registered: ${row.intent}`,
-    });
-  }
+  // 7. Lifecycle Audit Timeline (outreach sequence touchpoints are excluded;
+  // those live in InvoiceOutreachFlow)
   const paymentHistory = normalizePaymentHistory(row.payment_history);
-  if (paymentHistory.length > 0) {
-    paymentHistory.forEach((entry, idx) => {
-      timeline.push({
-        id: entry.id || `evt-pay-${row.id}-${idx}`,
-        timestamp: entry.settledAt || row.Payment_Date || new Date().toISOString(),
-        type: 'payment_verified',
-        title: entry.isPartial
-          ? `Partial Payment (${entry.paymentMethod})`
-          : `Payment Recorded (${entry.paymentMethod})`,
-        description: `Received ${currency}${Number(entry.amount).toLocaleString('en-IN')} via ${entry.paymentMethod}${entry.paymentNote ? `. Note: ${entry.paymentNote}` : ''}`,
-      });
-    });
-  } else if ((status === 'paid' || row.closed?.toLowerCase() === 'yes') && (row.Payment_Date || row.Final_Amount)) {
-    timeline.push({
-      id: `evt-pay-${row.id}`,
-      timestamp: row.Payment_Date || new Date().toISOString(),
-      type: 'payment_verified',
-      title: 'Payment Recorded',
-      description: `Received Final Amount ${currency}${Number(row.Final_Amount || amount).toLocaleString('en-IN')}`,
-    });
-  }
-
   const pauseUntilValue = row.pause_until
     ? normalizeConfigDate(row.pause_until) || String(row.pause_until).slice(0, 10)
     : undefined;
   const pauseReasonValue = String(row.pause_reason || '').trim() || undefined;
-  if (status === 'paused' && (pauseUntilValue || pauseReasonValue)) {
-    timeline.push({
-      id: `evt-pause-${row.id}`,
-      timestamp: row.updated_at || new Date().toISOString(),
-      type: 'owner_action',
-      title: `Outreach Paused${pauseUntilValue ? ` (until ${pauseUntilValue})` : ''}`,
-      description: pauseReasonValue || 'Outreach paused by owner.',
-    });
-  }
+  const escalationValue = getEscalationValue(row) || undefined;
+  const isPaidStatus =
+    status === 'paid' ||
+    String(row.closed || '').toLowerCase().trim() === 'yes' ||
+    String(row.closed || '').toLowerCase().trim() === 'true';
+  const promisedDateValue =
+    row.promised_date || (!isPaidStatus ? row.Payment_Date : undefined) || undefined;
 
-  // 8. Strict chronological sorting (oldest event at top -> newest at bottom)
-  timeline.sort((a, b) => {
-    const timeA = new Date(a.timestamp).getTime();
-    const timeB = new Date(b.timestamp).getTime();
-    if (isNaN(timeA) || isNaN(timeB)) return 0;
-    return timeA - timeB;
+  const timeline: TimelineEvent[] = buildLifecycleTimelineFromRow(row, {
+    status,
+    amount,
+    currency,
+    invoiceNumber,
+    partyName,
+    escalationValue,
+    paymentHistory,
+    pauseUntilValue,
+    pauseReasonValue,
+    promisedDateValue,
   });
 
   const outreachSequence = parseOutreachFlow(row, dueDate || row.due_date || '');
+  const { voiceCallsSent, preDueVoiceCallsSent } = countRowVoiceCalls(
+    row,
+    dueDate || row.due_date || '',
+    outreachSequence
+  );
   const detectedSeqType = getInvoiceSequenceType({ outreachSequence });
   const cadence =
     detectedSeqType === 'light' || detectedSeqType === 'standard' || detectedSeqType === 'intensive'
@@ -534,7 +474,6 @@ export function recoveryRowToInvoice(row: any, defaultCurrency = 'INR'): Invoice
         : historyTotal > 0
           ? historyTotal
           : undefined;
-  const promisedDateValue = row.promised_date || row.Payment_Date || undefined;
 
   return {
     id: String(row.id),
@@ -579,7 +518,54 @@ export function recoveryRowToInvoice(row: any, defaultCurrency = 'INR'): Invoice
     ...(pauseReasonValue ? { pauseReason: pauseReasonValue } : {}),
     timeline,
     outreachSequence,
+    voiceCallsSent,
+    preDueVoiceCallsSent,
   };
+}
+
+const VOICE_FAILED_STATUS_RE = /fail|bounce|undeliver|error|reject|invalid|blocked/;
+
+function countRowVoiceCalls(
+  row: any,
+  dueDate: string,
+  outreachSequence?: OutreachFlow
+): { voiceCallsSent: number; preDueVoiceCallsSent: number } {
+  const voiceSteps = (outreachSequence?.steps || []).filter((step) =>
+    step.channels.includes('voice')
+  );
+  const normalizedDueDate = dueDate ? String(dueDate).slice(0, 10) : '';
+  let voiceCallsSent = 0;
+  let preDueVoiceCallsSent = 0;
+
+  for (let i = 1; i <= 10; i += 1) {
+    const rawDate = row?.[`call_${i}_date`] ?? row?.[`voice_${i}_date`];
+    const sentAt = row?.[`call_${i}_sent_at`] ?? row?.[`voice_${i}_sent_at`];
+    const rawStatus = row?.[`call_${i}_status`] ?? row?.[`voice_${i}_status`];
+    const recording = row?.[`call_${i}_recording_url`] ?? row?.[`voice_${i}_recording_url`];
+
+    const parsed = parseOutreachDate(rawDate);
+    const status = String(rawStatus || '').trim().toLowerCase();
+    const isFailed = VOICE_FAILED_STATUS_RE.test(status);
+    const isSent = Boolean(
+      parsed.sent ||
+        sentAt ||
+        recording ||
+        (status && !isFailed && status !== 'scheduled' && status !== 'pending')
+    );
+
+    if (!isSent) continue;
+
+    voiceCallsSent += 1;
+    const step = voiceSteps[i - 1];
+    const isPreDueByStep = Boolean(step && (step.day < 0 || step.phase === 'before_due'));
+    const sentDateIso = parsed.date || (sentAt ? String(sentAt).slice(0, 10) : '');
+    const isPreDueByDate = Boolean(normalizedDueDate && sentDateIso && sentDateIso < normalizedDueDate);
+    if (isPreDueByStep || isPreDueByDate) {
+      preDueVoiceCallsSent += 1;
+    }
+  }
+
+  return { voiceCallsSent, preDueVoiceCallsSent };
 }
 
 export function invoiceToRecoveryRow(
@@ -614,11 +600,24 @@ export function invoiceToRecoveryRow(
     current_stage: inv.currentStage,
     next_action: inv.nextScheduledStep || 'Day 1 Friendly Email',
     next_action_date: inv.dueDate,
-    status: inv.status === 'paid' ? 'Paid' : inv.status === 'paused' ? 'Paused' : 'Active',
+    status:
+      inv.status === 'paid'
+        ? 'Paid'
+        : inv.status === 'paused'
+          ? 'Paused'
+          : inv.status === 'disputed'
+            ? 'Disputed'
+            : inv.status === 'promise'
+              ? 'Promise'
+              : 'Active',
     closed: inv.status === 'paid' ? 'yes' : 'no',
+    dispute: inv.hasDispute ? 'yes' : 'no',
+    ...(inv.disputeReason ? { dispute_reason: inv.disputeReason } : {}),
     ...(inv.escalation ? { Escalation: inv.escalation } : {}),
     ...(inv.pauseReason ? { pause_reason: inv.pauseReason } : {}),
     ...(inv.pauseUntil ? { pause_until: inv.pauseUntil } : {}),
+    ...(inv.promisedDate ? { promised_date: inv.promisedDate } : {}),
+    ...(inv.timeline ? { audit_log: serializeAuditLog(inv.timeline) } : {}),
     transaction_date: inv.dueDate,
     oldest_due_date: inv.dueDate,
     max_overdue_days: String(inv.daysOverdue),
@@ -1308,7 +1307,15 @@ export async function saveInvoiceInDb(
       );
       const isPaid = invoice.status === 'paid';
       const updateData: Record<string, any> = {
-        status: isPaid ? 'Paid' : invoice.status === 'paused' ? 'Paused' : invoice.status === 'promise' ? 'Promise' : 'Active',
+        status: isPaid
+          ? 'Paid'
+          : invoice.status === 'paused'
+            ? 'Paused'
+            : invoice.status === 'promise'
+              ? 'Promise'
+              : invoice.status === 'disputed'
+                ? 'Disputed'
+                : 'Active',
         current_stage: invoice.currentStage,
         next_action: invoice.nextScheduledStep,
         currency: currencyCode,
@@ -1326,6 +1333,14 @@ export async function saveInvoiceInDb(
         original_currency: originalCurrencyCode,
         ...(invoice.fxRate !== undefined ? { fx_rate: invoice.fxRate } : {}),
         ...(invoice.promisedDate !== undefined ? { promised_date: invoice.promisedDate || null } : {}),
+        ...(invoice.hasDispute !== undefined ? { dispute: invoice.hasDispute ? 'yes' : 'no' } : {}),
+        ...(invoice.hasDispute
+          ? { dispute_reason: invoice.disputeReason || null }
+          : invoice.hasDispute === false
+            ? { dispute_reason: null }
+            : {}),
+        ...(invoice.escalation === undefined ? {} : { Escalation: invoice.escalation || null }),
+        ...(invoice.timeline ? { audit_log: serializeAuditLog(invoice.timeline) } : {}),
         pause_until: invoice.status === 'paused' ? (invoice.pauseUntil || null) : null,
         pause_reason: invoice.status === 'paused' ? (invoice.pauseReason || null) : null,
         ...(isPaid ? { Final_Amount: String(invoice.paidAmount ?? invoice.amount) } : {}),
@@ -1400,6 +1415,9 @@ export async function recordPaymentInDb(
       const updateData: Record<string, any> = {
         status: 'Paid',
         closed: 'yes',
+        dispute: 'no',
+        dispute_reason: null,
+        Escalation: null,
         overdue_amount: String(settledTotal),
         running_balance: '0',
         credit: String(settledTotal),
@@ -1409,6 +1427,7 @@ export async function recordPaymentInDb(
         pause_until: null,
         pause_reason: null,
         payment_history: history,
+        ...(updatedInvoice.timeline ? { audit_log: serializeAuditLog(updatedInvoice.timeline) } : {}),
         Type: formatDistinctPaymentTypes(history, payment.paymentMethod),
         Note: formatCombinedPaymentNotes(history, payment.paymentNote),
         current_stage: 'Done',
@@ -1494,6 +1513,7 @@ export async function recordPartialPaymentInDb(
         pause_until: null,
         pause_reason: null,
         payment_history: history,
+        ...(updatedInvoice.timeline ? { audit_log: serializeAuditLog(updatedInvoice.timeline) } : {}),
         Type: formatDistinctPaymentTypes(history, payment?.paymentMethod),
         Note: formatCombinedPaymentNotes(history, payment?.paymentNote),
         updated_at: new Date().toISOString(),

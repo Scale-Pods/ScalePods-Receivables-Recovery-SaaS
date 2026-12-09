@@ -301,7 +301,8 @@ create table if not exists public.recovery_outreach (
   wa_conversation text,
   custom_sequence_config jsonb,
   custom_voice_config jsonb,
-  custom_recovery_rules jsonb
+  custom_recovery_rules jsonb,
+  audit_log jsonb default '[]'::jsonb
 );
 
 -- Incremental migrations for existing recovery_outreach installs
@@ -320,6 +321,8 @@ alter table public.recovery_outreach add column if not exists promised_date date
 alter table public.recovery_outreach add column if not exists payment_history jsonb default '[]'::jsonb;
 alter table public.recovery_outreach add column if not exists pause_until date;
 alter table public.recovery_outreach add column if not exists pause_reason text;
+alter table public.recovery_outreach add column if not exists dispute_reason text;
+alter table public.recovery_outreach add column if not exists audit_log jsonb default '[]'::jsonb;
 
 -- Custom voice & recovery rule configurations
 alter table public.recovery_outreach add column if not exists custom_voice_config jsonb;
@@ -382,6 +385,7 @@ create table if not exists public.recovery_plan_limits (
   plan_name text not null,
   max_invoices_per_month integer null,
   max_ai_call_minutes integer null,
+  max_ai_calls integer null,
   email_enabled boolean null default true,
   whatsapp_enabled boolean null default false,
   ai_calls_enabled boolean null default false,
@@ -428,6 +432,8 @@ create table if not exists public.recovery_plan_limits (
   constraint recovery_plan_limits_pkey primary key (id),
   constraint recovery_plan_limits_plan_name_key unique (plan_name)
 ) tablespace pg_default;
+
+alter table public.recovery_plan_limits add column if not exists max_ai_calls integer;
 
 alter table public.recovery_plan_limits enable row level security;
 

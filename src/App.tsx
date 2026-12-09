@@ -21,6 +21,7 @@ import {
 import { OAuthCallbackHandler } from './components/OAuthCallbackHandler';
 import { GoogleAuthCallbackHandler } from './components/GoogleAuthCallbackHandler';
 import { ResetPasswordPage } from './components/ResetPasswordPage';
+import { LegalPage, type LegalDocType } from './components/LegalPage';
 import { AIChatWidget } from '@/components/ui/ai-chat-widget';
 import { nextPlanExpiry } from './lib/planExpiry';
 
@@ -47,7 +48,13 @@ export function App() {
 
   // Navigation View: 'landing' (marketing site) | 'dashboard' (Recovery SaaS core system) | OAuth/reset handlers
   const [activeView, setActiveView] = useState<
-    'landing' | 'dashboard' | 'oauth-callback' | 'google-auth-callback' | 'reset-password'
+    | 'landing'
+    | 'dashboard'
+    | 'oauth-callback'
+    | 'google-auth-callback'
+    | 'reset-password'
+    | 'privacy-policy'
+    | 'terms-of-service'
   >('landing');
 
   // Auth state
@@ -176,6 +183,12 @@ export function App() {
       } else if (path === '/reset-password') {
         setActiveView('reset-password');
         setIsPurchaseModalOpen(false);
+      } else if (path === '/privacy-policy' || path === '/privacy') {
+        setActiveView('privacy-policy');
+        setIsPurchaseModalOpen(false);
+      } else if (path === '/terms-of-service' || path === '/terms') {
+        setActiveView('terms-of-service');
+        setIsPurchaseModalOpen(false);
       } else if (path === '/upgrade' || hash === '#upgrade') {
         setIsPurchaseModalOpen(true);
         // If user session exists, show behind dashboard, else behind landing
@@ -189,6 +202,7 @@ export function App() {
         setActiveView('dashboard');
         setIsPurchaseModalOpen(false);
       } else {
+        setActiveView('landing');
         setIsPurchaseModalOpen(false);
       }
     };
@@ -271,6 +285,17 @@ export function App() {
     if (window.location.pathname !== '/') {
       window.history.pushState({ view: 'landing' }, '', '/');
     }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenLegal = (doc: LegalDocType) => {
+    const nextView = doc === 'privacy' ? 'privacy-policy' : 'terms-of-service';
+    const nextPath = doc === 'privacy' ? '/privacy-policy' : '/terms-of-service';
+    setActiveView(nextView);
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({ view: nextView }, '', nextPath);
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   // Deep link to the signed-in user's account details page.
@@ -330,6 +355,21 @@ export function App() {
   // One-time password reset page (/reset-password?token=...)
   if (activeView === 'reset-password') {
     return <ResetPasswordPage onDone={handleReturnToLogin} />;
+  }
+
+  // Legal pages (/privacy-policy and /terms-of-service)
+  if (activeView === 'privacy-policy' || activeView === 'terms-of-service') {
+    return (
+      <LegalPage
+        docType={activeView === 'privacy-policy' ? 'privacy' : 'terms'}
+        isDark={isDark}
+        onToggleTheme={() => setIsDark((prev) => !prev)}
+        onSwitchDoc={handleOpenLegal}
+        onBackHome={handleSwitchToLanding}
+        onGoToDashboard={handleSwitchToDashboard}
+        hasSession={Boolean(currentUser)}
+      />
+    );
   }
 
   // Gmail mailbox connection callback (/auth/callback/google)
@@ -416,7 +456,7 @@ export function App() {
       </main>
 
       {/* 8. Minimalist Tech Footer */}
-      <Footer />
+      <Footer onOpenLegal={handleOpenLegal} />
 
       {/* Interactive Signup / Login Modal with Supabase Bcrypt Encryption */}
       <AuthModal

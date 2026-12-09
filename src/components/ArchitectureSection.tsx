@@ -9,10 +9,10 @@ import {
 export const ArchitectureSection: React.FC = () => {
   const steps = [
     {
-      title: 'Continuous ingestion',
-      description: 'Real-time synchronization with modern ERPs, Zoho Books, SAP, and custom ledgers the exact second an invoice is generated.',
+      title: 'Smart invoice ingestion',
+      description: 'Upload single or bulk PDF and image invoices with AI field extraction, credit-terms calculation, and duplicate detection.',
       icon: <IngestionWireframeIcon />,
-      tag: '01 // ERP SYNC'
+      tag: '01 // SMART INTAKE'
     },
     {
       title: 'Predictive risk scoring',
@@ -27,8 +27,8 @@ export const ArchitectureSection: React.FC = () => {
       tag: '03 // 21D ENGINE'
     },
     {
-      title: 'Automated settlement & notice',
-      description: 'Instant UTR reconciliation, dispute auto-pauses, and automated Day 22 pre-litigation notice preparation.',
+      title: 'Automated settlement & holds',
+      description: 'Instant UTR verification holds, dispute auto-pauses, promise-to-pay tracking, and complete lifecycle audit logs.',
       icon: <SettlementWireframeIcon />,
       tag: '04 // CLEARANCE'
     }

@@ -2,8 +2,8 @@ export interface TimelineStep {
   day: string;
   stageName: string;
   tagline: string;
-  channel: 'WhatsApp' | 'Email' | 'IVR Call' | 'Portal' | 'Legal';
-  intensity: 'Gentle' | 'Standard' | 'Firm' | 'Pre-Litigation';
+  channel: 'WhatsApp' | 'Email' | 'IVR Call' | 'Portal';
+  intensity: 'Gentle' | 'Standard' | 'Firm' | 'Escalation';
   badgeColor: string;
   description: string;
   previewMessage: string;
@@ -95,14 +95,14 @@ export const engine21Steps: TimelineStep[] = [
     previewMessage: '“Special Authorization: Settle today for ₹1,75,720 (4.5% prompt clearance waiver). Offer expires at 5:00 PM IST.”'
   },
   {
-    day: 'Day 22+',
-    stageName: 'Executive Escalation & Notice',
-    tagline: 'Pre-litigation legal notice with owner sign-off',
-    channel: 'Legal',
-    intensity: 'Pre-Litigation',
+    day: 'Day 21+',
+    stageName: 'Owner Review & Credit Hold',
+    tagline: 'Pause extensions, payment splits & owner hold controls',
+    channel: 'Portal',
+    intensity: 'Escalation',
     badgeColor: 'text-rose-400 bg-rose-500/10 border-rose-500/20',
-    description: 'Automated Advocate Notice of Claim under Section 138 / MSME Samadhaan generated with one-click owner approval and tracking.',
-    previewMessage: '“FORMAL NOTICE OF DEMAND: Nexora Infotech Pvt Ltd. Non-compliance after 21 days escalated to Credit Bureau & Legal Panel.”'
+    description: 'Invoices completing the autonomous sequence surface in Approvals with full audit history for extensions, settlement splits, or owner credit holds.',
+    previewMessage: '“Account Status Notice: Invoice #INV-2024-8842 remains open. Please share a committed payment date or settle via your portal link.”'
   }
 ];
 
@@ -223,7 +223,7 @@ export const pricingPlans: PricingPlan[] = [
       'Light & Standard workflows with tone choice',
       'Pre-reminder "due soon" notifications',
       'Late-payment history scoring',
-      'Final legal notice template (Day 22)',
+      'Priority overdue review & dispute pause controls',
       '1-year history & all 8 KPI numbers'
     ],
     ctaLabel: 'Test Payment (₹1)'
@@ -238,12 +238,12 @@ export const pricingPlans: PricingPlan[] = [
     badge: 'Most Popular',
     features: [
       'Up to 300 Invoices in recovery / month',
-      'Email forwarding & 1 ERP/Accounting connector',
+      'Bulk PDF/image upload & duplicate detection guard',
       'Email + WhatsApp + Autonomous AI Voice Calls',
-      '90 AI call minutes included / month',
+      '500 AI voice calls included / month (max 25% pre-due)',
       'Light, Standard & Intensive 21-day workflows',
       'AI reply reading & promise-to-pay capture',
-      'Full Day 22 tracking, auto extensions & credit holds',
+      'Promise-to-pay tracking, auto extensions & credit holds',
       'Today’s focus queue & cash forecast',
       '3-year history & executive summary'
     ],
@@ -259,9 +259,9 @@ export const pricingPlans: PricingPlan[] = [
     badge: 'Custom Scale',
     features: [
       'Unlimited invoices entering recovery',
-      'Unlimited ERP connections & ledger import',
+      'Unlimited bulk uploads & multi-user team seats',
       'Dedicated WhatsApp number & custom AI voice',
-      'Custom AI call minutes volume by contract',
+      'Min 2,500 AI voice calls / month, set by contract',
       'Fully customizable workflow builder & AI bucket picker',
       'Self-improving AI timing & tone adaptation',
       'Multi-entity consoles & scheduled PDF reports',
@@ -287,7 +287,7 @@ export const testimonials: Testimonial[] = [
     company: 'Nexora Software Labs',
     avatarInitials: 'AD',
     avatarBg: 'bg-[#2E5B88]',
-    quote: 'The 21-Day Engine and interactive WhatsApp links are game-changers. Clients pay directly via UPI in seconds. The Day 22 pre-litigation notice draft solved two 90-day delinquent accounts in 48 hours.',
+    quote: 'The 21-Day Engine and interactive WhatsApp links are game-changers. Clients pay directly via UPI in seconds, and automated promise-to-pay tracking cleared two 90-day delinquent accounts in 48 hours.',
     statHighlight: '₹1.9 Cr recovered in month 1'
   },
   {
@@ -303,8 +303,8 @@ export const testimonials: Testimonial[] = [
 
 export const faqs: FaqItem[] = [
   {
-    question: 'How does the platform integrate with existing ERP & accounting ledgers?',
-    answer: 'The platform connects directly via modern REST APIs and webhooks with SAP, Zoho Books, QuickBooks, and custom accounting ledgers. Invoices are ingested the moment they are generated, and reconciled instantly upon payment.'
+    question: 'How do invoices enter the recovery workflow?',
+    answer: 'Upload single or bulk PDF and image invoices directly in Smart Intake, or enter invoice records manually. AI field extraction reads customer contacts, amounts, currency, GSTIN, and payment terms automatically while flagging potential duplicates for approval.'
   },
   {
     question: 'Will automated outreach damage our client relationships?',
@@ -315,8 +315,8 @@ export const faqs: FaqItem[] = [
     answer: 'Every notification includes verified 1-click links supporting UPI (Google Pay, PhonePe), HDFC/ICICI Virtual Accounts, NEFT/RTGS, and Corporate Cards with automatic GST receipts.'
   },
   {
-    question: 'What is the Day 22 Escalation feature?',
-    answer: 'If an invoice remains overdue past 21 days across all touchpoints, the platform drafts a formal Advocate Notice of Demand compliant with Section 138 / MSME Samadhaan. Nothing is ever dispatched without your explicit one-click approval.'
+    question: 'What happens when a customer raises a dispute or clicks “I Have Paid”?',
+    answer: 'Automated Email, WhatsApp, and Voice reminders pause immediately. You get an approval item in Today’s Focus to verify payment proof, record partial or full settlement, or resume follow-ups—with every change preserved in the audit timeline.'
   },
   {
     question: 'Is financial and customer data secure and compliant?',

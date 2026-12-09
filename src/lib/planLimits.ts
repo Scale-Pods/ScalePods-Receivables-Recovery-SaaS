@@ -12,6 +12,7 @@ export interface PlanLimitRow {
   id: number;
   plan_name: string;
   max_invoices_per_month?: number | null;
+  max_ai_calls?: number | null;
   max_ai_call_minutes?: number | null;
   email_enabled?: boolean | null;
   whatsapp_enabled?: boolean | null;
@@ -68,7 +69,7 @@ export interface PlanEntitlement {
   period: string;
   invoiceQuota: string;
   channels: string;
-  callMinutes: string;
+  callQuota: string;
   sequences: string;
   aiFeatures: string;
   priceLabel?: string;
@@ -76,7 +77,7 @@ export interface PlanEntitlement {
 
 export interface DynamicPlanQuota {
   invoiceLimit?: number;
-  voiceMinutesLimit?: number;
+  voiceCallsLimit?: number;
   isCustom?: boolean;
 }
 
@@ -104,7 +105,7 @@ export const fallbackEntitlements: PlanEntitlement[] = [
     period: 'forever',
     invoiceQuota: '10 invoices / mo',
     channels: 'Email only',
-    callMinutes: 'None',
+    callQuota: 'None',
     sequences: 'Light only (Day 1)',
     aiFeatures: 'Invoice reading & templates',
   },
@@ -117,7 +118,7 @@ export const fallbackEntitlements: PlanEntitlement[] = [
     period: 'per month',
     invoiceQuota: '50 invoices / mo',
     channels: 'Email, WhatsApp',
-    callMinutes: 'None',
+    callQuota: 'None',
     sequences: 'Light & Standard, tone choice',
     aiFeatures: 'Adds message writing in business tone',
   },
@@ -131,7 +132,7 @@ export const fallbackEntitlements: PlanEntitlement[] = [
     period: 'per month',
     invoiceQuota: '300 invoices / mo',
     channels: 'Email, WhatsApp, AI Voice Calls',
-    callMinutes: '90 AI voice mins / mo',
+    callQuota: '500 AI calls / mo (≤25% pre-due)',
     sequences: 'Light, Standard, Intensive + 21-Day editor',
     aiFeatures: 'Reply reading, promise capture, multi-lingual',
   },
@@ -143,9 +144,9 @@ export const fallbackEntitlements: PlanEntitlement[] = [
     monthlyPrice: 0,
     annualPrice: 0,
     period: 'contract',
-    invoiceQuota: 'Unlimited volume',
+    invoiceQuota: 'By contract',
     channels: 'All + Dedicated WhatsApp & Custom Voice',
-    callMinutes: 'Custom / Pooled quota',
+    callQuota: 'Min 2,500 / mo (by contract)',
     sequences: 'Custom sequences of any length (7-90+ days)',
     aiFeatures: 'AI-agreed payment plans, self-improving timing',
   },
@@ -196,6 +197,20 @@ function normalizeTier(value: unknown): PlanTier | null {
   if (normalized.includes('basic') || normalized.includes('starter')) return 'basic';
   if (normalized.includes('free')) return 'free';
   return TIERS.find((tier) => normalized === tier) ?? null;
+}
+
+export function formatPlanName(value: unknown, fallback = 'Free'): string {
+  const tier = normalizeTier(value);
+  if (tier === 'free') return 'Free';
+  if (tier === 'basic') return 'Basic';
+  if (tier === 'growth') return 'Growth';
+  if (tier === 'enterprise') return 'Enterprise';
+
+  const raw = typeof value === 'string' ? value.trim() : '';
+  if (!raw) return fallback;
+  return raw
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b([a-z])/gi, (ch) => ch.toUpperCase());
 }
 
 function formatINR(amount: number): string {
@@ -295,8 +310,22 @@ function replaceFeature(features: string[], pattern: RegExp, replacement: string
   return next;
 }
 
+function resolveCallLimitFromRow(row: PlanLimitRow, tier: PlanTier | null): number | null {
+  if (row.ai_calls_enabled === false) return 0;
+  const custom = parseCustomLimits(row.custom_limits);
+  const explicit =
+    toNumber(row.max_ai_calls) ??
+    readNumber(custom, ['max_ai_calls', 'maxAiCalls', 'voiceCallsLimit', 'voice_calls_limit']);
+  if (explicit !== null) return explicit;
+  if (tier === 'free' || tier === 'basic') return 0;
+  if (tier === 'growth') return 500;
+  if (tier === 'enterprise') return 2500;
+  return null;
+}
+
 function buildPricingFeatures(row: PlanLimitRow, fallback: PricingPlan): string[] {
   let features = [...fallback.features];
+  const tier = normalizeTier(row.plan_name) || (fallback.id as PlanTier);
 
   const invoices = toNumber(row.max_invoices_per_month);
   if (invoices !== null) {
@@ -307,12 +336,23 @@ function buildPricingFeatures(row: PlanLimitRow, fallback: PricingPlan): string[
     features = replaceFeature(features, /invoice/i, label);
   }
 
-  const minutes = toNumber(row.max_ai_call_minutes);
-  if (minutes !== null) {
-    features =
-      minutes === 0
-        ? features.filter((feature) => !/AI call|voice|minutes/i.test(feature))
-        : replaceFeature(features, /AI call|voice|minutes/i, `${minutes} AI call minutes included / month`);
+  const calls = resolveCallLimitFromRow(row, tier);
+  if (calls !== null) {
+    if (calls === 0) {
+      features = features.filter((feature) => !/AI call|voice|minutes|calls/i.test(feature));
+    } else if (tier === 'enterprise') {
+      features = replaceFeature(
+        features,
+        /AI call|voice|minutes|calls/i,
+        `Min ${calls.toLocaleString('en-IN')} AI voice calls / month, set by contract`
+      );
+    } else {
+      features = replaceFeature(
+        features,
+        /AI call|voice|minutes|calls/i,
+        `${calls.toLocaleString('en-IN')} AI voice calls included / month (max 25% pre-due)`
+      );
+    }
   }
 
   const history = toNumber(row.history_months);
@@ -337,8 +377,7 @@ export function buildPricingPlans(rows: PlanLimitRow[]): PricingPlan[] {
     if (!row) return fallback;
 
     const pricing = resolvePlanPricing(row);
-    const planName =
-      typeof row.plan_name === 'string' && row.plan_name.trim() ? row.plan_name.trim() : fallback.name;
+    const planName = formatPlanName(row.plan_name, fallback.name);
 
     return {
       ...fallback,
@@ -445,9 +484,8 @@ export function buildEntitlements(rows: PlanLimitRow[]): PlanEntitlement[] {
 
     const custom = parseCustomLimits(row.custom_limits);
     const pricing = resolvePlanPricing(row);
-    const minutes = toNumber(row.max_ai_call_minutes);
-    const planName =
-      typeof row.plan_name === 'string' && row.plan_name.trim() ? row.plan_name.trim() : fallback.name;
+    const calls = resolveCallLimitFromRow(row, fallback.id);
+    const planName = formatPlanName(row.plan_name, fallback.name);
 
     return {
       ...fallback,
@@ -460,12 +498,14 @@ export function buildEntitlements(rows: PlanLimitRow[]): PlanEntitlement[] {
       period: pricing.isCustomPrice ? 'contract' : fallback.period,
       invoiceQuota: deriveInvoiceQuota(row, custom, fallback.invoiceQuota),
       channels: deriveChannels(row, fallback.channels),
-      callMinutes:
-        minutes === null
-          ? fallback.callMinutes
-          : minutes === 0
+      callQuota:
+        calls === null
+          ? fallback.callQuota
+          : calls === 0
           ? 'None'
-          : `${minutes} AI voice mins / mo`,
+          : fallback.id === 'enterprise'
+          ? `Min ${calls.toLocaleString('en-IN')} / mo (by contract)`
+          : `${calls.toLocaleString('en-IN')} AI calls / mo (≤25% pre-due)`,
       sequences: deriveSequences(row, fallback.sequences),
       aiFeatures: deriveAiFeatures(row, fallback.aiFeatures),
     };
@@ -480,13 +520,20 @@ export function buildQuotaMap(rows: PlanLimitRow[]): Partial<Record<PlanTier, Dy
 
     const custom = parseCustomLimits(row.custom_limits);
     const invoiceLimit = toNumber(row.max_invoices_per_month) ?? undefined;
-    const voiceMinutesLimit = toNumber(row.max_ai_call_minutes) ?? undefined;
+    const explicitCalls =
+      toNumber(row.max_ai_calls) ??
+      readNumber(custom, ['max_ai_calls', 'maxAiCalls', 'voiceCallsLimit', 'voice_calls_limit']) ??
+      undefined;
+    const voiceCallsLimit =
+      row.ai_calls_enabled === false
+        ? 0
+        : explicitCalls ?? (tier === 'growth' ? 500 : tier === 'enterprise' ? 2500 : 0);
     const unlimited = custom.unlimited === true || custom.isCustom === true;
 
     quotas[tier] = {
       invoiceLimit: unlimited ? 99999 : invoiceLimit,
-      voiceMinutesLimit: unlimited ? 99999 : voiceMinutesLimit,
-      isCustom: unlimited || (tier === 'enterprise' && !invoiceLimit && !voiceMinutesLimit),
+      voiceCallsLimit: unlimited ? 99999 : voiceCallsLimit,
+      isCustom: unlimited || (tier === 'enterprise' && !invoiceLimit && explicitCalls === undefined),
     };
   }
   return quotas;

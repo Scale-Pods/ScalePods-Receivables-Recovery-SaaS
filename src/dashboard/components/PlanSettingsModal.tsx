@@ -10,7 +10,6 @@ import { EmailIntegrationCard } from './EmailIntegrationCard';
 interface PlanSettingsModalProps {
   currentTier?: PlanTier;
   quota?: QuotaUsage;
-  onOpenTopUp?: () => void;
   onOpenUpgrade?: () => void;
   onSelectTier?: (tier: PlanTier) => void;
   onClose: () => void;

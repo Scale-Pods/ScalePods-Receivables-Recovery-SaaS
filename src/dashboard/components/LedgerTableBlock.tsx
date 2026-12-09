@@ -9,6 +9,7 @@ import {
   Mail, 
   ChevronDown,
   ChevronRight,
+  Download,
   Lock,
   HelpCircle
 } from 'lucide-react';
@@ -26,6 +27,7 @@ import { CompanyAvatar } from './CompanyAvatar';
 import { CustomerRiskExplainerModal } from './CustomerRiskExplainerModal';
 import WhatsAppLogo from '../../components/WhatsAppLogo';
 import { getInvoiceSequenceType, LEDGER_SEQUENCE_LABELS, type LedgerSequenceType } from '../../lib/sequenceType';
+import { buildLedgerCsv, buildLedgerExportFilename } from '../../lib/ledgerExport.mjs';
 
 interface LedgerTableBlockProps {
   invoices: Invoice[];
@@ -60,6 +62,7 @@ export const LedgerTableBlock: React.FC<LedgerTableBlockProps> = ({
   const [sortAsc, setSortAsc] = useState(false);
   const [showRiskExplainer, setShowRiskExplainer] = useState(false);
   const [expandedCardId, setExpandedCardId] = useState<string | null>(null);
+  const [justExported, setJustExported] = useState(false);
 
   const activeInvoices = invoices.filter((i) => i.status !== 'paid' && i.currentStage !== 'Done');
   const settledInvoices = invoices.filter((i) => i.status === 'paid' || i.currentStage === 'Done');
@@ -311,6 +314,29 @@ export const LedgerTableBlock: React.FC<LedgerTableBlockProps> = ({
     );
   };
 
+  const handleExportCsv = () => {
+    if (sorted.length === 0) return;
+    const csv = buildLedgerCsv(sorted, payments, {
+      getCurrencyCode: (raw) => getCurrencyCode(raw, 'INR'),
+      getSequenceLabel: (inv) => {
+        const type = getInvoiceSequenceType(inv);
+        return type ? LEDGER_SEQUENCE_LABELS[type] : '';
+      },
+    });
+    const filename = buildLedgerExportFilename({ viewTab, selectedBucket });
+    const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    setJustExported(true);
+    setTimeout(() => setJustExported(false), 2000);
+  };
+
   return (
     <section className="space-y-4">
       {/* View Switcher: Active Receivables vs Settled & Paid History */}
@@ -353,15 +379,36 @@ export const LedgerTableBlock: React.FC<LedgerTableBlockProps> = ({
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowRiskExplainer(true)}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-purple-300/80 dark:border-purple-500/40 bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-900/60 hover:border-purple-400 dark:hover:border-purple-500 transition-all shadow-xs cursor-pointer self-start sm:self-auto"
-          title="See how customer risk score is calculated"
-        >
-          <HelpCircle className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
-          <span>How are risk scores calculated?</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            disabled={sorted.length === 0}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 hover:border-purple-400 dark:hover:border-zinc-600 transition-all shadow-xs cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            title={
+              sorted.length === 0
+                ? 'No matching rows to export'
+                : `Export ${sorted.length} visible row${sorted.length === 1 ? '' : 's'} as CSV`
+            }
+          >
+            {justExported ? (
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+            ) : (
+              <Download className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
+            )}
+            <span>{justExported ? 'Exported CSV' : `Export CSV (${sorted.length})`}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowRiskExplainer(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-purple-300/80 dark:border-purple-500/40 bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-900/60 hover:border-purple-400 dark:hover:border-purple-500 transition-all shadow-xs cursor-pointer"
+            title="See how customer risk score is calculated"
+          >
+            <HelpCircle className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
+            <span>How are risk scores calculated?</span>
+          </button>
+        </div>
       </div>
 
       {/* Top Filter & Search Bar */}

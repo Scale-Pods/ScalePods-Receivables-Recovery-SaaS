@@ -170,6 +170,10 @@ export interface Invoice {
   timeline: TimelineEvent[];
   /** Per-invoice outreach cadence, rendered as a flow when the ledger row is opened. */
   outreachSequence?: OutreachFlow;
+  /** Sent/attempted AI voice calls recorded on this row (`call_1..10` / `voice_1..10`). */
+  voiceCallsSent?: number;
+  /** Sent/attempted AI voice calls that ran before the invoice due date. */
+  preDueVoiceCallsSent?: number;
 }
 
 export interface FocusItem {

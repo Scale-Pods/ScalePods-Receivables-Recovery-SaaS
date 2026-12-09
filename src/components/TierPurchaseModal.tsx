@@ -461,9 +461,9 @@ export const TierPurchaseModal: React.FC<TierPurchaseModalProps> = ({
                           <span className="text-zinc-700 dark:text-zinc-300">{p.channels}</span>
                         </div>
                         <div>
-                          <span className="text-zinc-500 block text-[10px]">Voice Minutes:</span>
-                          <span className={p.callMinutes !== 'None' ? 'text-purple-600 dark:text-purple-400 font-bold' : 'text-zinc-400 dark:text-zinc-500'}>
-                            {p.callMinutes}
+                          <span className="text-zinc-500 block text-[10px]">AI Voice Calls:</span>
+                          <span className={p.callQuota !== 'None' ? 'text-purple-600 dark:text-purple-400 font-bold' : 'text-zinc-400 dark:text-zinc-500'}>
+                            {p.callQuota}
                           </span>
                         </div>
                         <div>

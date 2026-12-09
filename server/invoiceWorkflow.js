@@ -1030,6 +1030,60 @@ async function calculateRisk(supabase, extracted, options = {}) {
   };
 }
 
+function parseAuditLogArray(raw) {
+  if (Array.isArray(raw)) return raw.filter((item) => item && typeof item === 'object');
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((item) => item && typeof item === 'object') : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function createInitialAuditLog({ extracted, currencyCode, amount, duplicate }) {
+  const now = new Date().toISOString();
+  const billNo = asText(extracted?.bill_no) || 'New Invoice';
+  const partyName = asText(extracted?.party_name) || 'Client';
+  const events = [
+    {
+      id: `evt-upload-${billNo}-${Date.now()}`,
+      timestamp: now,
+      type: duplicate ? 'owner_action' : 'invoice_due',
+      title: duplicate
+        ? 'Duplicate Invoice Sent to Approvals'
+        : 'Invoice Uploaded & Enrolled',
+      description: duplicate
+        ? `Uploaded #${billNo} (${partyName}, ${currencyCode} ${Number(amount || 0).toLocaleString('en-IN')}) matches an existing invoice. Paused in Approvals for duplicate review.`
+        : `Uploaded #${billNo} for ${partyName} (${currencyCode} ${Number(amount || 0).toLocaleString('en-IN')}) and enrolled in automated recovery.`,
+    },
+  ];
+  if (asText(extracted?.intent) || asText(extracted?.summary)) {
+    events.push({
+      id: `evt-ai-summary-${billNo}-${Date.now()}`,
+      timestamp: now,
+      type: 'customer_reply',
+      title: asText(extracted?.intent)
+        ? `AI Debtor Intent: ${asText(extracted?.intent)}`
+        : 'AI Invoice Summary',
+      description:
+        asText(extracted?.summary) || `Intent registered: ${asText(extracted?.intent)}`,
+    });
+  }
+  if (String(extracted?.dispute || '').toLowerCase() === 'yes') {
+    events.push({
+      id: `evt-dispute-init-${billNo}-${Date.now()}`,
+      timestamp: now,
+      type: 'dispute_opened',
+      title: 'Dispute Flagged at Intake',
+      description: asText(extracted?.dispute_reason || extracted?.summary) || `Dispute flagged on uploaded invoice #${billNo}.`,
+    });
+  }
+  return events;
+}
+
 export function buildRecoveryRow({
   extracted,
   context,
@@ -1106,6 +1160,7 @@ export function buildRecoveryRow({
       tier: sequenceInfo.tier,
     }),
     ...schedule.rowDates,
+    audit_log: createInitialAuditLog({ extracted, currencyCode, amount, duplicate }),
     updated_at: new Date().toISOString(),
   };
 }
@@ -1453,7 +1508,8 @@ export async function resolveDuplicateAction(
   }
 
   if (decision === 'keep_both') {
-    const activatedRow = await updateScopedRecoveryRow(
+    const now = new Date().toISOString();
+    let activatedRow = await updateScopedRecoveryRow(
       supabase,
       cleanNewId,
       {
@@ -1461,13 +1517,30 @@ export async function resolveDuplicateAction(
         pause_until: null,
         pause_reason: null,
         Escalation: null,
-        updated_at: new Date().toISOString(),
+        updated_at: now,
       },
       scopes
     );
     if (!activatedRow) {
       throw new Error('Could not find the uploaded duplicate invoice for this account.');
     }
+    const nextAuditLog = [
+      ...parseAuditLogArray(activatedRow.audit_log),
+      {
+        id: `evt-dup-resolved-${cleanNewId}-${Date.now()}`,
+        timestamp: now,
+        type: 'owner_action',
+        title: 'Duplicate Resolved: Kept Both Invoices',
+        description: 'Owner confirmed keeping both invoices and activated recovery.',
+      },
+    ];
+    const auditedRow = await updateScopedRecoveryRow(
+      supabase,
+      cleanNewId,
+      { audit_log: nextAuditLog, updated_at: now },
+      scopes
+    );
+    if (auditedRow) activatedRow = auditedRow;
     return {
       success: true,
       decision,
@@ -1478,7 +1551,8 @@ export async function resolveDuplicateAction(
   }
 
   if (decision === 'keep_new') {
-    const activatedRow = await updateScopedRecoveryRow(
+    const now = new Date().toISOString();
+    let activatedRow = await updateScopedRecoveryRow(
       supabase,
       cleanNewId,
       {
@@ -1486,13 +1560,30 @@ export async function resolveDuplicateAction(
         pause_until: null,
         pause_reason: null,
         Escalation: null,
-        updated_at: new Date().toISOString(),
+        updated_at: now,
       },
       scopes
     );
     if (!activatedRow) {
       throw new Error('Could not find the uploaded duplicate invoice for this account.');
     }
+    const nextAuditLog = [
+      ...parseAuditLogArray(activatedRow.audit_log),
+      {
+        id: `evt-dup-resolved-${cleanNewId}-${Date.now()}`,
+        timestamp: now,
+        type: 'owner_action',
+        title: 'Duplicate Resolved: Kept Uploaded Invoice',
+        description: 'Removed previous duplicate invoice and activated recovery for this invoice.',
+      },
+    ];
+    const auditedRow = await updateScopedRecoveryRow(
+      supabase,
+      cleanNewId,
+      { audit_log: nextAuditLog, updated_at: now },
+      scopes
+    );
+    if (auditedRow) activatedRow = auditedRow;
     const removedIds = [];
     if (cleanExistingId && cleanExistingId !== cleanNewId) {
       const deleted = await deleteScopedRecoveryRow(supabase, cleanExistingId, scopes);

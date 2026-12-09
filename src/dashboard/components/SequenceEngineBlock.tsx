@@ -11,8 +11,9 @@ import {
 import { PlanTier } from '../types/dashboard';
 import { UserAccount } from '../../types/auth';
 import { saveSequenceToSupabase } from '../../lib/invoiceWorkflow';
-import { fetchPlanLimits, getPlanRow, type PlanLimitRow } from '../../lib/planLimits';
+import { fetchPlanLimits, formatPlanName, getPlanRow, type PlanLimitRow } from '../../lib/planLimits';
 import {
+  applyVoiceQuotaToCaps,
   buildPreDueTemplateSteps,
   buildSequenceFromTemplateSteps,
   capabilitiesFromPlanRow,
@@ -38,6 +39,7 @@ import {
   type SequenceType,
 } from '../../lib/sequencePresets';
 import { CHANNEL_META, ChannelSelect, NumberStepper } from './SequenceStepControls';
+import type { QuotaUsage } from '../utils/quota';
 
 export type { SequenceChannel, SequenceDayStep, SequenceType };
 
@@ -73,12 +75,14 @@ interface SequenceEngineBlockProps {
   planTier: PlanTier;
   onUpgradePrompt: (tier: PlanTier) => void;
   currentUser?: UserAccount | null;
+  quota?: QuotaUsage;
 }
 
 export const SequenceEngineBlock: React.FC<SequenceEngineBlockProps> = ({
   planTier,
   onUpgradePrompt,
   currentUser,
+  quota,
 }) => {
   const loggedInCustomerUid =
     currentUser?.customer_uid ||
@@ -113,10 +117,15 @@ export const SequenceEngineBlock: React.FC<SequenceEngineBlockProps> = ({
   const userDaysKey = `recovr_sequence_total_days_${loggedInUserId}`;
 
   const [planRows, setPlanRows] = useState<PlanLimitRow[]>([]);
-  const caps = useMemo(
+  const baseCaps = useMemo(
     () => capabilitiesFromPlanRow(getPlanRow(planRows, planTier), planTier),
     [planRows, planTier]
   );
+  const caps = useMemo(
+    () => applyVoiceQuotaToCaps(baseCaps, quota?.isVoiceLimitReached),
+    [baseCaps, quota?.isVoiceLimitReached]
+  );
+  const allowPreDueVoice = !quota?.isVoiceLimitReached && !quota?.isPreDueVoiceLimitReached;
   const capsSignature = JSON.stringify(caps);
 
   const initialRef = useRef<{
@@ -205,9 +214,9 @@ export const SequenceEngineBlock: React.FC<SequenceEngineBlockProps> = ({
   }, [capsSignature, planTier]);
 
   const preDueTemplateSteps = useMemo(
-    () => buildPreDueTemplateSteps(preDueWeeks, caps, planTier),
+    () => buildPreDueTemplateSteps(preDueWeeks, caps, planTier, allowPreDueVoice),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [preDueWeeks, planTier, capsSignature]
+    [preDueWeeks, planTier, capsSignature, allowPreDueVoice]
   );
   const preDueTouchCount = preDueTemplateSteps.length;
 
@@ -374,8 +383,8 @@ export const SequenceEngineBlock: React.FC<SequenceEngineBlockProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <span className="rounded-full border border-purple-500/20 bg-purple-500/10 px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-purple-700 dark:text-purple-300">
-            {planTier} plan
+          <span className="rounded-full border border-purple-500/20 bg-purple-500/10 px-3 py-1.5 text-[10px] font-bold tracking-wider text-purple-700 dark:text-purple-300">
+            {formatPlanName(planTier)} Plan
           </span>
           <button
             type="button"
@@ -411,6 +420,25 @@ export const SequenceEngineBlock: React.FC<SequenceEngineBlockProps> = ({
         <div className="dashboard-card flex items-center gap-2 px-4 py-3 text-xs text-emerald-700 dark:text-emerald-300">
           <Check className="h-4 w-4 shrink-0" />
           <span className="font-semibold">{statusMessage}</span>
+        </div>
+      )}
+
+      {quota && (quota.isVoiceLimitReached || quota.isPreDueVoiceLimitReached) && (
+        <div className="dashboard-card flex flex-wrap items-center justify-between gap-3 border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-200">
+          <span>
+            {quota.isVoiceLimitReached
+              ? `Monthly AI voice call limit reached (${quota.voiceCallsUsed}/${quota.isCustom ? `${quota.voiceCallsLimit}+` : quota.voiceCallsLimit}). Voice call steps are paused; Email and WhatsApp continue normally.`
+              : `Pre-due AI voice call cap (25%: ${quota.preDueVoiceCallsUsed}/${quota.preDueVoiceCallsLimit}) reached for this month. Pre-due reminders will use Email/WhatsApp.`}
+          </span>
+          {planTier !== 'enterprise' && (
+            <button
+              type="button"
+              onClick={() => onUpgradePrompt('enterprise')}
+              className="rounded-lg bg-amber-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-amber-500 cursor-pointer"
+            >
+              Upgrade Plan
+            </button>
+          )}
         </div>
       )}
 
@@ -487,8 +515,8 @@ export const SequenceEngineBlock: React.FC<SequenceEngineBlockProps> = ({
                     </div>
 
                     {!allowed && (
-                      <div className="mt-1 text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
-                        {preset.requiredTier} plan and above
+                      <div className="mt-1 text-[10px] font-bold tracking-wider text-amber-600 dark:text-amber-400">
+                        {formatPlanName(preset.requiredTier)} plan and above
                       </div>
                     )}
                   </button>

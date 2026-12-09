@@ -15,6 +15,7 @@ import {
   SlidersHorizontal
 } from 'lucide-react';
 import { PlanTier, BusinessEntity } from '../types/dashboard';
+import { formatPlanName } from '../../lib/planLimits';
 import { QuotaUsage } from '../utils/quota';
 import { ChannelSetupModal } from './ChannelSetupModal';
 
@@ -42,7 +43,6 @@ interface SidebarProps {
   onOpenPlanSettings: () => void;
   onOpenChannelSetup?: () => void;
   quota?: QuotaUsage;
-  onOpenTopUp?: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -56,7 +56,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenPlanSettings,
   onOpenChannelSetup,
   quota,
-  onOpenTopUp,
 }) => {
   const [isCollapsed, setIsCollapsed] = useState(() => {
     if (typeof window !== 'undefined') {
@@ -268,21 +267,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
             </div>
 
-            {/* Voice Calls Meter */}
-            {quota.voiceMinutesLimit > 0 ? (
+            {/* AI Voice Calls Meter */}
+            {quota.voiceCallsLimit > 0 ? (
               <div className="space-y-1 pt-1 border-t border-zinc-200/60 dark:border-zinc-800/60">
                 <div className="flex justify-between text-[11px]">
-                  <span className="text-zinc-600 dark:text-zinc-300">Voice AI</span>
+                  <span className="text-zinc-600 dark:text-zinc-300">AI Calls</span>
                   <span className="font-mono font-medium text-zinc-900 dark:text-zinc-100">
-                    {quota.voiceMinutesUsed} / {quota.isCustom ? '∞' : `${quota.voiceMinutesLimit}m`}
+                    {quota.voiceCallsUsed} / {quota.isCustom ? `${quota.voiceCallsLimit.toLocaleString('en-IN')}+` : quota.voiceCallsLimit}
                   </span>
                 </div>
                 <div className="w-full bg-zinc-200 dark:bg-zinc-800 h-1.5 rounded-full overflow-hidden">
-                  <div 
-                    className="bg-indigo-500 h-1.5 rounded-full transition-all duration-300"
+                  <div
+                    className={`h-1.5 rounded-full transition-all duration-300 ${
+                      quota.isVoiceLimitReached ? 'bg-rose-500' : quota.voicePercent > 80 ? 'bg-amber-500' : 'bg-indigo-500'
+                    }`}
                     style={{ width: `${quota.voicePercent}%` }}
                   />
                 </div>
+                {quota.preDueVoiceCallsLimit > 0 && (
+                  <div className="flex justify-between text-[10px] text-zinc-400">
+                    <span>Pre-due cap (25%)</span>
+                    <span className="font-mono">
+                      {quota.preDueVoiceCallsUsed}/{quota.isCustom ? `${quota.preDueVoiceCallsLimit}+` : quota.preDueVoiceCallsLimit}
+                    </span>
+                  </div>
+                )}
               </div>
             ) : null}
           </div>
@@ -290,8 +299,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {!isCollapsed ? (
           <div className="pt-2.5 border-t border-zinc-200 dark:border-zinc-800/60 flex items-center justify-between px-1.5">
-            <span className="text-xs font-mono uppercase text-zinc-500 dark:text-zinc-400 font-semibold tracking-wider">
-              {planTier}
+            <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400 font-semibold tracking-wider">
+              {formatPlanName(planTier)}
             </span>
 
             <div className="flex items-center gap-1">

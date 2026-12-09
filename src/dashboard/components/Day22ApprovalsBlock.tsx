@@ -61,17 +61,10 @@ export const Day22ApprovalsBlock: React.FC<Day22ApprovalsBlockProps> = ({
       amount: 284000,
       daysOverdue: 68,
       riskTier: 'high_risk',
-      recommendationType: 'statutory_interest',
-      recommendationTitle: 'MSMED Act Section 16 Statutory Interest Claim',
-      statutoryCalculation: {
-        lawBasis: 'Section 16 MSMED Act 2006 (3x RBI Bank Rate = 19.5% p.a. compounded monthly)',
-        principal: 284000,
-        interestAmount: 10180.00,
-        statutoryCompensationFee: 5000.00,
-        totalClaimAmount: 299180.00,
-      },
-      documentSnippet: 'Statutory compound interest of ₹10,180.00 plus legal filing fee of ₹5,000.00 accrued under Section 16 MSMED Act on principal of ₹2,84,000.00. Total enforceable debt: ₹2,99,180.00.',
-      alertTeams: ['Legal Counsel', 'Executive Finance'],
+      recommendationType: 'credit_hold',
+      recommendationTitle: 'Executive Account Review & Payment Plan Hold',
+      documentSnippet: 'Overdue interest and balance summary prepared for account review on principal of ₹2,84,000.00.',
+      alertTeams: ['Executive Finance'],
       status: 'pending',
     },
     {
@@ -110,10 +103,10 @@ export const Day22ApprovalsBlock: React.FC<Day22ApprovalsBlockProps> = ({
       amount: 89000,
       daysOverdue: 75,
       riskTier: 'high_risk',
-      recommendationType: 'legal_notice',
-      recommendationTitle: '7-Day Pre-Litigation Demand Notice (Section 138 / IBC)',
-      documentSnippet: 'Pre-litigation formal demand notice under Section 138 NI Act / Section 8 IBC. 7 calendar days granted to remit balance before filing on MSME Samadhaan.',
-      alertTeams: ['Legal Counsel'],
+      recommendationType: 'credit_hold',
+      recommendationTitle: '7-Day Executive Payment Reminder & Hold',
+      documentSnippet: 'Formal payment reminder requesting balance remittance within 7 calendar days while account remains on credit hold.',
+      alertTeams: ['Accounts Receivable'],
       status: 'pending',
     },
   ]);
@@ -144,7 +137,7 @@ export const Day22ApprovalsBlock: React.FC<Day22ApprovalsBlockProps> = ({
         return (
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/20">
             <Scale className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-            MSMED Section 16 Claim
+            Balance Review
           </span>
         );
       case 'credit_hold':
@@ -158,7 +151,7 @@ export const Day22ApprovalsBlock: React.FC<Day22ApprovalsBlockProps> = ({
         return (
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/20">
             <FileWarning className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
-            7-Day Pre-Litigation Demand
+            7-Day Final Reminder
           </span>
         );
       case 'settlement_plan':
@@ -181,11 +174,11 @@ export const Day22ApprovalsBlock: React.FC<Day22ApprovalsBlockProps> = ({
               <Scale className="w-4 h-4" />
             </div>
             <h2 className="text-base font-bold text-zinc-900 dark:text-white tracking-tight">
-              Day 22 Escalation & Legal Actions
+              Executive Review &amp; Credit Holds
             </h2>
           </div>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-            Autonomous follow-ups conclude at Day 21. Actionable statutory claims, credit holds, and legal demand sign-offs.
+            Autonomous follow-ups conclude at Day 21. Review credit holds, settlement splits, and final reminders.
           </p>
         </div>
 
@@ -195,7 +188,7 @@ export const Day22ApprovalsBlock: React.FC<Day22ApprovalsBlockProps> = ({
               onClick={() => onUpgradePrompt('enterprise')}
               className="px-3 py-1.5 rounded-lg text-xs font-semibold text-white bg-zinc-900 dark:bg-white dark:text-zinc-900 hover:opacity-90 transition-all cursor-pointer shadow-sm flex items-center gap-1"
             >
-              <span>Unlock Enterprise Legal</span>
+              <span>Unlock Enterprise Controls</span>
               <ArrowUpRight className="w-3.5 h-3.5" />
             </button>
           )}
@@ -207,9 +200,7 @@ export const Day22ApprovalsBlock: React.FC<Day22ApprovalsBlockProps> = ({
         <div className="flex items-center gap-1.5 flex-wrap">
           {[
             { id: 'all', label: `All Actionable (${items.length})` },
-            { id: 'statutory_interest', label: 'MSMED Interest' },
             { id: 'credit_hold', label: 'Credit Suspensions' },
-            { id: 'legal_notice', label: 'Demand Notices' },
             { id: 'settlement_plan', label: 'Settlement Plans' },
           ].map((tab) => (
             <button
@@ -287,9 +278,9 @@ export const Day22ApprovalsBlock: React.FC<Day22ApprovalsBlockProps> = ({
                 {item.statutoryCalculation && (
                   <div className="dashboard-card space-y-2.5 p-3.5">
                     <div className="flex items-center justify-between text-[11px] font-mono text-zinc-500 dark:text-zinc-400 pb-2 border-b border-slate-200 dark:border-zinc-800">
-                      <span>Statutory Basis</span>
+                      <span>Calculation Basis</span>
                       <span className="text-zinc-800 dark:text-zinc-200 font-medium text-right max-w-[240px] truncate">
-                        Section 16 MSMED Act 2006 (19.5% p.a.)
+                        Contracted Late-Payment Terms
                       </span>
                     </div>
 

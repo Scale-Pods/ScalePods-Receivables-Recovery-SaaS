@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Sparkles, LogOut, UserRound, Building2, Mail, ChevronDown, ArrowUpRight } from 'lucide-react';
 import { PlanTier, BusinessEntity } from '../types/dashboard';
 import { ActiveTab } from './Sidebar';
+import { formatPlanName } from '../../lib/planLimits';
 import { UserAccount } from '../../types/auth';
 
 interface TopNavbarProps {
@@ -125,8 +126,8 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
                     <span className="text-sm font-bold text-zinc-900 dark:text-white truncate">
                       {currentUser.name || 'Your profile'}
                     </span>
-                    <span className="ml-auto text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-full bg-purple-100 dark:bg-purple-500/15 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-500/30 capitalize shrink-0">
-                      {currentUser.planTier || 'free'}
+                    <span className="ml-auto text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-full bg-purple-100 dark:bg-purple-500/15 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-500/30 shrink-0">
+                      {formatPlanName(currentUser.planTier)}
                     </span>
                   </div>
                   <div className="flex items-center gap-2 text-[11px] text-zinc-600 dark:text-zinc-300 min-w-0">

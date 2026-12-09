@@ -27,6 +27,10 @@ import { CompanyAvatar } from './CompanyAvatar';
 import { InvoiceOutreachFlow } from './InvoiceOutreachFlow';
 import { readStoredSequence } from '../../lib/invoiceWorkflow';
 import { buildRecoverySchedulePreview, defaultRecoverySequence } from '../../lib/recoverySchedule';
+import {
+  filterLifecycleTimelineEvents,
+  sortTimelineChronological,
+} from '../../lib/auditTimeline.mjs';
 import WhatsAppLogo from '../../components/WhatsAppLogo';
 
 interface TimelineDrawerProps {
@@ -61,12 +65,15 @@ export const TimelineDrawer: React.FC<TimelineDrawerProps> = ({
   const isFreePlan = planTier === 'free';
   const isPaid = invoice?.status === 'paid' || invoice?.currentStage === 'Done';
 
-  const getTimelineIcon = (type: string) => {
+  const getTimelineIcon = (type: string, title = '') => {
     switch (type) {
       case 'invoice_due':
         return <Clock className="w-3.5 h-3.5 text-zinc-400" />;
       case 'bucket_move':
-        return <Clock className="w-3.5 h-3.5 text-zinc-400" />;
+      case 'risk_recalculated':
+        return <SlidersHorizontal className="w-3.5 h-3.5 text-indigo-400" />;
+      case 'promise_made':
+        return <Clock className="w-3.5 h-3.5 text-amber-500" />;
       case 'email_sent':
         return <Mail className="w-3.5 h-3.5 text-zinc-400" />;
       case 'whatsapp_sent':
@@ -81,6 +88,19 @@ export const TimelineDrawer: React.FC<TimelineDrawerProps> = ({
         return <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />;
       case 'dispute_opened':
         return <AlertTriangle className="w-3.5 h-3.5 text-rose-500" />;
+      case 'owner_action': {
+        const lowerTitle = title.toLowerCase();
+        if (lowerTitle.includes('pause') || lowerTitle.includes('hold')) {
+          return <PauseCircle className="w-3.5 h-3.5 text-amber-500" />;
+        }
+        if (lowerTitle.includes('resume')) {
+          return <PlayCircle className="w-3.5 h-3.5 text-emerald-500" />;
+        }
+        if (lowerTitle.includes('upload') || lowerTitle.includes('enrolled')) {
+          return <FileCheck className="w-3.5 h-3.5 text-purple-500" />;
+        }
+        return <SlidersHorizontal className="w-3.5 h-3.5 text-purple-400" />;
+      }
       default:
         return <Send className="w-3.5 h-3.5 text-zinc-400" />;
     }
@@ -107,13 +127,7 @@ export const TimelineDrawer: React.FC<TimelineDrawerProps> = ({
   };
 
   const sortedTimeline = React.useMemo(() => {
-    if (!invoice?.timeline) return [];
-    return [...invoice.timeline].sort((a, b) => {
-      const timeA = new Date(a.timestamp).getTime();
-      const timeB = new Date(b.timestamp).getTime();
-      if (isNaN(timeA) || isNaN(timeB)) return 0;
-      return timeA - timeB;
-    });
+    return sortTimelineChronological(filterLifecycleTimelineEvents(invoice?.timeline || []));
   }, [invoice?.timeline]);
 
   // Prefer the cadence generated for this specific invoice. Older rows fall
@@ -395,27 +409,33 @@ export const TimelineDrawer: React.FC<TimelineDrawerProps> = ({
                 Audit Timeline & System Actions
               </span>
 
-              <div className="relative pl-5 space-y-4 before:absolute before:left-1.5 before:top-2 before:bottom-2 before:w-[1px] before:bg-slate-200 dark:before:bg-zinc-800">
-                {sortedTimeline.map((evt) => (
-                  <div key={evt.id} className="relative">
-                    <div className="absolute -left-5 top-1 w-3 h-3 rounded-full bg-slate-100 dark:bg-zinc-800 border-2 border-purple-500 dark:border-purple-400" />
+              {sortedTimeline.length === 0 ? (
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 py-2">
+                  No lifecycle or audit events recorded yet.
+                </p>
+              ) : (
+                <div className="relative pl-5 space-y-4 before:absolute before:left-1.5 before:top-2 before:bottom-2 before:w-[1px] before:bg-slate-200 dark:before:bg-zinc-800">
+                  {sortedTimeline.map((evt) => (
+                    <div key={evt.id} className="relative">
+                      <div className="absolute -left-5 top-1 w-3 h-3 rounded-full bg-slate-100 dark:bg-zinc-800 border-2 border-purple-500 dark:border-purple-400" />
 
-                    <div className="flex items-center justify-between text-xs mb-0.5">
-                      <span className="font-medium text-zinc-800 dark:text-zinc-200 flex items-center gap-1.5">
-                        {getTimelineIcon(evt.type)}
-                        <span>{evt.title}</span>
-                      </span>
-                      <span className="text-[10px] font-mono text-zinc-500 dark:text-zinc-400 font-medium">
-                        {formatTimelineTimestamp(evt.timestamp)}
-                      </span>
+                      <div className="flex items-center justify-between text-xs mb-0.5">
+                        <span className="font-medium text-zinc-800 dark:text-zinc-200 flex items-center gap-1.5">
+                          {getTimelineIcon(evt.type, evt.title)}
+                          <span>{evt.title}</span>
+                        </span>
+                        <span className="text-[10px] font-mono text-zinc-500 dark:text-zinc-400 font-medium">
+                          {formatTimelineTimestamp(evt.timestamp)}
+                        </span>
+                      </div>
+
+                      <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                        {evt.description}
+                      </p>
                     </div>
-
-                    <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                      {evt.description}
-                    </p>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
             </div>
           </div>

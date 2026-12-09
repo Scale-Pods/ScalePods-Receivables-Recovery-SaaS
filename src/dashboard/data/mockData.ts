@@ -107,7 +107,7 @@ export const mockKeyMetrics: KeyMetric[] = [
     isGoodDirection: true,
     sparkline: [118, 122, 128, 131, 135, 139, 142],
     tierRequired: 'basic',
-    subtext: '14 synced via Zoho Books & Tally today',
+    subtext: '14 uploaded via Smart Intake today',
   },
   {
     id: 'outreach_touches',
@@ -250,14 +250,14 @@ export const mockFocusItems: FocusItem[] = [
   {
     id: 'foc-day22-1',
     type: 'approval',
-    title: 'Day 22 Final Recovery Review: INV-2024-7108',
+    title: 'Overdue Final Recovery Review: INV-2024-7108',
     customerName: 'Nexora Infotech Pvt Ltd',
     company: 'Nexora Infotech',
     invoiceId: 'INV-2024-7108',
     amount: 284000,
-    badgeText: 'Overdue 22 Days Over',
+    badgeText: 'Overdue Review',
     badgeVariant: 'rose',
-    description: 'Invoice has reached Day 22 (the final day of autonomous recovery sequence). Automated outreach is paused awaiting human approval.',
+    description: 'Invoice has completed the 21-day autonomous recovery sequence. Automated outreach is paused awaiting owner review.',
     actionPrimary: {
       label: 'Human Approval',
       actionKey: 'human_approval',
@@ -384,7 +384,7 @@ export const mockFocusItems: FocusItem[] = [
     amount: 168000,
     badgeText: 'Ticket',
     badgeVariant: 'purple',
-    description: 'AP team asks: "Please update invoice with PO #PO-99214 & GSTIN 27AABCK1234F1Z9 for automated SAP clearance."',
+    description: 'AP team asks: "Please update invoice with PO #PO-99214 & GSTIN 27AABCK1234F1Z9 for automated AP clearance."',
     actionPrimary: {
       label: 'Reissue',
       actionKey: 'reissue_with_po',
@@ -579,7 +579,7 @@ export const mockCustomers: Record<string, CustomerProfile> = {
     cadence: 'standard',
     isLockedByOwner: false,
     lastUpdatedAfterPayment: 'Updated after Sep 30 payment: +5 pts for rapid clearance once PO provided',
-    whyExplanation: 'Enterprise client with automated SAP ERP: requires exact PO match and GSTIN on PDF before treasury release.',
+    whyExplanation: 'Enterprise client with automated AP checks: requires exact PO match and GSTIN on PDF before treasury release.',
     historyFactors: {
       latePaymentsCount: 1,
       avgDaysLate: 17,
@@ -590,7 +590,7 @@ export const mockCustomers: Record<string, CustomerProfile> = {
     },
     scoreBreakdown: [
       { factor: 'New Customer Default (Standard)', impact: '+70 pts', points: 70, isPositive: true, explanation: 'All new clients initialize at Standard / Watch' },
-      { factor: 'ERP Administrative PO Hold', impact: '-4 pts', points: -4, isPositive: false, explanation: 'Requires PO match on GST invoice header' },
+      { factor: 'Administrative PO Hold', impact: '-4 pts', points: -4, isPositive: false, explanation: 'Requires PO match on GST invoice header' },
       { factor: 'Immediate Corporate Payout', impact: '+12 pts', points: 12, isPositive: true, explanation: 'Fast treasury clearance once paperwork matches' },
     ],
     totalOutstanding: 168000,
@@ -839,7 +839,7 @@ export const mockInvoices: Invoice[] = [
       action: 'Voice AI call detected broken promise date (Nov 02)',
       timestamp: 'Yesterday at 11:00 AM',
     },
-    nextScheduledStep: 'Trigger Priority CFO Call & Section 138 / MSME warning',
+    nextScheduledStep: 'Trigger Priority CFO Call & Credit Hold Review',
     hasProofFile: false,
     hasTicket: false,
     hasDispute: false,
@@ -902,7 +902,7 @@ export const mockInvoices: Invoice[] = [
     nextScheduledStep: '1-tap reissue with PO #PO-99214 to disburse payment',
     hasProofFile: false,
     hasTicket: true,
-    ticketQuery: 'Please attach PO #PO-99214 & GSTIN 27AABCK1234F1Z9 so our enterprise ERP matches the invoice for immediate release.',
+    ticketQuery: 'Please attach PO #PO-99214 & GSTIN 27AABCK1234F1Z9 so our AP desk matches the invoice for immediate release.',
     hasDispute: false,
     timeline: [
       {

@@ -4,11 +4,13 @@ import { pbkdf2Sync } from 'node:crypto';
 
 import {
   getRequestOrigin,
+  handleChangePassword,
   handleForgotPassword,
   handleResetPassword,
   hashPassword,
   hashResetToken,
   resetRateLimitsForTests,
+  verifyStoredPassword,
 } from '../server/passwordReset.js';
 
 function createMockReq({ method = 'POST', headers = {}, body = {} } = {}) {
@@ -435,4 +437,104 @@ test('hashPassword emits the PBKDF2 format used by the browser verifier', () => 
     'sha256'
   ).toString('hex');
   assert.equal(hashHex, expected);
+});
+
+test('verifyStoredPassword verifies PBKDF2 and legacy plaintext values safely', () => {
+  const hash = hashPassword('CorrectPass123!');
+  assert.equal(verifyStoredPassword('CorrectPass123!', hash), true);
+  assert.equal(verifyStoredPassword('WrongPass123!', hash), false);
+  assert.equal(verifyStoredPassword('legacy-plain', 'legacy-plain'), true);
+  assert.equal(verifyStoredPassword('legacy-plain', 'other-plain'), false);
+  assert.equal(verifyStoredPassword('anything', 'pbkdf2:bad:format'), false);
+});
+
+test('handleChangePassword verifies current password, rejects mismatches, and rotates hash with timestamp', async () => {
+  resetRateLimitsForTests();
+  const env = { NODE_ENV: 'production', PASSWORD_RESET_SECRET: 'prod-secret' };
+  const initialHash = hashPassword('OldPassword1!');
+  const supabase = createMockSupabase({
+    credentials: [
+      {
+        id: 12,
+        uid: 'uid-alex',
+        Email: 'alex@company.com',
+        Password: initialHash,
+      },
+    ],
+  });
+
+  // Wrong current password -> 401
+  const wrongRes = createMockRes();
+  await handleChangePassword(
+    createMockReq({
+      body: {
+        email: 'alex@company.com',
+        customer_uid: 'uid-alex',
+        currentPassword: 'WrongPassword!',
+        newPassword: 'BrandNewPassword1!',
+      },
+    }),
+    wrongRes,
+    env,
+    { supabase }
+  );
+  assert.equal(wrongRes.statusCode, 401);
+  assert.equal(supabase.state.credentials[0].Password, initialHash);
+
+  // Account UID mismatch -> 403
+  const mismatchRes = createMockRes();
+  await handleChangePassword(
+    createMockReq({
+      body: {
+        email: 'alex@company.com',
+        customer_uid: 'wrong-uid',
+        currentPassword: 'OldPassword1!',
+        newPassword: 'BrandNewPassword1!',
+      },
+    }),
+    mismatchRes,
+    env,
+    { supabase }
+  );
+  assert.equal(mismatchRes.statusCode, 403);
+
+  // Same new password -> 400
+  const sameRes = createMockRes();
+  await handleChangePassword(
+    createMockReq({
+      body: {
+        email: 'alex@company.com',
+        customer_uid: 'uid-alex',
+        currentPassword: 'OldPassword1!',
+        newPassword: 'OldPassword1!',
+      },
+    }),
+    sameRes,
+    env,
+    { supabase }
+  );
+  assert.equal(sameRes.statusCode, 400);
+
+  // Valid update -> 200 and updates hash + password_changed_at
+  const okRes = createMockRes();
+  await handleChangePassword(
+    createMockReq({
+      body: {
+        email: 'alex@company.com',
+        customer_uid: 'uid-alex',
+        currentPassword: 'OldPassword1!',
+        newPassword: 'BrandNewPassword1!',
+      },
+    }),
+    okRes,
+    env,
+    { supabase }
+  );
+  assert.equal(okRes.statusCode, 200);
+  const okBody = okRes.json();
+  assert.equal(okBody.success, true);
+  assert.ok(okBody.passwordChangedAt);
+  assert.equal(supabase.state.credentials[0].password_changed_at, okBody.passwordChangedAt);
+  assert.equal(verifyStoredPassword('BrandNewPassword1!', supabase.state.credentials[0].Password), true);
+  assert.equal(verifyStoredPassword('OldPassword1!', supabase.state.credentials[0].Password), false);
 });

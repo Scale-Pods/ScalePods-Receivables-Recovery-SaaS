@@ -7,7 +7,7 @@ import { createClient } from '@supabase/supabase-js';
  * are deliberately served through this handler instead of being read from a
  * client-side Supabase query.
  */
-const PLAN_LIMIT_COLUMNS = [
+const BASE_PLAN_LIMIT_COLUMNS = [
   'id',
   'plan_name',
   'max_invoices_per_month',
@@ -53,7 +53,10 @@ const PLAN_LIMIT_COLUMNS = [
   '"Sequence"',
   '"Price_yearly"',
   '"Price_monthly"',
-].join(',');
+];
+
+const PLAN_LIMIT_COLUMNS = [...BASE_PLAN_LIMIT_COLUMNS, 'max_ai_calls'].join(',');
+const FALLBACK_PLAN_LIMIT_COLUMNS = BASE_PLAN_LIMIT_COLUMNS.join(',');
 
 function envValue(name, env) {
   return env?.[name] || process.env[name] || '';
@@ -99,11 +102,22 @@ export default async function handler(req, res, env = process.env) {
       auth: { persistSession: false, autoRefreshToken: false },
     });
 
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from('recovery_plan_limits')
       .select(PLAN_LIMIT_COLUMNS)
       .eq('status', 'Active')
       .order('id', { ascending: true });
+
+    if (
+      error &&
+      /(column|schema cache|42703|PGRST204)/i.test(`${error.code || ''} ${error.message || ''}`)
+    ) {
+      ({ data, error } = await supabase
+        .from('recovery_plan_limits')
+        .select(FALLBACK_PLAN_LIMIT_COLUMNS)
+        .eq('status', 'Active')
+        .order('id', { ascending: true }));
+    }
 
     if (error) {
       console.error('Plan limits query failed:', error);

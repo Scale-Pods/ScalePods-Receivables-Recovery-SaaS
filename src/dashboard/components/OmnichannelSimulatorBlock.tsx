@@ -62,7 +62,7 @@ export const OmnichannelSimulatorBlock: React.FC<OmnichannelSimulatorBlockProps>
       actionNotice = '3-Day Hold Active';
     } else if (preset === 'installment') {
       customerText = 'Can we pay 50% (₹92,000) today via RTGS and clear the remainder next Friday?';
-      aiResponse = 'Confirmed. Pay ₹92,000 today via https://pay.razorpay.com/part-8842. Remainder scheduled for Friday, Nov 14th without MSME statutory interest.';
+      aiResponse = 'Confirmed. Pay ₹92,000 today via https://pay.razorpay.com/part-8842. Remainder scheduled for Friday, Nov 14th.';
       actionNotice = 'Installment Plan Logged';
     } else if (preset === 'dispute') {
       customerText = 'Disputing line item 3. Milestone delivery capped at 120 hrs, invoice lists 160.';

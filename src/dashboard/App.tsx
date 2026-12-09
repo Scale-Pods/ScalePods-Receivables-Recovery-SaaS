@@ -54,8 +54,7 @@ import { CustomerPortalModal } from './components/CustomerPortalModal';
 import { PlanSettingsModal } from './components/PlanSettingsModal';
 import { ChannelSetupModal } from './components/ChannelSetupModal';
 import { AI_SETUP_EVENT } from '../lib/aiCredentials';
-import { TopUpModal } from './components/TopUpModal';
-import { calculateQuotaUsage, TopUpState } from './utils/quota';
+import { calculateQuotaUsage } from './utils/quota';
 import { TimelineDrawer } from './components/TimelineDrawer';
 import { ProofModal } from './components/ProofModal';
 import { PauseModal, ChangeBucketModal, AnswerTicketModal } from './components/ActionModals';
@@ -74,7 +73,7 @@ import {
   type DuplicateResolutionDecision,
   type InvoiceApprovalResult,
 } from '../lib/invoiceWorkflow';
-import { buildQuotaMap, fetchPlanLimits, type DynamicPlanQuota } from '../lib/planLimits';
+import { buildQuotaMap, fetchPlanLimits, formatPlanName, type DynamicPlanQuota } from '../lib/planLimits';
 import {
   computeDeterministicRisk,
   getRiskTierFromScore,
@@ -356,17 +355,8 @@ export function DashboardView({
   // Toast notifications
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  // Quota & Top-up state (Feature #13: Usage meters & Top-ups)
-  const [isTopUpOpen, setIsTopUpOpen] = useState<boolean>(false);
+  // Quota state (derived from recovery_plan_limits & live recovery_outreach telemetry)
   const [dynamicQuotas, setDynamicQuotas] = useState<Partial<Record<PlanTier, DynamicPlanQuota>>>({});
-  const [topUpState, setTopUpState] = useState<TopUpState>(() => {
-    try {
-      const stored = localStorage.getItem(`recovr_topup_${currentUser?.email || 'guest'}`);
-      return stored ? JSON.parse(stored) : { extraInvoices: 0, extraMinutes: 0 };
-    } catch {
-      return { extraInvoices: 0, extraMinutes: 0 };
-    }
-  });
 
   useEffect(() => {
     let cancelled = false;
@@ -378,50 +368,33 @@ export function DashboardView({
     };
   }, []);
 
-  const voiceMinutesUsed = React.useMemo(() => {
+  const { voiceCallsUsed, preDueVoiceCallsUsed } = React.useMemo(() => {
     let total = 0;
+    let preDue = 0;
     for (const inv of invoices) {
-      if (inv.lastTouch?.channel === 'voice') total += 3;
+      if (inv.voiceCallsSent !== undefined) {
+        total += inv.voiceCallsSent;
+        preDue += inv.preDueVoiceCallsSent ?? 0;
+        continue;
+      }
       if (inv.timeline) {
         for (const t of inv.timeline) {
-          if (t.channel === 'voice' || t.type === 'voice_call') total += 3;
+          if (t.channel === 'voice' || t.type === 'voice_call') total += 1;
         }
       }
     }
-    return total;
+    return { voiceCallsUsed: total, preDueVoiceCallsUsed: preDue };
   }, [invoices]);
 
   const quota = React.useMemo(() => {
     return calculateQuotaUsage(
       planTier,
       invoices.length,
-      voiceMinutesUsed,
-      topUpState,
+      voiceCallsUsed,
+      preDueVoiceCallsUsed,
       dynamicQuotas[planTier]
     );
-  }, [planTier, invoices.length, voiceMinutesUsed, topUpState, dynamicQuotas]);
-
-  const handleApplyTopUp = (extraInvoices: number, extraMinutes: number, packName: string) => {
-    setTopUpState((prev) => {
-      const next = {
-        extraInvoices: prev.extraInvoices + extraInvoices,
-        extraMinutes: prev.extraMinutes + extraMinutes,
-      };
-      try {
-        localStorage.setItem(`recovr_topup_${currentUser?.email || 'guest'}`, JSON.stringify(next));
-      } catch (e) {
-        console.warn('Failed to save topup to local storage', e);
-      }
-      return next;
-    });
-    setIsTopUpOpen(false);
-    triggerConfetti();
-    addToast(
-      'success',
-      `Top-Up Activated: ${packName}`,
-      `Added ${extraInvoices > 0 ? `+${extraInvoices} invoice slots` : `+${extraMinutes} AI voice minutes`} to your active monthly capacity.`
-    );
-  };
+  }, [planTier, invoices.length, voiceCallsUsed, preDueVoiceCallsUsed, dynamicQuotas]);
 
   // Toggle dark class
   useEffect(() => {
@@ -611,10 +584,13 @@ export function DashboardView({
             promisedDate: undefined,
             pauseUntil: undefined,
             pauseReason: undefined,
+            hasDispute: false,
+            disputeReason: undefined,
+            escalation: undefined,
             timeline: [
               {
                 id: `t-${Date.now()}`,
-                timestamp: 'Just now',
+                timestamp: settledAt,
                 type: 'payment_verified',
                 title: 'Payment Received — Leaves Bucket',
                 description: desc,
@@ -729,9 +705,20 @@ export function DashboardView({
           pauseUntil: undefined,
           pauseReason: undefined,
           timeline: [
+            ...(nextPromisedDate
+              ? [
+                  {
+                    id: `t-prom-${Date.now()}`,
+                    timestamp: settledAt,
+                    type: 'promise_made' as const,
+                    title: 'Promise to Pay Recorded',
+                    description: `Promised settlement of remaining balance (${formatMoney(remainingBalance, inv.currency)}) by ${nextPromisedDate}.`,
+                  },
+                ]
+              : []),
             {
               id: `t-${Date.now()}`,
-              timestamp: 'Just now',
+              timestamp: settledAt,
               type: 'payment_verified',
               title: timelineTitle,
               description: parts.join(' '),
@@ -867,7 +854,7 @@ export function DashboardView({
               timeline: [
                 {
                   id: `t-${Date.now()}`,
-                  timestamp: 'Just now',
+                  timestamp: new Date().toISOString(),
                   type: 'owner_action',
                   title: 'Outreach Cadence Resumed',
                   description: `Owner resumed automated sequence (status restored to ${resumedStatus === 'promise' ? 'Promised' : 'Active'}).`,
@@ -905,7 +892,7 @@ export function DashboardView({
             timeline: [
               {
                 id: `t-${Date.now()}`,
-                timestamp: 'Just now',
+                timestamp: new Date().toISOString(),
                 type: 'owner_action',
                 title: `Outreach Paused (${duration} · until ${pauseUntil})`,
                 description: `Owner paused touches: ${reason}.`,
@@ -943,7 +930,7 @@ export function DashboardView({
             timeline: [
               {
                 id: `t-${Date.now()}`,
-                timestamp: 'Just now',
+                timestamp: new Date().toISOString(),
                 channel: 'whatsapp',
                 type: 'whatsapp_sent',
                 title: 'High-Priority Multi-Channel Nudge Dispatched',
@@ -986,7 +973,7 @@ export function DashboardView({
             timeline: [
               {
                 id: `t-${Date.now()}`,
-                timestamp: 'Just now',
+                timestamp: new Date().toISOString(),
                 type: 'bucket_move',
                 title: `Moved to Bucket: ${newBucket.toUpperCase()}`,
                 description: `Owner moved invoice to ${newBucket.toUpperCase()} bucket (${toneMap[newBucket]}).`,
@@ -1021,7 +1008,7 @@ export function DashboardView({
             timeline: [
               {
                 id: `t-${Date.now()}`,
-                timestamp: 'Just now',
+                timestamp: new Date().toISOString(),
                 channel: 'email',
                 type: 'owner_action',
                 title: 'Ticket Resolved & PDF Re-issued',
@@ -1058,7 +1045,7 @@ export function DashboardView({
             timeline: [
               {
                 id: `t-${Date.now()}`,
-                timestamp: 'Just now',
+                timestamp: new Date().toISOString(),
                 type: 'owner_action',
                 title: 'Owner Approved 4.5% Settlement Offer',
                 description: `Authorized discounted payment of ₹2,29,200 via RTGS today.`,
@@ -1129,7 +1116,7 @@ export function DashboardView({
             timeline: [
               {
                 id: `t-${Date.now()}`,
-                timestamp: 'Just now',
+                timestamp: new Date().toISOString(),
                 type: 'owner_action' as const,
                 title: `Risk Tier Updated to ${newTier.toUpperCase()} (${newCadence.toUpperCase()})`,
                 description: isLocked 
@@ -1210,7 +1197,7 @@ export function DashboardView({
             timeline: [
               {
                 id: `tl-dup-${Date.now()}`,
-                timestamp: 'Just now',
+                timestamp: new Date().toISOString(),
                 type: 'owner_action' as const,
                 title:
                   decision === 'keep_new'
@@ -1281,27 +1268,31 @@ export function DashboardView({
       }
     } else if (actionKey === 'resolve_dispute_resume') {
       if (targetInvoice) {
+        let updatedInv: Invoice = { ...targetInvoice };
         setInvoices((prev) =>
-          prev.map((inv) =>
-            inv.id === targetInvoice.id
-              ? {
-                  ...inv,
-                  status: 'active',
-                  hasDispute: false,
-                  timeline: [
-                    {
-                      id: `t-${Date.now()}`,
-                      timestamp: 'Just now',
-                      type: 'owner_action',
-                      title: 'Dispute Resolved: QA Proof Delivered',
-                      description: 'Owner sent QA acceptance report and resumed outreach cadence.',
-                    },
-                    ...inv.timeline,
-                  ],
-                }
-              : inv
-          )
+          prev.map((inv) => {
+            if (inv.id !== targetInvoice.id) return inv;
+            updatedInv = {
+              ...inv,
+              status: inv.promisedDate ? 'promise' : 'active',
+              hasDispute: false,
+              disputeReason: undefined,
+              timeline: [
+                {
+                  id: `t-${Date.now()}`,
+                  timestamp: new Date().toISOString(),
+                  type: 'owner_action',
+                  title: 'Dispute Resolved: QA Proof Delivered',
+                  description: 'Owner sent QA acceptance report and resumed outreach cadence.',
+                },
+                ...inv.timeline,
+              ],
+            };
+            return updatedInv;
+          })
         );
+        const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+        saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
         setFocusItems((prev) => prev.filter((f) => f.id !== item.id));
         addToast('success', 'Dispute Resolved', 'QA sign-off sent to Apex Cloud. Outreach resumed.');
       }
@@ -1315,7 +1306,7 @@ export function DashboardView({
                   timeline: [
                     {
                       id: `t-${Date.now()}`,
-                      timestamp: 'Just now',
+                      timestamp: new Date().toISOString(),
                       channel: 'voice',
                       type: 'voice_call',
                       title: 'Priority Voice AI Escalation Queued',
@@ -1332,52 +1323,59 @@ export function DashboardView({
       }
     } else if (actionKey === 'human_approval' || actionKey === 'serve_day22_notice') {
       if (targetInvoice) {
+        let updatedInv: Invoice = { ...targetInvoice };
         setInvoices((prev) =>
-          prev.map((inv) =>
-            inv.id === targetInvoice.id
-              ? {
-                  ...inv,
-                  status: 'paused',
-                  timeline: [
-                    {
-                      id: `t-${Date.now()}`,
-                      timestamp: 'Just now',
-                      channel: 'email',
-                      type: 'owner_action',
-                      title: 'Human Approval Granted',
-                      description: 'Owner approved final escalation step for Day 22 overdue receivable.',
-                    },
-                    ...inv.timeline,
-                  ],
-                }
-              : inv
-          )
+          prev.map((inv) => {
+            if (inv.id !== targetInvoice.id) return inv;
+            updatedInv = {
+              ...inv,
+              status: 'paused',
+              pauseReason: 'Pending final executive escalation approval',
+              timeline: [
+                {
+                  id: `t-${Date.now()}`,
+                  timestamp: new Date().toISOString(),
+                  channel: 'email',
+                  type: 'owner_action',
+                  title: 'Human Approval Granted',
+                  description: 'Owner approved final escalation review for overdue receivable.',
+                },
+                ...inv.timeline,
+              ],
+            };
+            return updatedInv;
+          })
         );
+        const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+        saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
       }
       setFocusItems((prev) => prev.filter((f) => f.id !== item.id));
       triggerConfetti();
       addToast('success', 'Human Approval Recorded', `Approved next step for invoice ${item.invoiceId}.`);
     } else if (actionKey === 'extend_day22_grace') {
       if (targetInvoice) {
+        let updatedInv: Invoice = { ...targetInvoice };
         setInvoices((prev) =>
-          prev.map((inv) =>
-            inv.id === targetInvoice.id
-              ? {
-                  ...inv,
-                  timeline: [
-                    {
-                      id: `t-${Date.now()}`,
-                      timestamp: 'Just now',
-                      type: 'owner_action',
-                      title: '7-Day Grace Extension Granted',
-                      description: 'Owner approved a 7-day grace extension.',
-                    },
-                    ...inv.timeline,
-                  ],
-                }
-              : inv
-          )
+          prev.map((inv) => {
+            if (inv.id !== targetInvoice.id) return inv;
+            updatedInv = {
+              ...inv,
+              timeline: [
+                {
+                  id: `t-${Date.now()}`,
+                  timestamp: new Date().toISOString(),
+                  type: 'owner_action',
+                  title: '7-Day Grace Extension Granted',
+                  description: 'Owner approved a 7-day grace extension.',
+                },
+                ...inv.timeline,
+              ],
+            };
+            return updatedInv;
+          })
         );
+        const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+        saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
       }
       setFocusItems((prev) => prev.filter((f) => f.id !== item.id));
       addToast('info', 'Grace Extension Granted', `7-day extension recorded for ${item.invoiceId}.`);
@@ -1392,7 +1390,7 @@ export function DashboardView({
       onOpenUpgrade();
     } else {
       setPlanTier(tier);
-      addToast('success', `Plan switched to ${tier.toUpperCase()}`, 'Features for this tier are now unlocked.');
+      addToast('success', `Plan switched to ${formatPlanName(tier)}`, 'Features for this tier are now unlocked.');
     }
   };
 
@@ -1403,7 +1401,7 @@ export function DashboardView({
       addToast(
         'warning', 
         'Monthly Intake Limit Reached', 
-        `You have reached your limit of ${quota.invoiceLimit} invoices on the ${planTier.toUpperCase()} plan. Please upgrade your plan to continue adding invoices.`
+        `You have reached your limit of ${quota.invoiceLimit} invoices on the ${formatPlanName(planTier)} plan. Please upgrade your plan to continue adding invoices.`
       );
       if (onOpenUpgrade) {
         onOpenUpgrade();
@@ -1482,11 +1480,11 @@ export function DashboardView({
       timeline: [
         {
           id: `tl-${Date.now()}`,
-          timestamp: 'Just now',
+          timestamp: new Date().toISOString(),
           type: isDuplicateApproval ? 'owner_action' : 'invoice_due',
           title: isDuplicateApproval
             ? 'Duplicate Invoice Sent to Approvals'
-            : 'Enrolled in Recovery Sequence',
+            : 'Invoice Uploaded & Enrolled',
           description: isDuplicateApproval
             ? `Matches existing invoice ${invNumber}. Decide in Approvals whether to keep both or remove one.`
             : `Invoice ${invNumber} enrolled in ${newInv.bucket?.toUpperCase()} ageing bucket. Autonomous sequence active.`,
@@ -1712,17 +1710,28 @@ export function DashboardView({
       timeline: [
         {
           id: `tl-approved-${Date.now()}`,
-          timestamp: 'Just now',
+          timestamp: new Date().toISOString(),
           type: 'owner_action',
           title: isDuplicateApproval
             ? 'Duplicate Invoice Sent to Approvals'
-            : 'Invoice Approved & Added to Supabase',
+            : 'Invoice Uploaded & Enrolled',
           description: isDuplicateApproval
             ? `Matches existing invoice ${invNumber}. Decide in Approvals whether to keep both or remove one.`
             : result.next_action_date
               ? `${result.next_action || 'Recovery sequence'} scheduled for ${result.next_action_date}.`
               : 'Recovery sequence scheduled from the saved cadence.',
         },
+        ...(row.summary || extracted?.summary
+          ? [
+              {
+                id: `evt-ai-summary-${row.id ?? Date.now()}`,
+                timestamp: new Date().toISOString(),
+                type: 'customer_reply' as const,
+                title: row.intent ? `AI Debtor Intent: ${row.intent}` : 'AI Invoice Summary',
+                description: String(row.summary || extracted?.summary),
+              },
+            ]
+          : []),
       ],
     };
 
@@ -1830,7 +1839,7 @@ export function DashboardView({
           timeline: [
             {
               id: `tl-${Date.now()}`,
-              timestamp: 'Just now',
+              timestamp: new Date().toISOString(),
               type: 'customer_reply',
               title: 'Customer Reported "I Have Paid" — 3-Day Verification Hold',
               description: `${proofNotes}. Reminders paused until ${pauseUntil} pending owner bank check.`,
@@ -1867,63 +1876,77 @@ export function DashboardView({
 
   // Customer Portal: Remittance Proof upload
   const handleUploadProofFromPortal = (invoice: Invoice, fileName: string) => {
+    const nowIso = new Date().toISOString();
+    let updatedInv: Invoice = { ...invoice };
     setInvoices((prev) =>
-      prev.map((inv) =>
-        inv.id === invoice.id
-          ? {
-              ...inv,
-              hasProofFile: true,
-              proofFile: {
-                id: `prf-${Date.now()}`,
-                filename: fileName,
-                fileType: 'pdf',
-                uploadDate: 'Just now',
-                amountReported: invoice.amount,
-                bankReference: 'Customer Portal Upload',
-                customerName: invoice.customerName,
-                status: 'pending_review',
-              },
-              timeline: [
-                {
-                  id: `tl-${Date.now()}`,
-                  timestamp: 'Just now',
-                  type: 'proof_uploaded',
-                  title: 'Remittance Proof File Uploaded',
-                  description: `Customer attached ${fileName} (Status: Received). Awaiting Razorpay/bank reconciliation.`,
-                },
-                ...inv.timeline,
-              ],
-            }
-          : inv
-      )
+      prev.map((inv) => {
+        if (inv.id !== invoice.id) return inv;
+        updatedInv = {
+          ...inv,
+          hasProofFile: true,
+          proofFile: {
+            id: `prf-${Date.now()}`,
+            filename: fileName,
+            fileType: 'pdf',
+            uploadDate: nowIso,
+            amountReported: invoice.amount,
+            bankReference: 'Customer Portal Upload',
+            customerName: invoice.customerName,
+            status: 'pending_review',
+          },
+          timeline: [
+            {
+              id: `tl-${Date.now()}`,
+              timestamp: nowIso,
+              type: 'proof_uploaded',
+              title: 'Remittance Proof File Uploaded',
+              description: `Customer attached ${fileName} (Status: Received). Awaiting Razorpay/bank reconciliation.`,
+            },
+            ...inv.timeline,
+          ],
+        };
+        return updatedInv;
+      })
     );
+    if (selectedInvoiceForTimeline?.id === invoice.id) {
+      setSelectedInvoiceForTimeline(updatedInv);
+    }
+    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+    saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
     addToast('success', 'Proof Received', `${fileName} attached to ${invoice.invoiceNumber}.`);
   };
 
   // Customer Portal: Dispute ticket
   const handleRaiseDisputeFromPortal = (invoice: Invoice, reason: string) => {
+    const nowIso = new Date().toISOString();
+    let updatedInv: Invoice = { ...invoice };
     setInvoices((prev) =>
-      prev.map((inv) =>
-        inv.id === invoice.id
-          ? {
-              ...inv,
-              hasDispute: true,
-              disputeReason: reason,
-              status: 'disputed',
-              timeline: [
-                {
-                  id: `tl-${Date.now()}`,
-                  timestamp: 'Just now',
-                  type: 'dispute_opened',
-                  title: 'Customer Dispute Raised',
-                  description: `Customer filed ticket: "${reason}". Disputed balance isolated.`,
-                },
-                ...inv.timeline,
-              ],
-            }
-          : inv
-      )
+      prev.map((inv) => {
+        if (inv.id !== invoice.id) return inv;
+        updatedInv = {
+          ...inv,
+          hasDispute: true,
+          disputeReason: reason,
+          status: 'disputed',
+          timeline: [
+            {
+              id: `tl-${Date.now()}`,
+              timestamp: nowIso,
+              type: 'dispute_opened',
+              title: 'Customer Dispute Raised',
+              description: `Customer filed ticket: "${reason}". Disputed balance isolated.`,
+            },
+            ...inv.timeline,
+          ],
+        };
+        return updatedInv;
+      })
     );
+    if (selectedInvoiceForTimeline?.id === invoice.id) {
+      setSelectedInvoiceForTimeline(updatedInv);
+    }
+    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+    saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
     addToast('warning', 'Dispute Ticket Raised', `Outreach paused on disputed portion for ${invoice.customerCompany}.`);
   };
 
@@ -1991,7 +2014,7 @@ export function DashboardView({
         timeline: [
           {
             id: `tl-fx-${Date.now()}-${inv.id}`,
-            timestamp: 'Just now',
+            timestamp: new Date().toISOString(),
             type: 'owner_action',
             title: `Currency Converted (${displayCode} → ${nextCode})`,
             description: `Dashboard display updated to ${formatMoney(targetAmount, nextCode)}${sourceCode !== nextCode ? ` (from billed ${formatMoney(sourceAmount, sourceCode)} at 1 ${sourceCode} = ${targetRate.toFixed(4)} ${nextCode})` : ''}.`,
@@ -2104,7 +2127,6 @@ export function DashboardView({
         onOpenPlanSettings={() => setIsPlanSettingsOpen(true)}
         onOpenChannelSetup={() => setIsChannelSetupOpen(true)}
         quota={quota}
-        onOpenTopUp={() => setIsTopUpOpen(true)}
       />
 
       {/* Main Content Area */}
@@ -2240,7 +2262,6 @@ export function DashboardView({
               onInvoiceApproved={handleApprovedInvoice}
               onUpgradePrompt={handleUpgradePrompt}
               quota={quota}
-              onOpenTopUp={() => setIsTopUpOpen(true)}
             />
           </div>
 
@@ -2251,6 +2272,7 @@ export function DashboardView({
                 planTier={planTier}
                 currentUser={currentUser}
                 onUpgradePrompt={handleUpgradePrompt}
+                quota={quota}
               />
             </div>
           )}
@@ -2389,10 +2411,6 @@ export function DashboardView({
           quota={quota}
           customerUid={currentUser?.customer_uid || currentUser?.id || 'local_user'}
           onToast={addToast}
-          onOpenTopUp={() => {
-            setIsPlanSettingsOpen(false);
-            setIsTopUpOpen(true);
-          }}
           onOpenUpgrade={onOpenUpgrade}
           onSelectTier={(_tier) => {
             setIsPlanSettingsOpen(false);
@@ -2411,17 +2429,6 @@ export function DashboardView({
           customerEmail={currentUser?.email || ''}
           onToast={addToast}
           onClose={() => setIsChannelSetupOpen(false)}
-        />
-      )}
-
-      {/* Resource Top-Up & Quota Packs Modal (Feature #13) */}
-      {isTopUpOpen && (
-        <TopUpModal
-          planTier={planTier}
-          quota={quota}
-          onApplyTopUp={handleApplyTopUp}
-          onOpenUpgrade={onOpenUpgrade}
-          onClose={() => setIsTopUpOpen(false)}
         />
       )}
 

@@ -53,7 +53,7 @@ import {
 } from '../../lib/currency';
 import { CurrencySelect } from '../../components/CurrencySelect';
 import { convertCurrencyAmount, fetchLiveExchangeRates } from '../../lib/fxRates';
-import { fetchPlanLimits, getPlanRow, type PlanLimitRow } from '../../lib/planLimits';
+import { fetchPlanLimits, formatPlanName, getPlanRow, type PlanLimitRow } from '../../lib/planLimits';
 import {
   clampRiskScore,
   computeDeterministicRisk,
@@ -62,6 +62,7 @@ import {
   recommendSequenceForRiskScore,
 } from '../../lib/riskScoring.mjs';
 import {
+  applyVoiceQuotaToCaps,
   buildPreDueTemplateSteps,
   buildSequenceFromTemplateSteps,
   capabilitiesFromPlanRow,
@@ -114,7 +115,6 @@ interface InvoiceIntakeBlockProps {
   onInvoiceApproved?: (result: InvoiceApprovalResult, meta?: InvoiceApprovedMeta) => void | Promise<void>;
   onUpgradePrompt: (tier: PlanTier) => void;
   quota?: QuotaUsage;
-  onOpenTopUp?: () => void;
 }
 
 type AuditStage = 'uploading' | 'parsing' | 'parsed' | 'updating' | 'updated';
@@ -231,7 +231,8 @@ function normalizeToSequenceDaySteps(rawSteps: unknown[]): SequenceDayStep[] {
 function resolvePreviewSequenceSteps(
   preview: ParsedInvoicePreview,
   caps: SequenceCapabilities,
-  tier: PlanTier
+  tier: PlanTier,
+  allowPreDueVoice = true
 ): SequenceDayStep[] {
   if (preview.selectedSequenceType === 'custom') {
     if (
@@ -239,9 +240,25 @@ function resolvePreviewSequenceSteps(
       preview.finalizedSequenceType === 'custom' &&
       preview.finalizedSequence.length > 0
     ) {
-      return preview.finalizedSequence;
+      return preview.finalizedSequence
+        .filter((step) => {
+          const hasVoice = step.channels.includes('voice');
+          if (!hasVoice) return true;
+          if (!caps.channels.voice) return step.channels.some((c) => c !== 'voice');
+          if (!allowPreDueVoice && step.day < 0) return true;
+          return true;
+        })
+        .map((step) => {
+          const isPreDue = step.day < 0 || step.phase === 'before_due';
+          const filtered = step.channels.filter((ch) =>
+            ch !== 'voice' ? caps.channels[ch] : caps.channels.voice && (!isPreDue || allowPreDueVoice)
+          );
+          if (filtered.length === 0 && isPreDue) return { ...step, channels: ['email' as SequenceChannel] };
+          return { ...step, channels: filtered };
+        })
+        .filter((step) => step.channels.length > 0);
     }
-    const preDue = buildPreDueTemplateSteps(preview.preDueWeeks, caps, tier);
+    const preDue = buildPreDueTemplateSteps(preview.preDueWeeks, caps, tier, allowPreDueVoice);
     const postDue = limitChannelCounts(
       filterStepsForCaps(preview.customSteps, caps).map((step, index) => ({
         ...step,
@@ -255,14 +272,16 @@ function resolvePreviewSequenceSteps(
     !preview.isSequenceCustomized &&
     preview.finalizedSequenceType === preview.selectedSequenceType &&
     preview.finalizedSequence.length > 0 &&
-    preview.preDueWeeks === preDueWeeksFromSequence(preview.finalizedSequence)
+    preview.preDueWeeks === preDueWeeksFromSequence(preview.finalizedSequence) &&
+    caps.channels.voice &&
+    allowPreDueVoice
   ) {
     return preview.finalizedSequence;
   }
 
   const preset =
     SEQUENCE_PRESETS.find((item) => item.id === preview.selectedSequenceType) || SEQUENCE_PRESETS[0];
-  const preDue = buildPreDueTemplateSteps(preview.preDueWeeks, caps, tier);
+  const preDue = buildPreDueTemplateSteps(preview.preDueWeeks, caps, tier, allowPreDueVoice);
   const postDue = limitChannelCounts(filterStepsForCaps(preset.steps, caps));
   return buildSequenceFromTemplateSteps([...preDue, ...postDue]);
 }
@@ -275,9 +294,8 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   onInvoiceApproved,
   onUpgradePrompt,
   quota,
-  onOpenTopUp,
 }) => {
-  const [activeTab, setActiveTab] = useState<'smart_upload' | 'manual_form' | 'connectors'>('smart_upload');
+  const [activeTab, setActiveTab] = useState<'smart_upload' | 'manual_form'>('smart_upload');
 
   // Active Logged-in User Session Context
   const resolvedUser = currentUser || (() => {
@@ -342,10 +360,15 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     };
   }, []);
 
-  const caps = useMemo(
+  const baseCaps = useMemo(
     () => capabilitiesFromPlanRow(getPlanRow(planRows, planTier), planTier),
     [planRows, planTier]
   );
+  const caps = useMemo(
+    () => applyVoiceQuotaToCaps(baseCaps, quota?.isVoiceLimitReached),
+    [baseCaps, quota?.isVoiceLimitReached]
+  );
+  const allowPreDueVoice = !quota?.isVoiceLimitReached && !quota?.isPreDueVoiceLimitReached;
 
   // Real File Upload States & Ref — one queue powers both single and bulk intake.
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -594,11 +617,11 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
 
   const previewSequence = useMemo(() => {
     if (scannedResult) {
-      const resolved = resolvePreviewSequenceSteps(scannedResult, caps, planTier);
+      const resolved = resolvePreviewSequenceSteps(scannedResult, caps, planTier, allowPreDueVoice);
       if (resolved.length > 0) return resolved;
     }
     return storedCadence?.sequence || defaultRecoverySequence;
-  }, [scannedResult, caps, planTier, storedCadence]);
+  }, [scannedResult, caps, planTier, allowPreDueVoice, storedCadence]);
 
   const dueDateNeedsRestart = Boolean(
     scannedResult && needsStartTodayConfirmation(scannedResult.dueDate, previewSequence)
@@ -915,14 +938,14 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     }
 
     if (quota?.isInvoiceLimitReached) {
-      setUploadError(`Monthly quota of ${quota.invoiceLimit} invoices reached for ${planTier.toUpperCase()} tier. Please upgrade your plan to continue.`);
+      setUploadError(`Monthly quota of ${quota.invoiceLimit} invoices reached for ${formatPlanName(planTier)} tier. Please upgrade your plan to continue.`);
       if (onUpgradePrompt) {
         onUpgradePrompt(planTier === 'free' ? 'basic' : 'growth');
       }
       return false;
     }
 
-    const activeSteps = resolvePreviewSequenceSteps(preview, caps, planTier);
+    const activeSteps = resolvePreviewSequenceSteps(preview, caps, planTier, allowPreDueVoice);
     if (activeSteps.length === 0) {
       setUploadError('Add at least one outreach step before approving this invoice.');
       return false;
@@ -1162,7 +1185,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     }
 
     if (quota?.isInvoiceLimitReached) {
-      setUploadError(`Monthly quota of ${quota.invoiceLimit} invoices reached for ${planTier.toUpperCase()} tier. Please upgrade your plan to continue.`);
+      setUploadError(`Monthly quota of ${quota.invoiceLimit} invoices reached for ${formatPlanName(planTier)} tier. Please upgrade your plan to continue.`);
       if (onUpgradePrompt) {
         onUpgradePrompt(planTier === 'free' ? 'basic' : 'growth');
       }
@@ -1281,7 +1304,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     const preview = batchRef.current.find((item) => item.id === itemId)?.preview;
     if (!itemId || !preview) return;
 
-    const sequence = resolvePreviewSequenceSteps(preview, caps, planTier);
+    const sequence = resolvePreviewSequenceSteps(preview, caps, planTier, allowPreDueVoice);
     if (
       needsStartTodayConfirmation(preview.dueDate, sequence) &&
       preview.startFromToday === undefined
@@ -1332,7 +1355,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     }
     setUploadError(null);
     setScannedResult((prev) => {
-      const currentSteps = resolvePreviewSequenceSteps(prev, caps, planTier);
+      const currentSteps = resolvePreviewSequenceSteps(prev, caps, planTier, allowPreDueVoice);
       const nextTemplateSteps =
         prev.selectedSequenceType === 'custom' && prev.customSteps.length > 0
           ? prev.customSteps
@@ -1360,7 +1383,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       if (prev.isCustomizingSequence) {
         return { ...prev, isCustomizingSequence: false };
       }
-      const currentSteps = resolvePreviewSequenceSteps(prev, caps, planTier);
+      const currentSteps = resolvePreviewSequenceSteps(prev, caps, planTier, allowPreDueVoice);
       const nextTemplateSteps =
         prev.selectedSequenceType === 'custom' && prev.customSteps.length > 0
           ? prev.customSteps
@@ -1385,7 +1408,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       return;
     }
     setScannedResult((prev) => {
-      const preDue = buildPreDueTemplateSteps(prev.preDueWeeks, caps, planTier);
+      const preDue = buildPreDueTemplateSteps(prev.preDueWeeks, caps, planTier, allowPreDueVoice);
       const currentCounts = countSteps([...preDue, ...prev.customSteps]);
       const nextChannel = CHANNEL_META.find(
         (meta) => caps.channels[meta.id] && currentCounts[meta.id] < MAX_TOUCHES_PER_CHANNEL
@@ -1420,7 +1443,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     setScannedResult((prev) => {
       if (patch.channel) {
         const existing = prev.customSteps.find((step) => step.id === id);
-        const preDue = buildPreDueTemplateSteps(prev.preDueWeeks, caps, planTier);
+        const preDue = buildPreDueTemplateSteps(prev.preDueWeeks, caps, planTier, allowPreDueVoice);
         const currentCounts = countSteps([...preDue, ...prev.customSteps]);
         if (
           existing &&
@@ -1607,7 +1630,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     }
 
     if (quota?.isInvoiceLimitReached) {
-      const msg = `Monthly quota of ${quota.invoiceLimit} invoices reached for ${planTier.toUpperCase()} tier. Please upgrade your plan to continue.`;
+      const msg = `Monthly quota of ${quota.invoiceLimit} invoices reached for ${formatPlanName(planTier)} tier. Please upgrade your plan to continue.`;
       setManualError(msg);
       setUploadError(msg);
       if (onUpgradePrompt) {
@@ -1938,17 +1961,6 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
             }`}
           >
             Manual
-          </button>
-          <button
-            onClick={() => setActiveTab('connectors')}
-            className={`intake-mode-btn flex items-center gap-1.5 ${
-              activeTab === 'connectors' ? 'is-active' : ''
-            }`}
-          >
-            <span>Connectors</span>
-            <span className="text-[9px] font-mono px-1 rounded bg-slate-200 dark:bg-white/[0.06] text-zinc-700 dark:text-zinc-300">
-              {planTier === 'free' ? 'Basic+' : '6'}
-            </span>
           </button>
         </div>
       </div>
@@ -2742,8 +2754,8 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                                       </span>
                                     )}
                                     {!allowed && (
-                                      <span className="px-1.5 py-0.5 rounded text-[8px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-700 dark:text-amber-300">
-                                        {preset.requiredTier}+
+                                      <span className="px-1.5 py-0.5 rounded text-[8px] font-bold tracking-wider bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                                        {formatPlanName(preset.requiredTier)}+
                                       </span>
                                     )}
                                   </div>
@@ -2802,8 +2814,8 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                                       </span>
                                     )}
                                     {!caps.custom && (
-                                      <span className="px-1.5 py-0.5 rounded text-[8px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-700 dark:text-amber-300">
-                                        growth+
+                                      <span className="px-1.5 py-0.5 rounded text-[8px] font-bold tracking-wider bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                                        Growth+
                                       </span>
                                     )}
                                   </div>
@@ -2812,9 +2824,17 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                             })()}
                           </div>
 
+                          {quota && (quota.isVoiceLimitReached || quota.isPreDueVoiceLimitReached) && (
+                            <div className="mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[10px] text-amber-800 dark:text-amber-200">
+                              {quota.isVoiceLimitReached
+                                ? `Monthly AI call limit reached (${quota.voiceCallsUsed}/${quota.isCustom ? `${quota.voiceCallsLimit}+` : quota.voiceCallsLimit}). Voice call steps are hidden/paused; Email & WhatsApp stay active.`
+                                : `Pre-due AI call cap (25%: ${quota.preDueVoiceCallsUsed}/${quota.preDueVoiceCallsLimit}) reached. Pre-due reminders will use Email/WhatsApp.`}
+                            </div>
+                          )}
+
                           {/* Inline Per-Upload Step Customizer */}
                           {scannedResult.isCustomizingSequence && caps.custom && (() => {
-                            const preDueSteps = buildPreDueTemplateSteps(scannedResult.preDueWeeks, caps, planTier);
+                            const preDueSteps = buildPreDueTemplateSteps(scannedResult.preDueWeeks, caps, planTier, allowPreDueVoice);
                             const stepCounts = countSteps([...preDueSteps, ...scannedResult.customSteps]);
 
                             return (
@@ -3421,59 +3441,11 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
           </form>
         </div>
       )}
-
-      {/* TAB 3: CONNECTORS */}
-      {activeTab === 'connectors' && (
-        <div className="intake-secondary-panel my-4 p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="text-sm font-bold text-zinc-900 dark:text-white">Invoicing Connectors</h3>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400">Sync GST & accounting invoice metadata automatically.</p>
-            </div>
-
-            {planTier === 'free' && (
-              <button
-                onClick={() => onUpgradePrompt('growth')}
-                className="px-3 py-1 rounded-lg text-xs font-semibold text-white bg-gradient-to-r from-purple-600 to-indigo-600 hover:opacity-95 shadow-sm shadow-purple-600/25 cursor-pointer"
-              >
-                Upgrade to Basic+
-              </button>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-            {[
-              { id: 'tally', name: 'Tally Prime / ERP 9', synced: 54, active: true },
-              { id: 'zoho', name: 'Zoho Books', synced: 38, active: true },
-              { id: 'razorpay', name: 'Razorpay Invoicing & Smart Collect', synced: 26, active: true },
-              { id: 'cleartax', name: 'ClearTax / GST E-Invoice', synced: 19, active: true },
-              { id: 'qbo', name: 'QuickBooks India', synced: 12, active: true },
-              { id: 'custom_api', name: 'Custom ERP / SAP Webhook', synced: 8, active: true },
-            ].map((conn) => (
-              <div
-                key={conn.id}
-                className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#0E0F16] p-3 flex items-center justify-between"
-              >
-                <div>
-                  <div className="font-semibold text-xs text-zinc-900 dark:text-white">{conn.name}</div>
-                  <div className="text-[10px] text-zinc-500 dark:text-zinc-400 font-mono">
-                    {conn.active ? `${conn.synced} synced` : 'Inactive'}
-                  </div>
-                </div>
-
-                <button className="text-xs text-zinc-700 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white font-medium cursor-pointer">
-                  {conn.active ? 'Configure' : 'Connect'}
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
     </div>
   );
 
   const dueDateModalSequence = pendingDueDateApproval
-    ? resolvePreviewSequenceSteps(pendingDueDateApproval.preview, caps, planTier)
+    ? resolvePreviewSequenceSteps(pendingDueDateApproval.preview, caps, planTier, allowPreDueVoice)
     : (storedCadence?.sequence || defaultRecoverySequence);
 
   return (

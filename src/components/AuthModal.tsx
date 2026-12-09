@@ -352,6 +352,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span>{successMsg}</span>
             </div>
+            {mode === 'forgot' && (
+              <p className="mt-1.5 pl-6 text-[11px] leading-relaxed text-emerald-700/85 dark:text-emerald-200/80">
+                Didn&apos;t see it? Check your Spam or Junk folder, or wait 60 seconds to send another link.
+              </p>
+            )}
             {devResetUrl && (
               <a
                 href={devResetUrl}

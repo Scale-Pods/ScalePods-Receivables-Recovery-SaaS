@@ -1,5 +1,4 @@
 import React from 'react';
-import { MoreHorizontal, Plus } from 'lucide-react';
 import { InfoHint } from '@/components/ui/info-hint';
 
 // Define the type for the card data
@@ -89,7 +88,6 @@ const Card: React.FC<CardProps> = ({ data }) => {
     >
       <div className="card-header">
         <div className="date">{date}</div>
-        <MoreHorizontal className="h-5 w-5" aria-hidden="true" />
       </div>
       <div className="card-body">
         <div className="card-title-row">
@@ -115,11 +113,6 @@ const Card: React.FC<CardProps> = ({ data }) => {
               <Avatar src={imgSrc2} alt={imgAlt2 || 'Team member'} initials={avatarInitials2} />
             </li>
           )}
-          <li>
-            <button type="button" className="btn-add" aria-label={`Add work to ${title}`}>
-              <Plus className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </li>
         </ul>
         <span className="btn-countdown">{countdownText}</span>
       </div>

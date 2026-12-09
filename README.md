@@ -316,7 +316,7 @@ recovr-landing-page/
 - **RBI Recovery Fair Practices**: Curfew guardrails prevent calls outside 9:00 AM – 7:00 PM local customer time.
 - **Section 16 MSMED Act 2006**: Automated compound interest calculations legally tied to 3x RBI bank rate.
 - **Data Privacy**: Complete tenant data isolation through Supabase Row Level Security (RLS).
-- **Per-person plans, shared domain seats**: Each account keeps its own plan and never inherits another teammate's plan. The one shared rule is the domain seat limit, which is set by the highest plan held on that domain — Free/Basic 3, Growth 5, Enterprise 10.
+- **Per-person plans, shared domain seats**: Each account keeps its own plan and never inherits another teammate's plan. The one shared rule is the domain seat limit, which is set by the highest plan held on that domain — Free/Basic 3, Growth 5, Enterprise 10. The internal test domain `scalepods.co` is exempt and allows unlimited accounts.
 - **Immutable Audit Trail**: All customer notifications, calls, and owner approvals are logged with timestamps.
 
 ---

@@ -92,6 +92,19 @@ export const TIER_SEAT_LIMITS: Record<string, number> = {
   enterprise: 10,
 };
 
+/**
+ * Internal/test domains that bypass the shared domain seat quota entirely.
+ * scalepods.co is the ScalePods test domain, so it can hold unlimited accounts.
+ */
+export const UNLIMITED_SEAT_DOMAINS = new Set<string>(['scalepods.co']);
+
+/**
+ * Returns true when a domain (or email) is exempt from the shared seat limit.
+ */
+export function hasUnlimitedDomainSeats(domainOrEmail: string): boolean {
+  return UNLIMITED_SEAT_DOMAINS.has(extractRootDomain(domainOrEmail));
+}
+
 const TIER_HIERARCHY: Record<string, number> = {
   free: 1,
   basic: 2,

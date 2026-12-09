@@ -22,7 +22,7 @@ import {
   startGoogleSignIn,
 } from '../lib/supabase';
 import { requestPasswordReset } from '../lib/passwordReset';
-import { validateWorkEmail } from '../lib/workEmailValidator';
+import { validateWorkEmail, hasUnlimitedDomainSeats } from '../lib/workEmailValidator';
 import { validateEmailFormat } from '../lib/contactValidation.mjs';
 import { CurrencySelect } from './CurrencySelect';
 
@@ -568,7 +568,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <span className="text-emerald-600 dark:text-emerald-400 font-bold">₹0 / month</span>
               </div>
               <span className="text-[10px] leading-relaxed text-zinc-500 dark:text-zinc-400">
-                Each person keeps their own plan. Shared domain seats use the highest plan: Free/Basic 3 · Growth 5 · Enterprise 10.
+                {workEmailFeedback && hasUnlimitedDomainSeats(workEmailFeedback.rootDomain)
+                  ? 'Test workspace: this domain has unlimited team seats.'
+                  : 'Each person keeps their own plan. Shared domain seats use the highest plan: Free/Basic 3 · Growth 5 · Enterprise 10.'}
               </span>
             </div>
           )}

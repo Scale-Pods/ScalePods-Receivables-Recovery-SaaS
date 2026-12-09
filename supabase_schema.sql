@@ -74,6 +74,7 @@ comment on column public."Credentials".call_voice is
 -- Plans stay exclusive to each person; only the shared seat limit is common.
 -- The highest plan on the domain sets that seat limit.
 -- Matrix: Free (3), Basic (3), Growth (5), Enterprise (10 accounts).
+-- Internal/test domains (scalepods.co) are exempt and allow unlimited accounts.
 CREATE OR REPLACE FUNCTION public.check_domain_seat_quota()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -130,6 +131,12 @@ BEGIN
     ELSE
         highest_tier := 'free';
         max_seats := 3;
+    END IF;
+
+    -- Test/internal domains are exempt from the shared seat quota. scalepods.co
+    -- is the ScalePods test domain, so it may hold unlimited accounts.
+    IF root_domain IN ('scalepods.co') THEN
+        max_seats := 2147483647; -- PostgreSQL int max = effectively unlimited
     END IF;
 
     -- Atomically block transaction if company quota limit is reached

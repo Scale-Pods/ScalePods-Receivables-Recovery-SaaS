@@ -1,7 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { UserAccount, PlanTierType, UserRole, STORAGE_KEY_USER, STORAGE_KEY_USERS_DB } from '../types/auth';
 import { hashPassword, verifyPassword } from './security';
-import { extractRootDomain, validateWorkEmail, resolveDomainSeatPlan } from './workEmailValidator';
+import { extractRootDomain, validateWorkEmail, resolveDomainSeatPlan, hasUnlimitedDomainSeats } from './workEmailValidator';
 import { getCurrencyCode } from './currency';
 
 // 1. Read Supabase credentials from Vite environment variables (.env)
@@ -156,6 +156,8 @@ export async function signUpUser(params: {
       // Plans stay exclusive to each person; only the shared seat limit comes
       // from the highest plan held on the domain (Free/Basic 3, Growth 5, Enterprise 10).
       let isOrgOwner = true;
+      // Test/internal domains (e.g. scalepods.co) are exempt from seat limits.
+      const unlimitedSeats = hasUnlimitedDomainSeats(rootDomain);
 
       const { data: domainAccounts, error: domainCheckError } = await supabase
         .from('Credentials')
@@ -178,7 +180,7 @@ export async function signUpUser(params: {
       if (domainRows.length > 0) {
         isOrgOwner = false; // Existing account(s) exist; this user is a team member
 
-        if (domainRows.length >= domainPlan.seats) {
+        if (!unlimitedSeats && domainRows.length >= domainPlan.seats) {
           return {
             account: null,
             error: `Your domain (${rootDomain}) already has ${domainRows.length} accounts, the ${domainPlan.tier.toUpperCase()} plan limit of ${domainPlan.seats}. The highest plan on a domain sets its shared seat limit. Ask a workspace owner to upgrade, or sign in with an existing account.`,
@@ -306,8 +308,10 @@ export async function signUpUser(params: {
     // highest plan. Only the seat allowance is shared.
     const assignedTier: PlanTierType = 'free';
     const isOrgOwner = domainAccounts.length === 0;
+    // Test/internal domains (e.g. scalepods.co) are exempt from seat limits.
+    const unlimitedSeats = hasUnlimitedDomainSeats(rootDomain);
 
-    if (domainAccounts.length > 0 && domainAccounts.length >= domainPlan.seats) {
+    if (!unlimitedSeats && domainAccounts.length > 0 && domainAccounts.length >= domainPlan.seats) {
       return {
         account: null,
         error: `Your domain (${rootDomain}) already has ${domainAccounts.length} accounts, the ${domainPlan.tier.toUpperCase()} plan limit of ${domainPlan.seats}. The highest plan on a domain sets its shared seat limit. Ask a workspace owner to upgrade, or sign in with an existing account.`,

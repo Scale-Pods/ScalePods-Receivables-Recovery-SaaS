@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 
 import {
   TIER_SEAT_LIMITS,
+  UNLIMITED_SEAT_DOMAINS,
   getHighestTier,
   getTierSeatLimit,
+  hasUnlimitedDomainSeats,
   resolveDomainSeatPlan,
 } from '../src/lib/workEmailValidator.ts';
 
@@ -56,4 +58,18 @@ test('getHighestTier is case-insensitive and keeps the stronger plan', () => {
   assert.equal(getHighestTier('ENTERPRISE', 'growth'), 'enterprise');
   assert.equal(getHighestTier('basic', 'basic'), 'basic');
   assert.equal(getHighestTier('growth', 'free'), 'growth');
+});
+
+test('scalepods.co is exempt from the shared seat limit', () => {
+  assert.deepEqual([...UNLIMITED_SEAT_DOMAINS], ['scalepods.co']);
+
+  assert.equal(hasUnlimitedDomainSeats('scalepods.co'), true);
+  assert.equal(hasUnlimitedDomainSeats('name@scalepods.co'), true);
+  assert.equal(hasUnlimitedDomainSeats('name@sales.scalepods.co'), true);
+  assert.equal(hasUnlimitedDomainSeats('SCALEPODS.CO'), true);
+
+  assert.equal(hasUnlimitedDomainSeats('acme.com'), false);
+  assert.equal(hasUnlimitedDomainSeats('name@acme.com'), false);
+  assert.equal(hasUnlimitedDomainSeats('scalepods.co.uk'), false);
+  assert.equal(hasUnlimitedDomainSeats('notscalepods.co'), false);
 });

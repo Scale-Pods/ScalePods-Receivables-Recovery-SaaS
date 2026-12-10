@@ -602,7 +602,7 @@ export const LedgerTableBlock: React.FC<LedgerTableBlockProps> = ({
                         <div className="mt-1">{getRiskScoreBadge(inv)}</div>
                       </div>
 
-                      {!isPaid && (inv.promisedDate || (inv.status === 'paused' && inv.pauseUntil)) && (
+                      {!isPaid && (inv.promisedDate || (inv.status === 'paused' && (inv.pauseUntil || inv.pauseReason)) || (inv.status === 'disputed' && inv.disputeReason)) && (
                         <div className="col-span-2">
                           <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                             Follow-up State
@@ -613,12 +613,20 @@ export const LedgerTableBlock: React.FC<LedgerTableBlockProps> = ({
                                 Promised: {formatLedgerDate(inv.promisedDate)}
                               </div>
                             )}
-                            {inv.status === 'paused' && inv.pauseUntil && (
+                            {inv.status === 'paused' && (inv.pauseUntil || inv.pauseReason) && (
                               <div
                                 className="text-xs font-mono text-zinc-600 dark:text-zinc-400"
                                 title={inv.pauseReason}
                               >
-                                Paused until: {formatLedgerDate(inv.pauseUntil)}
+                                {inv.pauseUntil ? `Paused until: ${formatLedgerDate(inv.pauseUntil)}` : inv.pauseReason}
+                              </div>
+                            )}
+                            {inv.status === 'disputed' && inv.disputeReason && (
+                              <div
+                                className="text-xs font-mono text-rose-600 dark:text-rose-400 truncate"
+                                title={inv.disputeReason}
+                              >
+                                Dispute: {inv.disputeReason}
                               </div>
                             )}
                           </div>
@@ -800,12 +808,20 @@ export const LedgerTableBlock: React.FC<LedgerTableBlockProps> = ({
                               Promised: {formatLedgerDate(inv.promisedDate)}
                             </div>
                           )}
-                          {!isPaid && inv.status === 'paused' && inv.pauseUntil && (
+                          {!isPaid && inv.status === 'paused' && (inv.pauseUntil || inv.pauseReason) && (
                             <div
-                              className="text-[10px] font-mono text-zinc-500 dark:text-zinc-400 mt-0.5"
+                              className="text-[10px] font-mono text-zinc-500 dark:text-zinc-400 mt-0.5 max-w-[170px] truncate"
                               title={inv.pauseReason}
                             >
-                              Until: {formatLedgerDate(inv.pauseUntil)}
+                              {inv.pauseUntil ? `Until: ${formatLedgerDate(inv.pauseUntil)}` : inv.pauseReason}
+                            </div>
+                          )}
+                          {!isPaid && inv.status === 'disputed' && inv.disputeReason && (
+                            <div
+                              className="text-[10px] font-mono text-rose-600 dark:text-rose-400 mt-0.5 max-w-[170px] truncate"
+                              title={inv.disputeReason}
+                            >
+                              Dispute: {inv.disputeReason}
                             </div>
                           )}
                         </div>

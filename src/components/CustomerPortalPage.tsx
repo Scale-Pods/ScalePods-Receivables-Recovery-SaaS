@@ -83,7 +83,15 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
 }) => {
   const token = useMemo(() => {
     try {
-      return new URLSearchParams(window.location.search).get('token') || '';
+      const fromUrl = new URLSearchParams(window.location.search).get('token') || '';
+      if (fromUrl) {
+        try {
+          sessionStorage.setItem('scalepods_portal_token', fromUrl);
+          window.history.replaceState({}, '', window.location.pathname);
+        } catch {}
+        return fromUrl;
+      }
+      return sessionStorage.getItem('scalepods_portal_token') || '';
     } catch {
       return '';
     }

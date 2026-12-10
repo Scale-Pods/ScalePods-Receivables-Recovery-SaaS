@@ -6,6 +6,7 @@ import {
   mockAgeingBuckets
 } from './data/mockData';
 import { 
+  ChannelType,
   PlanTier, 
   AgeingBucketId, 
   Invoice, 
@@ -1244,6 +1245,44 @@ export function DashboardView({
     }
   };
 
+  const handleUpdateChannelOptOut = (invoiceId: string, nextChannels: ChannelType[]) => {
+    const target = invoices.find((inv) => inv.id === invoiceId);
+    if (!target) return;
+    let updatedInv: Invoice = { ...target };
+    setInvoices((prev) =>
+      prev.map((inv) => {
+        if (inv.id !== invoiceId) return inv;
+        updatedInv = {
+          ...inv,
+          optedOutChannels: nextChannels,
+          timeline: [
+            {
+              id: `t-${Date.now()}`,
+              timestamp: new Date().toISOString(),
+              type: 'owner_action',
+              title: 'Outreach Channel Preferences Updated',
+              description:
+                nextChannels.length > 0
+                  ? `Paused channels: ${nextChannels.join(', ')}`
+                  : 'Restored all outreach channels (Email, WhatsApp, Voice).',
+            },
+            ...inv.timeline,
+          ],
+        };
+        return updatedInv;
+      })
+    );
+    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+    saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
+    addToast(
+      'success',
+      'Consent Registry Updated',
+      nextChannels.length > 0
+        ? `${target.invoiceNumber}: opted out of ${nextChannels.join(', ')}.`
+        : `${target.invoiceNumber}: all outreach channels active.`
+    );
+  };
+
   // Focus action dispatcher
   const handleFocusAction = (item: FocusItem, actionKey: string) => {
     if (actionKey === 'duplicate_keep_both') {
@@ -1331,6 +1370,36 @@ export function DashboardView({
       addToast('success', 'Dispute Resolved', `Outreach resumed for ${item.invoiceId}.`);
     } else if (actionKey === 'view_wire_slip') {
       if (targetInvoice) handleViewProof(targetInvoice);
+    } else if (actionKey === 'acknowledge_promise') {
+      if (targetInvoice) {
+        let updatedInv: Invoice = { ...targetInvoice };
+        setInvoices((prev) =>
+          prev.map((inv) => {
+            if (inv.id !== targetInvoice.id) return inv;
+            updatedInv = {
+              ...inv,
+              escalation: undefined,
+              timeline: [
+                {
+                  id: `t-${Date.now()}`,
+                  timestamp: new Date().toISOString(),
+                  type: 'owner_action',
+                  title: 'Payment Commitment Acknowledged',
+                  description: inv.promisedDate
+                    ? `Owner acknowledged scheduled payment date (${inv.promisedDate}).`
+                    : 'Owner acknowledged buyer payment commitment.',
+                },
+                ...inv.timeline,
+              ],
+            };
+            return updatedInv;
+          })
+        );
+        const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+        saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
+      }
+      setFocusItems((prev) => prev.filter((f) => f.id !== item.id));
+      addToast('success', 'Promise Acknowledged', `Payment commitment recorded for ${item.invoiceId}.`);
     } else if (actionKey === 'reissue_with_po') {
       if (targetInvoice) {
         handleConfirmSendReply(
@@ -2308,6 +2377,8 @@ export function DashboardView({
         <PlanSettingsModal
           currentTier={planTier}
           quota={quota}
+          invoices={invoices}
+          onUpdateChannelOptOut={handleUpdateChannelOptOut}
           customerUid={currentUser?.customer_uid || currentUser?.id || 'local_user'}
           onToast={addToast}
           onOpenUpgrade={onOpenUpgrade}

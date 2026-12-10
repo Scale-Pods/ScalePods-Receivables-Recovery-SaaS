@@ -4,6 +4,8 @@ import { normalizeAuditLog, serializeAuditLog } from '../src/lib/auditTimeline.m
 
 export const PORTAL_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const MAX_PROOF_BYTES = 5 * 1024 * 1024; // 5 MB
+const PORTAL_RATE_WINDOW_MS = 15 * 60 * 1000;
+const MAX_PORTAL_REQUESTS_PER_IP = 60;
 const ALLOWED_CHANNELS = new Set(['email', 'whatsapp', 'voice']);
 const ALLOWED_PROOF_MIME = new Set([
   'application/pdf',
@@ -12,6 +14,25 @@ const ALLOWED_PROOF_MIME = new Set([
   'image/jpg',
   'image/webp',
 ]);
+
+const portalIpBuckets = new Map();
+
+function getClientIp(req) {
+  const fwd = String(req?.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
+  return fwd || String(req?.socket?.remoteAddress || 'unknown');
+}
+
+function consumePortalRateLimit(ip) {
+  const now = Date.now();
+  if (portalIpBuckets.size > 2000) portalIpBuckets.clear();
+  const entry = portalIpBuckets.get(ip);
+  if (!entry || now - entry.windowStart > PORTAL_RATE_WINDOW_MS) {
+    portalIpBuckets.set(ip, { windowStart: now, count: 1 });
+    return true;
+  }
+  entry.count += 1;
+  return entry.count <= MAX_PORTAL_REQUESTS_PER_IP;
+}
 
 function envValue(env, key) {
   return env?.[key] || process.env[key] || '';
@@ -399,7 +420,10 @@ async function fetchTenantDebtorRows(supabase, claims) {
     query = query.ilike('customer_email', claims.ce);
   }
 
-  const { data, error } = await query.order('id', { ascending: false });
+  const { data, error } = await query
+    .neq('closed', 'yes')
+    .order('id', { ascending: false })
+    .limit(250);
   if (error) throw new Error(`Failed to load portal invoices: ${error.message}`);
   return (Array.isArray(data) ? data : []).filter((row) => isRowMatchingDebtor(row, claims));
 }
@@ -504,9 +528,17 @@ function verifyLinkMintSecret(req, body, env) {
 
 export async function handleCustomerPortal(req, res, env = process.env, deps = {}) {
   cors(req, res);
+  res.setHeader?.('Referrer-Policy', 'no-referrer');
+  res.setHeader?.('Cache-Control', 'no-store');
   if (req.method === 'OPTIONS') {
     res.statusCode = 200;
     return res.end();
+  }
+  if (!consumePortalRateLimit(getClientIp(req))) {
+    return sendJson(res, 429, {
+      success: false,
+      message: 'Too many requests. Please wait a few minutes and try again.',
+    });
   }
 
   try {
@@ -806,6 +838,7 @@ export async function handleCustomerPortal(req, res, env = process.env, deps = {
         promised_date: promisedDate,
         pause_until: null,
         pause_reason: null,
+        Escalation: `Portal payment commitment (${scopeLabel}: ${currencyCode} ${promisedAmount.toLocaleString('en-IN')} by ${promisedDate})`,
         ...(proofInfo
           ? {
               proof_name: proofInfo.proofName,

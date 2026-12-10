@@ -32,7 +32,83 @@ export const TodaysFocusBlock: React.FC<TodaysFocusBlockProps> = ({
 }) => {
   const isLocked = planTier === 'free' || planTier === 'basic';
   const duplicateItems = items.filter((item) => item.type === 'duplicate_review');
-  const standardItems = items.filter((item) => item.type !== 'duplicate_review');
+  const isCustomerSubmittedItem = (item: FocusItem) =>
+    item.type === 'payment_confirmation' ||
+    item.type === 'dispute' ||
+    Boolean(item.details?.isCustomerAction);
+  const customerItems = items.filter((item) => item.type !== 'duplicate_review' && isCustomerSubmittedItem(item));
+  const standardItems = items.filter((item) => item.type !== 'duplicate_review' && !isCustomerSubmittedItem(item));
+
+  const renderStandardOrCustomerRow = (item: FocusItem) => (
+    <div
+      key={item.id}
+      className="py-3.5 first:pt-1 last:pb-1 flex flex-col md:flex-row md:items-center justify-between gap-3"
+    >
+      {/* Left Info with Company Avatar */}
+      <div className="flex items-start gap-3 flex-1 min-w-0">
+        <CompanyAvatar name={item.company} size="sm" className="mt-0.5" />
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2 mb-1 flex-wrap">
+            <span className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded border ${getBadgeStyle(item.badgeVariant)}`}>
+              {item.badgeText}
+            </span>
+            <span className="text-xs font-semibold font-mono text-zinc-900 dark:text-white">
+              {formatMoney(item.amount, currency)}
+            </span>
+            <span className="text-zinc-400">•</span>
+            <span className="text-xs text-zinc-700 dark:text-zinc-300 font-medium truncate">
+              {item.customerName} ({item.company})
+            </span>
+            <span className="text-zinc-400 font-mono text-[10px] hidden sm:inline">
+              • {item.invoiceId}
+            </span>
+          </div>
+
+          <p className="text-xs text-zinc-600 dark:text-zinc-300 font-normal leading-relaxed">
+            {item.description}
+          </p>
+        </div>
+      </div>
+
+      {/* Right Actions */}
+      <div className="flex flex-wrap items-center gap-2 shrink-0">
+        {item.details?.hasProofFile &&
+          item.actionPrimary.actionKey !== 'view_wire_slip' &&
+          item.actionSecondary?.actionKey !== 'view_wire_slip' && (
+            <button
+              onClick={() => onActionClick(item, 'view_wire_slip')}
+              className="px-3 py-1.5 rounded-lg text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 bg-white dark:bg-transparent transition-colors shadow-xs"
+            >
+              View Proof
+            </button>
+          )}
+
+        {item.actionSecondary && (
+          <button
+            onClick={() => onActionClick(item, item.actionSecondary!.actionKey)}
+            className="px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-700 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white border border-slate-200 dark:border-zinc-700 bg-white dark:bg-transparent hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors shadow-xs"
+          >
+            {item.actionSecondary.label}
+          </button>
+        )}
+
+        <button
+          onClick={() => onActionClick(item, item.actionPrimary.actionKey)}
+          className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 hover:bg-zinc-800 dark:hover:bg-zinc-100 transition-colors shadow-xs"
+        >
+          {item.actionPrimary.label}
+        </button>
+
+        <button
+          onClick={() => onViewDetails(item)}
+          className="p-1.5 text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition-colors"
+          title="View details"
+        >
+          <ArrowRight className="w-4 h-4" />
+        </button>
+      </div>
+    </div>
+  );
 
   const getBadgeStyle = (variant: FocusItem['badgeVariant']) => {
     switch (variant) {
@@ -238,6 +314,28 @@ export const TodaysFocusBlock: React.FC<TodaysFocusBlockProps> = ({
         </section>
       )}
 
+      {customerItems.length > 0 && (
+        <section id="customer-submissions" className="mb-8">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-sm font-semibold text-zinc-900 dark:text-white flex items-center gap-2">
+              <span>Customer Portal Submissions</span>
+              <span className="text-xs font-mono font-normal text-zinc-400">
+                ({customerItems.length})
+              </span>
+            </h2>
+            <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+              Payment proofs, commitments &amp; disputes submitted by buyers
+            </span>
+          </div>
+
+          <div className="dashboard-card p-4 sm:p-5">
+            <div className="divide-y divide-slate-100 dark:divide-zinc-800/80">
+              {customerItems.map(renderStandardOrCustomerRow)}
+            </div>
+          </div>
+        </section>
+      )}
+
       <section id="todays-focus" className="mb-8">
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-sm font-semibold text-zinc-900 dark:text-white flex items-center gap-2">
@@ -279,66 +377,7 @@ export const TodaysFocusBlock: React.FC<TodaysFocusBlockProps> = ({
             </div>
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-zinc-800/80">
-              {standardItems.map((item) => (
-                <div
-                  key={item.id}
-                  className="py-3.5 first:pt-1 last:pb-1 flex flex-col md:flex-row md:items-center justify-between gap-3"
-                >
-                  {/* Left Info with Company Avatar */}
-                  <div className="flex items-start gap-3 flex-1 min-w-0">
-                    <CompanyAvatar name={item.company} size="sm" className="mt-0.5" />
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 mb-1 flex-wrap">
-                        <span className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded border ${getBadgeStyle(item.badgeVariant)}`}>
-                          {item.badgeText}
-                        </span>
-                        <span className="text-xs font-semibold font-mono text-zinc-900 dark:text-white">
-                          {formatMoney(item.amount, currency)}
-                        </span>
-                        <span className="text-zinc-400">•</span>
-                        <span className="text-xs text-zinc-700 dark:text-zinc-300 font-medium truncate">
-                          {item.customerName} ({item.company})
-                        </span>
-                        <span className="text-zinc-400 font-mono text-[10px] hidden sm:inline">
-                          • {item.invoiceId}
-                        </span>
-                      </div>
-
-                      <p className="text-xs text-zinc-600 dark:text-zinc-300 font-normal leading-relaxed">
-                        {item.description}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Right Actions */}
-                  <div className="flex items-center gap-2 shrink-0">
-                    {item.actionSecondary && (
-                      <button
-                        onClick={() => onActionClick(item, item.actionSecondary!.actionKey)}
-                        className="px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-700 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white border border-slate-200 dark:border-zinc-700 bg-white dark:bg-transparent hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors shadow-xs"
-                      >
-                        {item.actionSecondary.label}
-                      </button>
-                    )}
-
-                    <button
-                      onClick={() => onActionClick(item, item.actionPrimary.actionKey)}
-                      className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 hover:bg-zinc-800 dark:hover:bg-zinc-100 transition-colors shadow-xs"
-                    >
-                      {item.actionPrimary.label}
-                    </button>
-
-                    <button
-                      onClick={() => onViewDetails(item)}
-                      className="p-1.5 text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition-colors"
-                      title="View details"
-                    >
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                </div>
-              ))}
+              {standardItems.map(renderStandardOrCustomerRow)}
             </div>
           )}
         </div>

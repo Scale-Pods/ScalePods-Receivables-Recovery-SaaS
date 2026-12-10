@@ -49,6 +49,7 @@ function createMockPortalSupabase({ credentials = [], outreach = [] } = {}) {
       return source.filter((row) => {
         const andPass = ctx.filters.every(({ type, col, val }) => {
           if (type === 'eq') return String(row[col] ?? '') === String(val ?? '');
+          if (type === 'neq') return String(row[col] ?? '') !== String(val ?? '');
           if (type === 'ilike') return String(row[col] ?? '').toLowerCase() === String(val ?? '').toLowerCase();
           return true;
         });
@@ -78,6 +79,10 @@ function createMockPortalSupabase({ credentials = [], outreach = [] } = {}) {
         ctx.filters.push({ type: 'eq', col, val });
         return builder;
       },
+      neq(col, val) {
+        ctx.filters.push({ type: 'neq', col, val });
+        return builder;
+      },
       ilike(col, val) {
         ctx.filters.push({ type: 'ilike', col, val });
         return builder;
@@ -87,8 +92,11 @@ function createMockPortalSupabase({ credentials = [], outreach = [] } = {}) {
         return builder;
       },
       order() {
-        const matches = runSelect();
-        return Promise.resolve({ data: matches.map((r) => ({ ...r })), error: null });
+        return builder;
+      },
+      limit(count) {
+        ctx.limitCount = count;
+        return builder;
       },
       maybeSingle() {
         const matches = runSelect();
@@ -105,7 +113,8 @@ function createMockPortalSupabase({ credentials = [], outreach = [] } = {}) {
             );
           }
           const matches = runSelect();
-          return Promise.resolve({ data: matches.map((r) => ({ ...r })), error: null }).then(
+          const sliced = typeof ctx.limitCount === 'number' ? matches.slice(0, ctx.limitCount) : matches;
+          return Promise.resolve({ data: sliced.map((r) => ({ ...r })), error: null }).then(
             resolve,
             reject
           );
@@ -390,6 +399,7 @@ test('POST /api/customer-portal supports report_paid with half/proof, will_pay, 
   assert.equal(promiseRes.statusCode, 200);
   assert.equal(supabase.state.outreach[0].status, 'Promise');
   assert.equal(supabase.state.outreach[0].promised_date, futureDate);
+  assert.match(String(supabase.state.outreach[0].Escalation || ''), /Portal payment commitment/);
 
   // 4. raise_dispute
   const dispRes = createMockRes();
@@ -431,6 +441,26 @@ test('POST /api/customer-portal supports report_paid with half/proof, will_pay, 
     { supabase }
   );
   assert.equal(optRes.statusCode, 200);
+  assert.equal(optRes.getHeader('Referrer-Policy'), 'no-referrer');
+  assert.equal(optRes.getHeader('Cache-Control'), 'no-store');
   assert.deepEqual(supabase.state.outreach[0].opted_out_channels, ['voice', 'whatsapp']);
   assert.equal(PORTAL_TOKEN_TTL_MS, 24 * 60 * 60 * 1000);
+
+  // 6. Rate limiting per IP (60 requests / 15m window; 61st returns 429)
+  let limitedRes = null;
+  for (let i = 0; i < 61; i += 1) {
+    const r = createMockRes();
+    await handleCustomerPortal(
+      {
+        method: 'GET',
+        url: `/api/customer-portal?token=${encodeURIComponent(token)}`,
+        headers: { 'x-forwarded-for': '203.0.113.99' },
+      },
+      r,
+      env,
+      { supabase }
+    );
+    if (i === 60) limitedRes = r;
+  }
+  assert.equal(limitedRes.statusCode, 429);
 });

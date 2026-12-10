@@ -424,6 +424,11 @@ export function recoveryRowToInvoice(row: any, defaultCurrency = 'INR'): Invoice
     String(row.closed || '').toLowerCase().trim() === 'true';
   const promisedDateValue =
     row.promised_date || (!isPaidStatus ? row.Payment_Date : undefined) || undefined;
+  const optedOutChannels: ChannelType[] = Array.isArray(row.opted_out_channels)
+    ? row.opted_out_channels
+        .map((c: any) => String(c || '').trim().toLowerCase())
+        .filter((c: string): c is ChannelType => c === 'email' || c === 'whatsapp' || c === 'voice')
+    : [];
 
   const timeline: TimelineEvent[] = buildLifecycleTimelineFromRow(row, {
     status,
@@ -539,6 +544,7 @@ export function recoveryRowToInvoice(row: any, defaultCurrency = 'INR'): Invoice
     outreachSequence,
     voiceCallsSent,
     preDueVoiceCallsSent,
+    ...(optedOutChannels.length > 0 ? { optedOutChannels } : {}),
   };
 }
 
@@ -636,6 +642,7 @@ export function invoiceToRecoveryRow(
     ...(inv.pauseReason ? { pause_reason: inv.pauseReason } : {}),
     ...(inv.pauseUntil ? { pause_until: inv.pauseUntil } : {}),
     ...(inv.promisedDate ? { promised_date: inv.promisedDate } : {}),
+    ...(inv.optedOutChannels ? { opted_out_channels: inv.optedOutChannels } : {}),
     ...(inv.timeline ? { audit_log: serializeAuditLog(inv.timeline) } : {}),
     transaction_date: inv.dueDate,
     oldest_due_date: inv.dueDate,
@@ -917,6 +924,28 @@ export function recoveryRowsToFocusItems(invoices: Invoice[], rawRows: any[] = [
           },
           details: { escalation, hasProofFile: inv.hasProofFile },
         });
+      } else if (/portal payment commitment/i.test(escalation)) {
+        items.push({
+          id: `focus-promise-${inv.id}`,
+          type: 'approval',
+          title: `Payment Commitment Logged: ${inv.customerCompany}`,
+          customerName: inv.customerName,
+          company: inv.customerCompany,
+          invoiceId: inv.invoiceNumber,
+          amount: inv.amount,
+          badgeText: inv.promisedDate ? `Promised ${inv.promisedDate}` : 'Promise to Pay',
+          badgeVariant: 'purple',
+          description: `${escalation}. Automated nudges adjusted to promised date.`,
+          actionPrimary: {
+            label: 'Acknowledge',
+            actionKey: 'acknowledge_promise',
+          },
+          actionSecondary: {
+            label: 'Confirm Paid',
+            actionKey: 'verify_paid',
+          },
+          details: { escalation, hasProofFile: inv.hasProofFile, isCustomerAction: true },
+        });
       } else {
         items.push({
           id: `focus-esc-${inv.id}`,
@@ -959,6 +988,7 @@ export function recoveryRowsToFocusItems(invoices: Invoice[], rawRows: any[] = [
           label: 'Review Objection',
           actionKey: 'resolve_dispute',
         },
+        details: { hasProofFile: inv.hasProofFile, isCustomerAction: true },
       });
     }
   }
@@ -1381,6 +1411,9 @@ export async function saveInvoiceInDb(
             ? { dispute_reason: null }
             : {}),
         ...(invoice.escalation === undefined ? {} : { Escalation: invoice.escalation || null }),
+        ...(invoice.optedOutChannels !== undefined
+          ? { opted_out_channels: invoice.optedOutChannels }
+          : {}),
         ...(invoice.timeline ? { audit_log: serializeAuditLog(invoice.timeline) } : {}),
         pause_until: invoice.status === 'paused' ? (invoice.pauseUntil || null) : null,
         pause_reason: invoice.status === 'paused' ? (invoice.pauseReason || null) : null,

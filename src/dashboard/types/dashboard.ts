@@ -174,6 +174,8 @@ export interface Invoice {
   voiceCallsSent?: number;
   /** Sent/attempted AI voice calls that ran before the invoice due date. */
   preDueVoiceCallsSent?: number;
+  /** Channels the debtor opted out of (email | whatsapp | voice). */
+  optedOutChannels?: ChannelType[];
 }
 
 export interface FocusItem {

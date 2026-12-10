@@ -96,7 +96,7 @@ export async function fetchCustomerPortal(token: string): Promise<PortalDataResp
 
 export async function submitCustomerPortalAction(payload: {
   token: string;
-  action: 'report_paid' | 'will_pay' | 'upload_proof' | 'raise_dispute' | 'opt_out_channel';
+  action: 'report_paid' | 'will_pay' | 'raise_dispute' | 'opt_out_channel';
   invoiceId?: string;
   paymentScope?: 'full' | 'partial';
   amount?: number;
@@ -111,6 +111,7 @@ export async function submitCustomerPortalAction(payload: {
   success: boolean;
   message: string;
   code?: string;
+  linkConsumed?: boolean;
   invoice?: PortalInvoice;
   optedOutChannels?: PortalChannel[];
 }> {
@@ -134,6 +135,7 @@ export async function submitCustomerPortalAction(payload: {
     return {
       success: true,
       message: String(data.message || 'Submitted.'),
+      ...(data.linkConsumed ? { linkConsumed: true } : {}),
       invoice: data.invoice as PortalInvoice | undefined,
       optedOutChannels: data.optedOutChannels as PortalChannel[] | undefined,
     };

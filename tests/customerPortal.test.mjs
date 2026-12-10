@@ -342,7 +342,66 @@ test('POST /api/customer-portal supports report_paid with half/proof, will_pay, 
   );
   assert.equal(badLinkRes.statusCode, 401);
 
-  // 2. report_paid (Half + Proof attachment)
+  const mintFreshToken = async () => {
+    const r = createMockRes();
+    await handleCustomerPortal(
+      {
+        method: 'POST',
+        url: '/api/customer-portal',
+        headers: { 'x-portal-secret': 'n8n-link-secret' },
+        body: { action: 'create_link', invoiceId: 21 },
+      },
+      r,
+      env,
+      { supabase }
+    );
+    assert.equal(r.statusCode, 200);
+    return r.json().token;
+  };
+
+  // 2a. opt_out_channel can be updated while link is open before submission
+  const optRes = createMockRes();
+  await handleCustomerPortal(
+    {
+      method: 'POST',
+      url: '/api/customer-portal',
+      headers: {},
+      body: {
+        token,
+        action: 'opt_out_channel',
+        optedOutChannels: ['voice', 'whatsapp'],
+      },
+    },
+    optRes,
+    env,
+    { supabase }
+  );
+  assert.equal(optRes.statusCode, 200);
+  assert.equal(optRes.getHeader('Referrer-Policy'), 'no-referrer');
+  assert.equal(optRes.getHeader('Cache-Control'), 'no-store');
+  assert.deepEqual(supabase.state.outreach[0].opted_out_channels, ['voice', 'whatsapp']);
+
+  // 2b. report_paid requires proofFile
+  const missingProofRes = createMockRes();
+  await handleCustomerPortal(
+    {
+      method: 'POST',
+      url: '/api/customer-portal',
+      headers: {},
+      body: {
+        token,
+        action: 'report_paid',
+        invoiceId: '21',
+        paymentScope: 'full',
+      },
+    },
+    missingProofRes,
+    env,
+    { supabase }
+  );
+  assert.equal(missingProofRes.statusCode, 400);
+
+  // 2c. report_paid (Half + required Proof attachment) succeeds and consumes link
   const paidRes = createMockRes();
   await handleCustomerPortal(
     {
@@ -369,12 +428,29 @@ test('POST /api/customer-portal supports report_paid with half/proof, will_pay, 
     { supabase }
   );
   assert.equal(paidRes.statusCode, 200);
+  assert.equal(paidRes.json().linkConsumed, true);
   assert.equal(supabase.state.outreach[0].status, 'Paused');
   assert.equal(supabase.state.outreach[0].proof_name, 'utr-receipt.png');
   assert.equal(supabase.state.uploads.length, 1);
   assert.ok(supabase.state.outreach[0].audit_log.length >= 3);
 
-  // 3. will_pay (Half promise for future date)
+  // 2d. Re-opening or re-submitting a used link returns 410 PORTAL_EXPIRED
+  const reusedGet = createMockRes();
+  await handleCustomerPortal(
+    {
+      method: 'GET',
+      url: `/api/customer-portal?token=${encodeURIComponent(token)}`,
+      headers: {},
+    },
+    reusedGet,
+    env,
+    { supabase }
+  );
+  assert.equal(reusedGet.statusCode, 410);
+  assert.equal(reusedGet.json().code, 'PORTAL_EXPIRED');
+
+  // 3. will_pay (Fresh link, no proof needed, consumes link after submit)
+  const tokenPromise = await mintFreshToken();
   const futureDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
   const promiseRes = createMockRes();
   await handleCustomerPortal(
@@ -383,7 +459,7 @@ test('POST /api/customer-portal supports report_paid with half/proof, will_pay, 
       url: '/api/customer-portal',
       headers: {},
       body: {
-        token,
+        token: tokenPromise,
         action: 'will_pay',
         invoiceId: '21',
         paymentScope: 'partial',
@@ -397,11 +473,33 @@ test('POST /api/customer-portal supports report_paid with half/proof, will_pay, 
     { supabase }
   );
   assert.equal(promiseRes.statusCode, 200);
+  assert.equal(promiseRes.json().linkConsumed, true);
   assert.equal(supabase.state.outreach[0].status, 'Promise');
   assert.equal(supabase.state.outreach[0].promised_date, futureDate);
   assert.match(String(supabase.state.outreach[0].Escalation || ''), /Portal payment commitment/);
 
-  // 4. raise_dispute
+  const reusedPromisePost = createMockRes();
+  await handleCustomerPortal(
+    {
+      method: 'POST',
+      url: '/api/customer-portal',
+      headers: {},
+      body: {
+        token: tokenPromise,
+        action: 'will_pay',
+        invoiceId: '21',
+        paymentScope: 'full',
+        promisedDate: futureDate,
+      },
+    },
+    reusedPromisePost,
+    env,
+    { supabase }
+  );
+  assert.equal(reusedPromisePost.statusCode, 410);
+
+  // 4. raise_dispute (Fresh link, consumes link after submit)
+  const tokenDispute = await mintFreshToken();
   const dispRes = createMockRes();
   await handleCustomerPortal(
     {
@@ -409,7 +507,7 @@ test('POST /api/customer-portal supports report_paid with half/proof, will_pay, 
       url: '/api/customer-portal',
       headers: {},
       body: {
-        token,
+        token: tokenDispute,
         action: 'raise_dispute',
         invoiceId: '21',
         reason: 'PO number needs correction before AP approval',
@@ -420,40 +518,20 @@ test('POST /api/customer-portal supports report_paid with half/proof, will_pay, 
     { supabase }
   );
   assert.equal(dispRes.statusCode, 200);
+  assert.equal(dispRes.json().linkConsumed, true);
   assert.equal(supabase.state.outreach[0].status, 'Disputed');
   assert.equal(supabase.state.outreach[0].dispute, 'yes');
-
-  // 5. opt_out_channel
-  const optRes = createMockRes();
-  await handleCustomerPortal(
-    {
-      method: 'POST',
-      url: '/api/customer-portal',
-      headers: {},
-      body: {
-        token,
-        action: 'opt_out_channel',
-        optedOutChannels: ['voice', 'whatsapp'],
-      },
-    },
-    optRes,
-    env,
-    { supabase }
-  );
-  assert.equal(optRes.statusCode, 200);
-  assert.equal(optRes.getHeader('Referrer-Policy'), 'no-referrer');
-  assert.equal(optRes.getHeader('Cache-Control'), 'no-store');
-  assert.deepEqual(supabase.state.outreach[0].opted_out_channels, ['voice', 'whatsapp']);
   assert.equal(PORTAL_TOKEN_TTL_MS, 24 * 60 * 60 * 1000);
 
-  // 6. Rate limiting per IP (60 requests / 15m window; 61st returns 429)
+  // 5. Rate limiting per IP (60 requests / 15m window; 61st returns 429)
+  const tokenRate = await mintFreshToken();
   let limitedRes = null;
   for (let i = 0; i < 61; i += 1) {
     const r = createMockRes();
     await handleCustomerPortal(
       {
         method: 'GET',
-        url: `/api/customer-portal?token=${encodeURIComponent(token)}`,
+        url: `/api/customer-portal?token=${encodeURIComponent(tokenRate)}`,
         headers: { 'x-forwarded-for': '203.0.113.99' },
       },
       r,

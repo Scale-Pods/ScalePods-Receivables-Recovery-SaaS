@@ -16,6 +16,23 @@ const ALLOWED_PROOF_MIME = new Set([
 ]);
 
 const portalIpBuckets = new Map();
+const consumedPortalJtis = new Set();
+
+function rememberConsumedJti(jti) {
+  if (!jti) return;
+  if (consumedPortalJtis.size > 5000) consumedPortalJtis.clear();
+  consumedPortalJtis.add(jti);
+}
+
+function isRowConsumingToken(row, jti) {
+  if (!row || !jti) return false;
+  const events = normalizeAuditLog(row.audit_log);
+  return events.some(
+    (evt) =>
+      evt?.metadata?.portalJti === jti ||
+      String(evt?.id || '').includes(`-${jti}-`)
+  );
+}
 
 function getClientIp(req) {
   const fwd = String(req?.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
@@ -421,11 +438,34 @@ async function fetchTenantDebtorRows(supabase, claims) {
   }
 
   const { data, error } = await query
-    .neq('closed', 'yes')
     .order('id', { ascending: false })
     .limit(250);
   if (error) throw new Error(`Failed to load portal invoices: ${error.message}`);
-  return (Array.isArray(data) ? data : []).filter((row) => isRowMatchingDebtor(row, claims));
+  const tenantRows = Array.isArray(data) ? data : [];
+  const consumed =
+    Boolean(claims?.jti && consumedPortalJtis.has(claims.jti)) ||
+    Boolean(
+      claims?.jti &&
+        tenantRows.some(
+          (row) => isRowBelongsToTenant(row, claims) && isRowConsumingToken(row, claims.jti)
+        )
+    );
+  if (consumed && claims?.jti) {
+    rememberConsumedJti(claims.jti);
+  }
+  return {
+    consumed,
+    rows: tenantRows.filter((row) => isRowMatchingDebtor(row, claims)),
+  };
+}
+
+function throwLinkConsumedError() {
+  const err = new Error(
+    'This customer portal link has already been submitted and is now expired. Please use a fresh reminder link if you need to send another update.'
+  );
+  err.statusCode = 410;
+  err.code = 'PORTAL_EXPIRED';
+  throw err;
 }
 
 async function fetchVendorProfile(supabase, claims) {
@@ -548,10 +588,13 @@ export async function handleCustomerPortal(req, res, env = process.env, deps = {
     if (req.method === 'GET') {
       const token = urlObj.searchParams.get('token');
       const claims = verifyPortalToken(token, env);
-      const [vendor, rows] = await Promise.all([
+      const [vendor, { rows, consumed }] = await Promise.all([
         fetchVendorProfile(supabase, claims),
         fetchTenantDebtorRows(supabase, claims),
       ]);
+      if (consumed) {
+        throwLinkConsumedError();
+      }
 
       const mapped = rows
         .map((r) => sanitizePortalInvoice(r, claims, vendor.currency))
@@ -661,9 +704,12 @@ export async function handleCustomerPortal(req, res, env = process.env, deps = {
       return sendJson(res, 200, { success: true, signedUrl: null, proofName: asText(row.proof_name) || null });
     }
 
-    // All remaining POST actions require a valid 24h debtor portal token
+    // All remaining POST actions require a valid, unused 24h debtor portal token
     const claims = verifyPortalToken(body.token, env);
-    const matchingRows = await fetchTenantDebtorRows(supabase, claims);
+    const { rows: matchingRows, consumed } = await fetchTenantDebtorRows(supabase, claims);
+    if (consumed) {
+      throwLinkConsumedError();
+    }
     if (matchingRows.length === 0) {
       return sendJson(res, 404, { success: false, message: 'No open invoices found for this link.' });
     }
@@ -718,6 +764,13 @@ export async function handleCustomerPortal(req, res, env = process.env, deps = {
     const currencyCode = asText(targetRow.currency) || 'INR';
 
     if (action === 'report_paid') {
+      if (!body.proofFile?.base64) {
+        return sendJson(res, 400, {
+          success: false,
+          message: 'Attach a payment proof file (receipt, screenshot, or advice) to confirm you have paid.',
+        });
+      }
+
       const paymentScope = body.paymentScope === 'partial' ? 'partial' : 'full';
       const declaredAmount =
         paymentScope === 'partial' ? Number(body.amount) : openAmount;
@@ -745,42 +798,40 @@ export async function handleCustomerPortal(req, res, env = process.env, deps = {
 
       const newEvents = [
         {
-          id: `evt-portal-paid-${targetRow.id}-${Date.now()}`,
+          id: `evt-portal-paid-${targetRow.id}-${claims.jti}-${Date.now()}`,
           timestamp: nowIso,
           type: 'customer_reply',
           title: `Customer Reported "I Have Paid" (${scopeLabel}) — 3-Day Hold`,
           description: `${pauseReason}${note ? `. Note: ${note}` : ''}. Automated reminders paused until ${pauseUntil} pending verification.`,
+          metadata: { portalJti: claims.jti },
         },
-      ];
-      if (proofInfo) {
-        newEvents.push({
-          id: `evt-portal-proof-${targetRow.id}-${Date.now()}`,
+        {
+          id: `evt-portal-proof-${targetRow.id}-${claims.jti}-${Date.now()}`,
           timestamp: nowIso,
           type: 'proof_uploaded',
           title: 'Payment Proof Attached (Customer Portal)',
           description: `Uploaded ${proofInfo.proofName}${reference ? ` (Ref: ${reference})` : ''}.`,
-        });
-      }
+          metadata: { portalJti: claims.jti },
+        },
+      ];
 
       const updated = await updateRecoveryRowWithFallback(supabase, targetRow.id, {
         status: 'Paused',
         pause_until: pauseUntil,
         pause_reason: pauseReason,
         Escalation: `Portal payment verification (${scopeLabel}: ${currencyCode} ${declaredAmount.toLocaleString('en-IN')}${reference ? ` · Ref: ${reference}` : ''})`,
-        ...(proofInfo
-          ? {
-              proof_name: proofInfo.proofName,
-              proof_url: proofInfo.proofUrl,
-              proof_uploaded_at: proofInfo.uploadedAt,
-            }
-          : {}),
+        proof_name: proofInfo.proofName,
+        proof_url: proofInfo.proofUrl,
+        proof_uploaded_at: proofInfo.uploadedAt,
         audit_log: appendAuditEvents(targetRow.audit_log, newEvents),
         updated_at: nowIso,
       });
 
+      rememberConsumedJti(claims.jti);
       return sendJson(res, 200, {
         success: true,
-        message: 'Thank you. Reminders are paused for 3 days while accounts verifies your payment.',
+        linkConsumed: true,
+        message: 'Thank you. Reminders are paused for 3 days while accounts verifies your payment. For security, this link is now closed.',
         invoice: sanitizePortalInvoice(updated || targetRow, claims, currencyCode),
       });
     }
@@ -811,27 +862,18 @@ export async function handleCustomerPortal(req, res, env = process.env, deps = {
       }
 
       const note = asText(body.note);
-      const proofInfo = await uploadProofAttachment(supabase, claims, targetRow, body.proofFile);
       const scopeLabel = paymentScope === 'partial' ? 'Partial / Half' : 'Full';
 
       const newEvents = [
         {
-          id: `evt-portal-promise-${targetRow.id}-${Date.now()}`,
+          id: `evt-portal-promise-${targetRow.id}-${claims.jti}-${Date.now()}`,
           timestamp: nowIso,
           type: 'promise_made',
           title: `Promise to Pay Recorded (${scopeLabel})`,
           description: `Customer committed to pay ${currencyCode} ${promisedAmount.toLocaleString('en-IN')} by ${promisedDate}${note ? `. Note: ${note}` : ''}.`,
+          metadata: { portalJti: claims.jti },
         },
       ];
-      if (proofInfo) {
-        newEvents.push({
-          id: `evt-portal-proof-${targetRow.id}-${Date.now()}`,
-          timestamp: nowIso,
-          type: 'proof_uploaded',
-          title: 'Payment Schedule / Advice Attached (Customer Portal)',
-          description: `Uploaded ${proofInfo.proofName} alongside payment commitment for ${promisedDate}.`,
-        });
-      }
 
       const updated = await updateRecoveryRowWithFallback(supabase, targetRow.id, {
         status: 'Promise',
@@ -839,56 +881,15 @@ export async function handleCustomerPortal(req, res, env = process.env, deps = {
         pause_until: null,
         pause_reason: null,
         Escalation: `Portal payment commitment (${scopeLabel}: ${currencyCode} ${promisedAmount.toLocaleString('en-IN')} by ${promisedDate})`,
-        ...(proofInfo
-          ? {
-              proof_name: proofInfo.proofName,
-              proof_url: proofInfo.proofUrl,
-              proof_uploaded_at: proofInfo.uploadedAt,
-            }
-          : {}),
         audit_log: appendAuditEvents(targetRow.audit_log, newEvents),
         updated_at: nowIso,
       });
 
+      rememberConsumedJti(claims.jti);
       return sendJson(res, 200, {
         success: true,
-        message: `Commitment recorded for ${promisedDate}. Automated reminders updated.`,
-        invoice: sanitizePortalInvoice(updated || targetRow, claims, currencyCode),
-      });
-    }
-
-    if (action === 'upload_proof') {
-      if (!body.proofFile?.base64) {
-        return sendJson(res, 400, { success: false, message: 'Attach a proof file to upload.' });
-      }
-      const reference = asText(body.reference);
-      const note = asText(body.note);
-      const proofInfo = await uploadProofAttachment(supabase, claims, targetRow, body.proofFile);
-      const pauseUntil = addDaysIso(3);
-
-      const updated = await updateRecoveryRowWithFallback(supabase, targetRow.id, {
-        status: 'Paused',
-        pause_until: pauseUntil,
-        pause_reason: `Payment proof uploaded via portal${reference ? ` (Ref: ${reference})` : ''}`,
-        Escalation: `Payment proof uploaded${reference ? ` · Ref: ${reference}` : ''}`,
-        proof_name: proofInfo.proofName,
-        proof_url: proofInfo.proofUrl,
-        proof_uploaded_at: proofInfo.uploadedAt,
-        audit_log: appendAuditEvents(targetRow.audit_log, [
-          {
-            id: `evt-portal-proof-${targetRow.id}-${Date.now()}`,
-            timestamp: nowIso,
-            type: 'proof_uploaded',
-            title: 'Payment Proof Uploaded (Customer Portal)',
-            description: `Attached ${proofInfo.proofName}${reference ? ` (Ref: ${reference})` : ''}${note ? `. Note: ${note}` : ''}. Outreach paused until ${pauseUntil}.`,
-          },
-        ]),
-        updated_at: nowIso,
-      });
-
-      return sendJson(res, 200, {
-        success: true,
-        message: 'Payment proof received. Reminders paused for 3 days pending verification.',
+        linkConsumed: true,
+        message: `Commitment recorded for ${promisedDate}. Automated reminders updated and this one-time link is now closed.`,
         invoice: sanitizePortalInvoice(updated || targetRow, claims, currencyCode),
       });
     }
@@ -918,19 +919,22 @@ export async function handleCustomerPortal(req, res, env = process.env, deps = {
           : {}),
         audit_log: appendAuditEvents(targetRow.audit_log, [
           {
-            id: `evt-portal-dispute-${targetRow.id}-${Date.now()}`,
+            id: `evt-portal-dispute-${targetRow.id}-${claims.jti}-${Date.now()}`,
             timestamp: nowIso,
             type: 'dispute_opened',
             title: 'Issue / Dispute Raised (Customer Portal)',
             description: `"${reason}"${proofInfo ? ` (Attachment: ${proofInfo.proofName})` : ''}. Automated follow-ups paused.`,
+            metadata: { portalJti: claims.jti },
           },
         ]),
         updated_at: nowIso,
       });
 
+      rememberConsumedJti(claims.jti);
       return sendJson(res, 200, {
         success: true,
-        message: 'Your issue has been logged and reminders are paused while the team reviews it.',
+        linkConsumed: true,
+        message: 'Your issue has been logged and reminders are paused while the team reviews it. For security, this link is now closed.',
         invoice: sanitizePortalInvoice(updated || targetRow, claims, currencyCode),
       });
     }

@@ -31,7 +31,7 @@ interface CustomerPortalPageProps {
   onToggleTheme: () => void;
 }
 
-type PortalActionTab = 'report_paid' | 'will_pay' | 'upload_proof' | 'raise_dispute';
+type PortalActionTab = 'report_paid' | 'will_pay' | 'raise_dispute';
 
 const MAX_PROOF_BYTES = 5 * 1024 * 1024;
 const ALLOWED_MIME_TYPES = new Set([
@@ -122,6 +122,10 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
 
   const [submitting, setSubmitting] = useState(false);
   const [savingPrefs, setSavingPrefs] = useState(false);
+  const [submittedReceipt, setSubmittedReceipt] = useState<{
+    message: string;
+    invoiceNumber: string;
+  } | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(
     null
   );
@@ -231,10 +235,10 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
       }
     }
 
-    if (activeTab === 'upload_proof' && !proofAttachment) {
+    if (activeTab === 'report_paid' && !proofAttachment) {
       setFeedback({
         type: 'error',
-        message: 'Please attach your payment receipt or UTR screenshot first.',
+        message: 'Please attach your payment receipt or UTR screenshot to confirm you have paid.',
       });
       return;
     }
@@ -248,6 +252,7 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
     }
 
     setSubmitting(true);
+    const shouldIncludeProof = activeTab === 'report_paid' || activeTab === 'raise_dispute';
     const res = await submitCustomerPortalAction({
       token,
       action: activeTab,
@@ -259,17 +264,20 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
           }
         : {}),
       ...(activeTab === 'report_paid' ? { paymentMethod } : {}),
-      ...(reference.trim() ? { reference: reference.trim() } : {}),
+      ...(activeTab === 'report_paid' && reference.trim() ? { reference: reference.trim() } : {}),
       ...(note.trim() ? { note: note.trim() } : {}),
       ...(activeTab === 'will_pay' ? { promisedDate } : {}),
       ...(activeTab === 'raise_dispute' ? { reason: disputeReason.trim() } : {}),
-      ...(proofAttachment ? { proofFile: proofAttachment } : {}),
+      ...(shouldIncludeProof && proofAttachment ? { proofFile: proofAttachment } : {}),
     });
     setSubmitting(false);
 
     if (!res.success) {
       setFeedback({ type: 'error', message: res.message });
       if (res.code === 'PORTAL_EXPIRED') {
+        try {
+          sessionStorage.removeItem('scalepods_portal_token');
+        } catch {}
         setFatalError(res.message);
       }
       return;
@@ -284,6 +292,16 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
     setReference('');
     setNote('');
     setDisputeReason('');
+    if (res.linkConsumed) {
+      try {
+        sessionStorage.removeItem('scalepods_portal_token');
+      } catch {}
+      setSubmittedReceipt({
+        message: res.message,
+        invoiceNumber: selectedInvoice.invoiceNumber,
+      });
+      return;
+    }
     setFeedback({ type: 'success', message: res.message });
   };
 
@@ -519,7 +537,6 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
                   {[
                     { id: 'report_paid', label: 'I Have Paid' },
                     { id: 'will_pay', label: 'I Will Pay (Schedule)' },
-                    { id: 'upload_proof', label: 'Attach Proof' },
                     { id: 'raise_dispute', label: 'Raise an Issue' },
                   ].map((tab) => {
                     const isActive = activeTab === tab.id;
@@ -543,7 +560,24 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
                   })}
                 </div>
 
-                {/* Active Form Panel */}
+                {/* Single-use completion view once submitted */}
+                {submittedReceipt ? (
+                  <div className="p-6 sm:p-8 text-center space-y-3">
+                    <div className="w-11 h-11 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
+                      <CheckCircle2 className="w-6 h-6" />
+                    </div>
+                    <h3 className="text-base font-bold text-zinc-900 dark:text-white">
+                      Update Recorded for {submittedReceipt.invoiceNumber}
+                    </h3>
+                    <p className="text-xs sm:text-sm text-zinc-600 dark:text-zinc-400 max-w-md mx-auto">
+                      {submittedReceipt.message}
+                    </p>
+                    <p className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500">
+                      This one-time portal link is now expired.
+                    </p>
+                  </div>
+                ) : (
+                /* Active Form Panel */
                 <form onSubmit={handleActionSubmit} className="p-5 sm:p-6 space-y-5">
                   {feedback && (
                     <div
@@ -708,35 +742,6 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
                     </div>
                   )}
 
-                  {activeTab === 'upload_proof' && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <label className="block space-y-1.5">
-                        <span className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-                          UTR / Bank Reference (Optional)
-                        </span>
-                        <input
-                          type="text"
-                          value={reference}
-                          onChange={(e) => setReference(e.target.value)}
-                          placeholder="e.g. RTGS-88412"
-                          className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm text-zinc-900 dark:text-white focus:outline-none focus:border-purple-500"
-                        />
-                      </label>
-                      <label className="block space-y-1.5">
-                        <span className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-                          Note (Optional)
-                        </span>
-                        <input
-                          type="text"
-                          value={note}
-                          onChange={(e) => setNote(e.target.value)}
-                          placeholder="Any details about this transfer"
-                          className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm text-zinc-900 dark:text-white focus:outline-none focus:border-purple-500"
-                        />
-                      </label>
-                    </div>
-                  )}
-
                   {activeTab === 'raise_dispute' && (
                     <label className="block space-y-1.5">
                       <span className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
@@ -768,42 +773,44 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
                     </label>
                   )}
 
-                  {/* File Attachment Dropzone (available on all tabs; required on Upload Proof) */}
-                  <div className="space-y-1.5">
-                    <span className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
-                      <Paperclip className="w-3.5 h-3.5 text-zinc-400" />
-                      <span>
-                        {activeTab === 'upload_proof'
-                          ? 'Upload Payment Proof (PDF, PNG, JPG · max 5 MB)'
-                          : 'Attach Proof / Supporting Document (Optional · PDF, PNG, JPG · max 5 MB)'}
+                  {/* File Attachment Dropzone (required on I Have Paid, optional on Raise an Issue, hidden on I Will Pay) */}
+                  {(activeTab === 'report_paid' || activeTab === 'raise_dispute') && (
+                    <div className="space-y-1.5">
+                      <span className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
+                        <Paperclip className="w-3.5 h-3.5 text-zinc-400" />
+                        <span>
+                          {activeTab === 'report_paid'
+                            ? 'Upload Payment Proof (Required · PDF, PNG, JPG · max 5 MB)'
+                            : 'Attach Supporting Document (Optional · PDF, PNG, JPG · max 5 MB)'}
+                        </span>
                       </span>
-                    </span>
-                    <div className="flex flex-wrap items-center gap-3">
-                      <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-dashed border-slate-300 dark:border-zinc-700 text-xs font-semibold text-zinc-700 dark:text-zinc-300 hover:border-purple-500 hover:text-purple-600 dark:hover:text-purple-300 transition-colors cursor-pointer bg-slate-50/50 dark:bg-zinc-900/40">
-                        <Upload className="w-4 h-4" />
-                        <span>{proofAttachment ? 'Replace file' : 'Choose file'}</span>
-                        <input
-                          type="file"
-                          accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp"
-                          onChange={handleFileChange}
-                          className="hidden"
-                        />
-                      </label>
-                      {proofAttachment && (
-                        <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-700 dark:text-emerald-300">
-                          <FileCheck2 className="w-3.5 h-3.5" />
-                          <span className="truncate max-w-[220px]">{proofAttachment.fileName}</span>
-                          <button
-                            type="button"
-                            onClick={() => setProofAttachment(null)}
-                            className="text-zinc-500 hover:text-rose-500 ml-1 cursor-pointer"
-                          >
-                            Remove
-                          </button>
-                        </div>
-                      )}
+                      <div className="flex flex-wrap items-center gap-3">
+                        <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-dashed border-slate-300 dark:border-zinc-700 text-xs font-semibold text-zinc-700 dark:text-zinc-300 hover:border-purple-500 hover:text-purple-600 dark:hover:text-purple-300 transition-colors cursor-pointer bg-slate-50/50 dark:bg-zinc-900/40">
+                          <Upload className="w-4 h-4" />
+                          <span>{proofAttachment ? 'Replace file' : 'Choose file'}</span>
+                          <input
+                            type="file"
+                            accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp"
+                            onChange={handleFileChange}
+                            className="hidden"
+                          />
+                        </label>
+                        {proofAttachment && (
+                          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-700 dark:text-emerald-300">
+                            <FileCheck2 className="w-3.5 h-3.5" />
+                            <span className="truncate max-w-[220px]">{proofAttachment.fileName}</span>
+                            <button
+                              type="button"
+                              onClick={() => setProofAttachment(null)}
+                              className="text-zinc-500 hover:text-rose-500 ml-1 cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  )}
 
                   <div className="pt-2 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 dark:border-zinc-800">
                     <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
@@ -811,9 +818,7 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
                         ? 'Submitting pauses automated reminders for 3 days while bank credit is confirmed.'
                         : activeTab === 'will_pay'
                           ? 'Automated nudges adjust to your committed payment date.'
-                          : activeTab === 'raise_dispute'
-                            ? 'Outreach pauses immediately until the issue is reviewed.'
-                            : 'Reminders pause for 3 days once your proof is attached.'}
+                          : 'Outreach pauses immediately until the issue is reviewed.'}
                     </span>
 
                     <button
@@ -827,17 +832,17 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
                           ? 'Confirm I Have Paid'
                           : activeTab === 'will_pay'
                             ? 'Save Payment Commitment'
-                            : activeTab === 'upload_proof'
-                              ? 'Upload Payment Proof'
-                              : 'Submit Issue & Pause Reminders'}
+                            : 'Submit Issue & Pause Reminders'}
                       </span>
                     </button>
                   </div>
                 </form>
+                )}
               </section>
             )}
 
-            {/* Channel Opt-Out Preferences */}
+            {/* Channel Opt-Out Preferences (available while link is still open) */}
+            {!submittedReceipt && (
             <section className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#0D0E15] p-5 sm:p-6 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
@@ -908,6 +913,7 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
                 })}
               </div>
             </section>
+            )}
           </>
         )}
       </main>

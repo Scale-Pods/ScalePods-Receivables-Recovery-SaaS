@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Navbar } from './components/Navbar';
 import { HeroSection } from './components/HeroSection';
 import { ArchitectureSection } from './components/ArchitectureSection';
@@ -25,6 +25,29 @@ import { LegalPage, type LegalDocType } from './components/LegalPage';
 import { CustomerPortalPage } from './components/CustomerPortalPage';
 import { AIChatWidget } from '@/components/ui/ai-chat-widget';
 import { nextPlanExpiry } from './lib/planExpiry';
+
+/**
+ * Reads the cached session synchronously so the first render (and the initial
+ * route guard) already knows whether the visitor is signed in. Returns null for
+ * a missing, empty or malformed session.
+ */
+function readStoredUser(): UserAccount | null {
+  try {
+    const stored = localStorage.getItem(STORAGE_KEY_USER);
+    if (!stored) return null;
+    const parsed = JSON.parse(stored);
+    if (!parsed || typeof parsed !== 'object' || !parsed.email) {
+      localStorage.removeItem(STORAGE_KEY_USER);
+      return null;
+    }
+    return parsed as UserAccount;
+  } catch {
+    try {
+      localStorage.removeItem(STORAGE_KEY_USER);
+    } catch {}
+    return null;
+  }
+}
 
 export function App() {
   // Theme state shared across Landing Page and Dashboard
@@ -59,10 +82,17 @@ export function App() {
     | 'customer-portal'
   >('landing');
 
-  // Auth state
-  const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
+  // Auth state (hydrated synchronously from the cached session so protected
+  // routes can be guarded on the very first render).
+  const [currentUser, setCurrentUser] = useState<UserAccount | null>(() => readStoredUser());
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'signup' | 'signin' | 'forgot'>('signup');
+
+  // Latest auth value for event handlers/listeners that are registered once.
+  const currentUserRef = useRef<UserAccount | null>(currentUser);
+  useEffect(() => {
+    currentUserRef.current = currentUser;
+  }, [currentUser]);
 
   // Tier Purchase state
   const [isPurchaseModalOpen, setIsPurchaseModalOpen] = useState(false);
@@ -135,14 +165,8 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEY_USER);
-      if (stored) {
-        setCurrentUser(JSON.parse(stored));
-      }
-    } catch (err) {
-      console.warn('Failed to parse stored user', err);
-    }
+    const stored = readStoredUser();
+    if (stored) setCurrentUser(stored);
     void syncUserFromSupabase();
   }, [syncUserFromSupabase]);
 
@@ -167,6 +191,18 @@ export function App() {
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [syncUserFromSupabase]);
+
+  // Protected pages must never render without a signed-in account. Send the
+  // visitor back to the landing page, scrub the protected URL and open sign-in.
+  const redirectToLogin = useCallback(() => {
+    setActiveView('landing');
+    setIsPurchaseModalOpen(false);
+    setAuthModalMode('signin');
+    setIsAuthModalOpen(true);
+    if (window.location.pathname !== '/') {
+      window.history.replaceState({}, '', '/');
+    }
+  }, []);
 
   // Synchronize route with URL (supports /upgrade, dashboard page routes, and /)
   useEffect(() => {
@@ -197,15 +233,14 @@ export function App() {
       } else if (path === '/upgrade' || hash === '#upgrade') {
         setIsPurchaseModalOpen(true);
         // If user session exists, show behind dashboard, else behind landing
-        try {
-          const stored = localStorage.getItem(STORAGE_KEY_USER);
-          if (stored) {
-            setActiveView('dashboard');
-          }
-        } catch {}
+        setActiveView(currentUserRef.current ? 'dashboard' : 'landing');
       } else if (isDashboardPath(path)) {
-        setActiveView('dashboard');
-        setIsPurchaseModalOpen(false);
+        if (!currentUserRef.current) {
+          redirectToLogin();
+        } else {
+          setActiveView('dashboard');
+          setIsPurchaseModalOpen(false);
+        }
       } else {
         setActiveView('landing');
         setIsPurchaseModalOpen(false);
@@ -215,7 +250,16 @@ export function App() {
     syncRouteFromUrl();
     window.addEventListener('popstate', syncRouteFromUrl);
     return () => window.removeEventListener('popstate', syncRouteFromUrl);
-  }, []);
+  }, [redirectToLogin]);
+
+  // Safety net: if the session disappears while a protected view is active
+  // (sign-out, expired/changed password, storage cleared in another tab), never
+  // keep rendering the dashboard.
+  useEffect(() => {
+    if (activeView === 'dashboard' && !currentUser) {
+      redirectToLogin();
+    }
+  }, [activeView, currentUser, redirectToLogin]);
 
   // Auth Handlers
   const handleOpenAuth = (mode: 'signup' | 'signin' | 'forgot' = 'signup') => {
@@ -279,6 +323,10 @@ export function App() {
   };
 
   const handleSwitchToDashboard = () => {
+    if (!currentUserRef.current) {
+      redirectToLogin();
+      return;
+    }
     setActiveView('dashboard');
     if (!isDashboardPath(window.location.pathname)) {
       window.history.pushState({ view: 'dashboard' }, '', '/dashboard');
@@ -402,7 +450,7 @@ export function App() {
   }
 
   // If user is logged in and viewing Dashboard, render full Recovery SaaS system
-  if (activeView === 'dashboard') {
+  if (activeView === 'dashboard' && currentUser) {
     return (
       <div className="min-h-screen bg-[#F8F9FD] dark:bg-[#07080D] text-zinc-900 dark:text-zinc-100 flex flex-col font-sans transition-colors duration-200 antialiased">
         <DashboardView

@@ -108,9 +108,11 @@ Open **Configure Channels → Voice Calls** and paste the DialNexa API key. The
 setup runs in two steps:
 
 1. **Calling number** – the dashboard loads the workspace numbers through
-   `POST /api/dialnexa-phone-numbers` (`action: "owned"`) and shows them in a
-   custom dropdown. Buy a number from the live inventory if the workspace has
-   none. The chosen number is the outbound line for every call.
+   `POST /api/dialnexa-phone-numbers` (`action: "owned"`) and keeps a single
+   outbound line per account. Buy a number from the live inventory if the
+   workspace has none; buying a new number replaces the current one. Every
+   number is stored with its country dial code at the beginning (for example
+   `+919876543210`) and is the outbound line for every call.
 2. **Calling voice** – press **Load voices** to fetch the catalogue through
    `POST /api/dialnexa-voices` (the key is used for that request only and is
    never persisted by the voice endpoint). Audition voices with the play button,
@@ -118,14 +120,15 @@ setup runs in two steps:
 
 Only the finalize step calls `POST /api/call-credentials`. It encrypts the key
 with the same AES-256-GCM helper and stores it in `Credentials.call_key`, stores
-the chosen voice in `Credentials.call_voice`, and moves the chosen number to the
-front of `Credentials."Call_PhNo"` so it survives reloads. It then posts the user
-details, plaintext key, calling number, and voice to `N8N_CALL_WEBHOOK_URL`
-exactly once so the calling workflow can provision that account. The payload
-includes `phoneNumber`, `callingNumber`, and `phoneNumbers` (the full saved
-list) alongside `apiKey`, `voiceId`, `voiceName`, and `voice`. The browser never
-receives the key back, only a `••••1234` hint. Fetching or auditioning voices
-never writes credentials and never calls the webhook.
+the chosen voice in `Credentials.call_voice`, and stores the chosen number as the
+single value of `Credentials."Call_PhNo"` so it survives reloads. It then posts
+the user details, plaintext key, calling number, and voice to
+`N8N_CALL_WEBHOOK_URL` exactly once so the calling workflow can provision that
+account. The payload includes `phoneNumber`, `callingNumber`, and `phoneNumbers`
+(the single saved number) alongside `apiKey`, `voiceId`, `voiceName`, and
+`voice`. The browser never receives the key back, only a `••••1234` hint.
+Fetching or auditioning voices never writes credentials and never calls the
+webhook.
 
 The save succeeds even if the webhook is temporarily unreachable; the response
 reports `webhookSent: false` and the UI shows a warning. Accounts that already
@@ -144,10 +147,11 @@ connected, **Configure Channels → Voice Calls** shows a KYC panel linking to
 present, the dashboard calls `POST /api/dialnexa-phone-numbers` with
 `action: "owned"`, which checks
 `GET /v1/organization-phone-numbers?page=1&limit=50` before offering a purchase.
-Numbers already on the workspace are saved to `Credentials."Call_PhNo"` and the
-card becomes **Your DialNexa numbers**; if none exist, the card becomes **Get a
-new number** and opens the live inventory search. DialNexa KYC/verification
-errors are surfaced in the panel instead of being reported as a bad key.
+Numbers already on the workspace are saved to `Credentials."Call_PhNo"` (one
+number per account, with its country dial code) and the card becomes
+**Your DialNexa number**; if none exist, the card becomes **Get a new number**
+and opens the live inventory search. DialNexa KYC/verification errors are
+surfaced in the panel instead of being reported as a bad key.
 
 Required server env vars (see `.env.example`):
 

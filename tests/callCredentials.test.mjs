@@ -49,7 +49,7 @@ test('call webhook payload carries the user details, plaintext key, number, and 
   assert.equal(payload.apiKey, 'dn_live_key_1234');
   assert.equal(payload.phoneNumber, '+919812345678');
   assert.equal(payload.callingNumber, '+919812345678');
-  assert.deepEqual(payload.phoneNumbers, ['+919876543210', '+919812345678']);
+  assert.deepEqual(payload.phoneNumbers, ['+919876543210']);
   assert.equal(payload.agentId, 'agent_GHGW0gfjSrKeDz');
   assert.equal(payload.voiceId, 'voice_a81fccdc55954d');
   assert.equal(payload.voiceName, 'Meera');

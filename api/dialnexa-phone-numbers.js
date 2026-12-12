@@ -2,11 +2,11 @@
  * DialNexa phone numbers for the Voice Calls channel.
  *
  * GET  /api/dialnexa-phone-numbers?uid=...&email=...
- *      Returns the numbers already saved in Credentials."Call_PhNo".
+ *      Returns the single number saved in Credentials."Call_PhNo".
  * POST /api/dialnexa-phone-numbers  { uid, email, action: 'owned', apiKey? }
  *      Checks DialNexa's GET /v1/organization-phone-numbers for numbers the
- *      workspace already owns and saves them on the account. Run this before
- *      offering a new-number purchase.
+ *      workspace already owns and saves the first one on the account. Run this
+ *      before offering a new-number purchase.
  * POST /api/dialnexa-phone-numbers  { uid, email, action: 'available', apiKey?,
  *                                     countryISO?, type?, region? }
  *      Searches DialNexa's live Plivo inventory for numbers that can be bought.
@@ -14,7 +14,8 @@
  *      account's saved DialNexa key.
  * POST /api/dialnexa-phone-numbers  { uid, email, action: 'purchase', apiKey?,
  *                                     phoneNumber, telephonyProviderId, countryISO }
- *      Buys a number and appends it to Credentials."Call_PhNo".
+ *      Buys a number and stores it as the account's single calling number in
+ *      Credentials."Call_PhNo", prefixed with its country dial code.
  *
  * API keys are only used for the request; they are never stored here.
  */
@@ -28,6 +29,7 @@ import {
   savePurchasedCallPhoneNumber,
   describeCallPhoneNumbers,
 } from '../server/dialnexaPhoneNumbers.js';
+import { formatCallPhoneNumber } from '../src/lib/callPhoneNumber.mjs';
 
 function setCorsHeaders(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -138,28 +140,41 @@ export default async function handler(req, res, env = process.env) {
 
       if (action === 'owned' || action === 'workspace' || action === 'existing') {
         const owned = await fetchDialnexaOwnedPhoneNumbers(key, { env });
-        const ownedNumbers = owned.phoneNumbers.map((number) => number.phoneNumber);
+        // The account can use exactly one number: keep the first owned number
+        // and store it with its country dial code.
+        const firstOwned = owned.phoneNumbers[0];
+        const ownedNumber = firstOwned
+          ? formatCallPhoneNumber(firstOwned.phoneNumber, firstOwned.countryISO)
+          : '';
 
-        let phoneNumbers = ownedNumbers;
+        let phoneNumbers = ownedNumber ? [ownedNumber] : [];
         let saved = false;
         let warning = '';
-        if (ownedNumbers.length) {
+        if (ownedNumber) {
           try {
-            const stored = await saveCallPhoneNumbers(env, { uid, email }, ownedNumbers);
+            const stored = await saveCallPhoneNumbers(
+              env,
+              { uid, email },
+              [ownedNumber],
+              firstOwned.countryISO
+            );
             phoneNumbers = stored.phoneNumbers;
             saved = true;
           } catch (error) {
-            // Still return the live numbers so setup can continue offline.
+            // Still return the live number so setup can continue offline.
             warning =
-              error?.message || 'Could not save the existing numbers to this account.';
+              error?.message || 'Could not save the existing number to this account.';
           }
         }
 
         sendJson(res, 200, {
           success: true,
           phoneNumbers,
-          ownedPhoneNumbers: owned.phoneNumbers,
-          count: owned.count,
+          ownedPhoneNumbers: owned.phoneNumbers.map((number) => ({
+            ...number,
+            phoneNumber: formatCallPhoneNumber(number.phoneNumber, number.countryISO),
+          })),
+          count: phoneNumbers.length,
           saved,
           ...(warning ? { warning } : {}),
         });
@@ -190,7 +205,14 @@ export default async function handler(req, res, env = process.env) {
           },
           { env }
         );
-        const saved = await savePurchasedCallPhoneNumber(env, { uid, email }, purchase.phoneNumber);
+        // Store the newly bought number as the account's single calling number,
+        // prefixed with its country dial code.
+        const saved = await savePurchasedCallPhoneNumber(
+          env,
+          { uid, email },
+          purchase.phoneNumber,
+          purchase.countryISO
+        );
         sendJson(res, 200, {
           success: true,
           phoneNumber: saved.phoneNumber,

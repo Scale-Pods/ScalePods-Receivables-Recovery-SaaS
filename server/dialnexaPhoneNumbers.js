@@ -10,8 +10,9 @@
  * Both calls use the account's DialNexa API key (the one just entered, or the
  * encrypted `call_key` already stored on the account).
  *
- * Purchased numbers are appended to `Credentials."Call_PhNo"` as a
- * comma-separated list. Existing values are preserved and duplicates ignored.
+ * An account can use exactly one outbound calling number. Purchased/owned
+ * numbers replace `Credentials."Call_PhNo"` and are stored with their country
+ * dial code (for example `+919876543210`).
  */
 
 import {
@@ -22,6 +23,10 @@ import {
   DIALNEXA_API_BASE,
   resolveSavedCallKey,
 } from './dialnexaVoices.js';
+import {
+  firstCallPhoneNumber,
+  formatCallPhoneNumber,
+} from '../src/lib/callPhoneNumber.mjs';
 
 export const DIALNEXA_PHONE_PRICING_PATH = '/v1/phone-number-pricing';
 export const DIALNEXA_PHONE_SEARCH_PATH = '/v1/organization-phone-numbers/plivo-numbers';
@@ -76,14 +81,14 @@ export function parseCallPhoneNumbers(value) {
 }
 
 /**
- * Reorder a stored `Call_PhNo` value so the selected outbound number is first.
- * The first number is treated as the account's primary calling number.
+ * Return the single outbound number a `Call_PhNo` value should hold. When a
+ * selection is provided it wins; otherwise the first stored legacy number is
+ * kept. Accounts are limited to one calling number.
  */
 export function preferCallPhoneNumber(existing, selected) {
   const preferred = text(selected);
-  if (!preferred) return parseCallPhoneNumbers(existing).join(',');
-  const rest = parseCallPhoneNumbers(existing).filter((number) => number !== preferred);
-  return [preferred, ...rest].join(',');
+  if (preferred) return preferred;
+  return parseCallPhoneNumbers(existing)[0] || '';
 }
 
 /** Append one or more numbers to an existing `Call_PhNo` value. */
@@ -479,10 +484,15 @@ export async function purchaseDialnexaPhoneNumber(
 }
 
 /**
- * Persist one or more numbers in `Credentials."Call_PhNo"`, appending to any
- * number already stored in that cell. Duplicates are ignored.
+ * Persist the account's single calling number in `Credentials."Call_PhNo"`.
+ * Any previous value is replaced, and extra incoming entries are ignored.
  */
-export async function saveCallPhoneNumbers(env, { uid, email } = {}, phoneNumbers) {
+export async function saveCallPhoneNumbers(
+  env,
+  { uid, email } = {},
+  phoneNumbers,
+  countryISO = ''
+) {
   const incoming = (Array.isArray(phoneNumbers) ? phoneNumbers : [phoneNumbers])
     .map((value) =>
       text(
@@ -492,8 +502,9 @@ export async function saveCallPhoneNumbers(env, { uid, email } = {}, phoneNumber
     )
     .filter(Boolean);
 
-  if (!incoming.length) throw fail('At least one phone number is required.', 400);
+  if (!incoming.length) throw fail('A phone number is required.', 400);
 
+  const singleNumber = formatCallPhoneNumber(incoming[0], countryISO) || incoming[0];
   const supabase = getCredentialsSupabaseClient(env);
   if (!supabase) throw new Error('Supabase is not configured on the server.');
 
@@ -504,37 +515,42 @@ export async function saveCallPhoneNumbers(env, { uid, email } = {}, phoneNumber
     );
   }
 
-  const nextValue = appendCallPhoneNumbers(row['Call_PhNo'], incoming);
   const { data, error } = await supabase
     .from('Credentials')
-    .update({ 'Call_PhNo': nextValue })
+    .update({ 'Call_PhNo': singleNumber })
     .eq('id', row.id)
     .select('*')
     .maybeSingle();
 
   if (error) throw new Error(schemaErrorMessage(error.message));
 
-  const stored = data?.['Call_PhNo'] ?? nextValue;
+  const stored = firstCallPhoneNumber(data?.['Call_PhNo'] ?? singleNumber);
   return {
     success: true,
-    phoneNumber: incoming[0],
-    phoneNumbers: parseCallPhoneNumbers(stored),
+    phoneNumber: stored,
+    phoneNumbers: stored ? [stored] : [],
   };
 }
 
 /** Persist a purchased number in `Credentials."Call_PhNo"`. */
-export async function savePurchasedCallPhoneNumber(env, identity, phoneNumber) {
-  return saveCallPhoneNumbers(env, identity, [phoneNumber]);
+export async function savePurchasedCallPhoneNumber(
+  env,
+  identity,
+  phoneNumber,
+  countryISO = ''
+) {
+  return saveCallPhoneNumbers(env, identity, [phoneNumber], countryISO);
 }
 
-/** Read the numbers already saved on the account. */
+/** Read the single calling number saved on the account. */
 export async function describeCallPhoneNumbers(env, { uid, email } = {}) {
   const supabase = getCredentialsSupabaseClient(env);
   if (!supabase) return [];
 
   try {
     const row = await findCredentialRow(supabase, { uid, email });
-    return parseCallPhoneNumbers(row?.['Call_PhNo']);
+    const stored = firstCallPhoneNumber(row?.['Call_PhNo']);
+    return stored ? [stored] : [];
   } catch {
     return [];
   }

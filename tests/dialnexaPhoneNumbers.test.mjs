@@ -16,6 +16,11 @@ import {
   preferCallPhoneNumber,
   purchaseDialnexaPhoneNumber,
 } from '../server/dialnexaPhoneNumbers.js';
+import {
+  countryDialCode,
+  firstCallPhoneNumber,
+  formatCallPhoneNumber,
+} from '../src/lib/callPhoneNumber.mjs';
 
 test('parseCallPhoneNumbers trims, de-duplicates and keeps the stored order', () => {
   assert.deepEqual(parseCallPhoneNumbers(' 14155552671, +919876543210 ,14155552671 '), [
@@ -38,22 +43,43 @@ test('appendCallPhoneNumbers appends new numbers without losing existing ones', 
   assert.equal(appendCallPhoneNumbers('', '14155552671'), '14155552671');
 });
 
-test('preferCallPhoneNumber moves the selected number first without losing others', () => {
-  assert.equal(
-    preferCallPhoneNumber('14155552671,+919876543210', '+919876543210'),
-    '+919876543210,14155552671'
-  );
-  assert.equal(
-    preferCallPhoneNumber('14155552671', '14155552671'),
-    '14155552671'
-  );
-  assert.equal(
-    preferCallPhoneNumber('14155552671', '+919876543210'),
-    '+919876543210,14155552671'
-  );
-  // No selection keeps the stored order untouched.
-  assert.equal(preferCallPhoneNumber('14155552671,+919876543210', ''), '14155552671,+919876543210');
+test('preferCallPhoneNumber keeps a single selected or stored number', () => {
+  // A selection always wins and is returned alone.
+  assert.equal(preferCallPhoneNumber('14155552671', '+919876543210'), '+919876543210');
+  assert.equal(preferCallPhoneNumber('', '+919876543210'), '+919876543210');
+  assert.equal(preferCallPhoneNumber('14155552671', '14155552671'), '14155552671');
+  // Without a selection only the first stored number is kept.
+  assert.equal(preferCallPhoneNumber('14155552671,+919876543210', ''), '14155552671');
+  assert.equal(preferCallPhoneNumber('+919876543210', ''), '+919876543210');
   assert.equal(preferCallPhoneNumber('', ''), '');
+  assert.equal(preferCallPhoneNumber(null, '  '), '');
+});
+
+test('formatCallPhoneNumber prefixes the country dial code once', () => {
+  // A national number gets the country code added.
+  assert.equal(formatCallPhoneNumber('9876543210', 'IN'), '+919876543210');
+  // Numbers already carrying the dial code are not prefixed twice.
+  assert.equal(formatCallPhoneNumber('919876543210', 'IN'), '+919876543210');
+  // A national trunk prefix is dropped before the dial code.
+  assert.equal(formatCallPhoneNumber('09876543210', 'IN'), '+919876543210');
+  // Already international numbers are kept.
+  assert.equal(formatCallPhoneNumber('+1 (415) 555-2671', 'US'), '+14155552671');
+  assert.equal(formatCallPhoneNumber('4155552671', 'US'), '+14155552671');
+  // Unknown countries leave the value untouched so a stored number is not garbled.
+  assert.equal(formatCallPhoneNumber('9876543210', ''), '9876543210');
+  assert.equal(formatCallPhoneNumber('', 'IN'), '');
+  assert.equal(formatCallPhoneNumber(null, 'IN'), '');
+});
+
+test('countryDialCode and firstCallPhoneNumber keep a single calling number', () => {
+  assert.equal(countryDialCode('in'), '91');
+  assert.equal(countryDialCode(' US '), '1');
+  assert.equal(countryDialCode('ZZ'), '');
+
+  assert.equal(firstCallPhoneNumber('+919876543210,+919812345678'), '+919876543210');
+  assert.equal(firstCallPhoneNumber('  +14155552671  '), '+14155552671');
+  assert.equal(firstCallPhoneNumber(''), '');
+  assert.equal(firstCallPhoneNumber(null), '');
 });
 
 test('normalizeDialnexaPhoneNumber handles flat and nested pricing rows', () => {

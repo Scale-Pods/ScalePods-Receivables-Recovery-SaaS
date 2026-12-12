@@ -92,7 +92,7 @@ export function parseStoredCallVoice(value) {
 
 export function buildCallWebhookPayload(row, { uid, email }, apiKey, voice, phoneNumber) {
   const selectedVoice = voice ? normalizeDialnexaVoice(voice) : null;
-  const savedNumbers = parseCallPhoneNumbers(row?.['Call_PhNo']);
+  const savedNumbers = parseCallPhoneNumbers(row?.['Call_PhNo']).slice(0, 1);
   const callingNumber = text(phoneNumber);
 
   return {
@@ -302,8 +302,8 @@ export async function saveCallCredentials(
   }
 
   const encryptedKey = submittedKey ? encryptAiKey(submittedKey, env) : storedKey;
-  // Keep the chosen outbound number first in `Call_PhNo` so the selection
-  // survives reloads and is available to the webhook on future finalizes.
+  // Store the chosen number as the account's single calling number so the
+  // selection survives reloads and is available to the webhook on future finalizes.
   const preferredNumbers = preferCallPhoneNumber(row['Call_PhNo'], selectedNumber);
 
   // The webhook provisions the calling workflow. It must run for a new setup

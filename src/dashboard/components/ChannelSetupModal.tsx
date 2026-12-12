@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { createPortal } from 'react-dom';
 import { notifyAiCredentialsUpdated } from '../../lib/aiCredentials';
 import { validateEmailFormat, validatePhoneNumber } from '../../lib/contactValidation.mjs';
+import { formatCallPhoneNumber } from '../../lib/callPhoneNumber.mjs';
 import { supabase } from '../../lib/supabase';
 import {
   X,
@@ -140,10 +141,13 @@ function normalizePhoneNumberPayload(raw: unknown): DialnexaPhoneNumber | null {
   };
 }
 
+/**
+ * Normalize a saved phoneNumbers payload. An account may only use one calling
+ * number, so only the first entry is kept.
+ */
 function normalizeSavedPhoneNumbers(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
 
-  const numbers: string[] = [];
   for (const value of raw) {
     const number =
       typeof value === 'string'
@@ -151,9 +155,9 @@ function normalizeSavedPhoneNumbers(raw: unknown): string[] {
         : value && typeof value === 'object'
           ? String((value as Record<string, unknown>).phoneNumber ?? '').trim()
           : '';
-    if (number && !numbers.includes(number)) numbers.push(number);
+    if (number) return [number];
   }
-  return numbers;
+  return [];
 }
 
 function normalizeVoicePayload(raw: unknown): DialnexaVoice | null {
@@ -1405,14 +1409,19 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       }
 
       const numbers = normalizeSavedPhoneNumbers(data.phoneNumbers);
-      setCallPhoneNumbers((current) => {
-        const merged = [...current];
-        for (const number of numbers) {
-          if (!merged.includes(number)) merged.push(number);
-        }
-        return merged;
-      });
-      if (numbers.length) setCallPhoneNumber((current) => current || numbers[0]);
+      if (numbers.length) {
+        const onlyNumber = numbers[0];
+        setCallPhoneNumbers([onlyNumber]);
+        setCallPhoneNumber(onlyNumber);
+        setShowNumberPicker(false);
+        setSetup((prev) => ({
+          ...prev,
+          values: {
+            ...prev.values,
+            call: { ...(prev.values.call || {}), phoneNumber: onlyNumber },
+          },
+        }));
+      }
       setPhoneKycRequired(false);
       setOwnedNumbersChecked(true);
 
@@ -1421,9 +1430,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
           onToast?.(
             'success',
             'DialNexa number found',
-            `${numbers[0]}${
-              numbers.length > 1 ? ` + ${numbers.length - 1} more` : ''
-            } is already on your workspace and ready for calls.`
+            `${numbers[0]} is already on your workspace and ready for calls.`
           );
         } else {
           onToast?.(
@@ -1629,15 +1636,25 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       }
 
       const saved = normalizeSavedPhoneNumbers(data.phoneNumbers);
-      if (saved.length) {
-        setCallPhoneNumbers(saved);
-      } else {
-        setCallPhoneNumbers((current) =>
-          current.includes(option.phoneNumber) ? current : [...current, option.phoneNumber]
+      const boughtNumber =
+        saved[0] ||
+        formatCallPhoneNumber(
+          String(data.phoneNumber || option.phoneNumber || ''),
+          option.countryISO
         );
+      if (boughtNumber) {
+        // Only one calling number is allowed, so the bought number replaces any
+        // previous selection instead of being appended.
+        setCallPhoneNumbers([boughtNumber]);
+        setCallPhoneNumber(boughtNumber);
+        setSetup((prev) => ({
+          ...prev,
+          values: {
+            ...prev.values,
+            call: { ...(prev.values.call || {}), phoneNumber: boughtNumber },
+          },
+        }));
       }
-      // A freshly bought number becomes the calling number for the next step.
-      setCallPhoneNumber(String(data.phoneNumber || option.phoneNumber));
       setShowNumberPicker(false);
       setCallPhoneOptions((current) =>
         current.filter((number) => number.phoneNumber !== option.phoneNumber)
@@ -1647,7 +1664,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       onToast?.(
         'success',
         'Phone number added',
-        `${data.phoneNumber || option.phoneNumber} was bought and saved to your Voice Calls setup.`
+        `${boughtNumber || option.phoneNumber} was bought and saved to your Voice Calls setup.`
       );
 
       // The voice card only appears after a number exists; populate it with the
@@ -1749,20 +1766,6 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     } catch {
       // Storage may be unavailable (private mode); keep the in-memory setup.
     }
-  };
-
-  /** Choose the outbound number used for calls and sent to the n8n webhook. */
-  const chooseCallPhoneNumber = (number: string) => {
-    const value = String(number || '').trim();
-    setCallPhoneNumber(value);
-    setShowNumberPicker(false);
-    setSetup((prev) => ({
-      ...prev,
-      values: {
-        ...prev.values,
-        call: { ...(prev.values.call || {}), phoneNumber: value },
-      },
-    }));
   };
 
   /** Finalize a voice and retract the catalogue to its summary. */
@@ -2612,15 +2615,15 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                       <PhoneCall className="h-3.5 w-3.5 text-indigo-500" />
                       {callPhoneNumbers.length
                         ? showNumberPicker
-                          ? 'Choose your number'
+                          ? 'Replace your number'
                           : 'Calling number'
                         : 'Get a new number'}
                     </span>
                     <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
                       {callPhoneNumbers.length
                         ? showNumberPicker
-                          ? 'These numbers are already on your DialNexa workspace and ready for calls. You can still add another number below.'
-                          : 'This is the number outbound calls will use. Change it any time.'
+                          ? 'Only one calling number can be used. Buying a new number replaces the current one.'
+                          : 'This is the only number outbound calls will use. It includes the country code.'
                         : isCheckingOwnedNumbers
                           ? 'Checking your DialNexa workspace for an existing number…'
                           : 'No outbound number is on your DialNexa workspace yet. Search live inventory and buy one to start calls.'}
@@ -2674,7 +2677,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                         {selectedCallNumber}
                       </span>
                       <span className="text-[10px] text-emerald-600/80 dark:text-emerald-400/80">
-                        Calling number finalized
+                        Calling number · country code included
                       </span>
                     </span>
                     <button
@@ -2682,7 +2685,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                       onClick={() => setShowNumberPicker(true)}
                       className="shrink-0 cursor-pointer rounded-md border border-emerald-300 bg-white px-2 py-1 text-[10px] font-semibold text-emerald-700 transition-colors hover:bg-emerald-50 dark:border-emerald-800 dark:bg-zinc-900 dark:text-emerald-300 dark:hover:bg-emerald-950/60"
                     >
-                      Change
+                      Replace
                     </button>
                   </div>
                 )}
@@ -2741,44 +2744,14 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                   </div>
                 )}
 
-                {callPhoneNumbers.length > 0 && (
-                  <div className="mt-3 rounded-lg border border-emerald-200 bg-white/80 p-2.5 dark:border-emerald-800/70 dark:bg-zinc-900/60">
-                    <div className="mb-1 flex items-center justify-between gap-2">
-                      <label
-                        htmlFor="call-outbound-number"
-                        className="flex items-center gap-1.5 text-[10px] font-semibold text-zinc-600 dark:text-zinc-300"
-                      >
-                        <span className="flex h-4 w-4 items-center justify-center rounded-full bg-indigo-600 text-[9px] font-bold text-white">
-                          1
-                        </span>
-                        Calling number
-                        <span className="text-rose-500">*</span>
-                      </label>
-                      <span className="text-[10px] text-zinc-400 dark:text-zinc-500">
-                        {callPhoneNumbers.length} on this workspace
-                      </span>
-                    </div>
-                    <CustomSelect
-                      id="call-outbound-number"
-                      ariaLabel="Calling number"
-                      value={selectedCallNumber}
-                      onChange={chooseCallPhoneNumber}
-                      options={callPhoneNumbers.map((number) => ({
-                        value: number,
-                        label: number,
-                      }))}
-                      placeholder="Choose a number"
-                    />
-                    <p className="mt-1 text-[10px] leading-relaxed text-zinc-500 dark:text-zinc-400">
-                      Outbound calls and the provisioning webhook will use this number.
-                    </p>
-                  </div>
-                )}
-
                 {callPhoneOptions.length > 0 && (
                   <div className="mt-2.5 max-h-56 space-y-1.5 overflow-y-auto pr-1">
                     {callPhoneOptions.map((option) => {
-                      const alreadySaved = callPhoneNumbers.includes(option.phoneNumber);
+                      const displayNumber = formatCallPhoneNumber(
+                        option.phoneNumber,
+                        option.countryISO
+                      );
+                      const alreadySaved = callPhoneNumbers.includes(displayNumber);
                       const buying = buyingPhoneNumber === option.phoneNumber;
                       const details = [
                         option.countryISO,
@@ -2799,7 +2772,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                         >
                           <div className="min-w-0 flex-1">
                             <div className="truncate font-mono text-[11px] font-semibold text-zinc-900 dark:text-white">
-                              {option.phoneNumber}
+                              {displayNumber}
                             </div>
                             <div className="mt-0.5 truncate text-[10px] text-zinc-500 dark:text-zinc-400">
                               {details || 'DialNexa number'}

@@ -22,7 +22,7 @@ interface LegalPageProps {
   hasSession?: boolean;
 }
 
-const LAST_UPDATED = 'December 9, 2026';
+const LAST_UPDATED = 'December 12, 2026';
 
 export const LegalPage: React.FC<LegalPageProps> = ({
   docType,
@@ -126,7 +126,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({
             <div className="space-y-2">
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-purple-500/20 bg-purple-500/10 text-[11px] font-mono text-purple-600 dark:text-purple-300">
                 {isPrivacy ? <Lock className="w-3.5 h-3.5" /> : <Scale className="w-3.5 h-3.5" />}
-                <span>SCALEPODS LEGAL & COMPLIANCE</span>
+                <span>SCALEPODS LEGAL &amp; COMPLIANCE</span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-zinc-900 dark:text-white">
                 {isPrivacy ? 'Privacy Policy' : 'Terms of Service'}
@@ -146,10 +146,13 @@ export const LegalPage: React.FC<LegalPageProps> = ({
             <article className="space-y-7 text-sm text-zinc-700 dark:text-zinc-300 leading-relaxed">
               <section className="space-y-2">
                 <h2 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-white">
-                  1. Overview & Scope
+                  1. Overview &amp; Scope
                 </h2>
                 <p>
-                  ScalePods Technologies (&ldquo;ScalePods&rdquo;, &ldquo;we&rdquo;, &ldquo;our&rdquo;, or &ldquo;us&rdquo;) provides an autonomous B2B accounts-receivables recovery platform accessible via our web application and connected APIs (the &ldquo;Platform&rdquo;). This Privacy Policy explains how we collect, process, store, and safeguard personal and business information when you create an account, upload invoices, connect communication channels, or interact with debtor settlement portals.
+                  ScalePods Technologies (&ldquo;ScalePods&rdquo;, &ldquo;we&rdquo;, &ldquo;our&rdquo;, or &ldquo;us&rdquo;) provides an autonomous B2B accounts-receivables recovery platform accessible through our web application and connected APIs (the &ldquo;Platform&rdquo;). This Privacy Policy explains how we collect, process, store, share, and safeguard personal and business information when you create an account, upload invoices, connect communication channels, invite debtors to a settlement portal, or otherwise interact with the Platform.
+                </p>
+                <p>
+                  We process data on behalf of your organization as a data processor for debtor and customer records you upload, and as a data controller for your account, billing, and platform usage information. You are responsible for ensuring you have a lawful basis and any required notices or consents to share debtor contact data with us for recovery outreach.
                 </p>
               </section>
 
@@ -159,83 +162,158 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                 </h2>
                 <ul className="list-disc pl-5 space-y-1.5">
                   <li>
-                    <strong>Account & Organization Information:</strong> Name, business email address, company name, company logo, preferred currency, authentication credentials (salted cryptographic password hashes or OAuth identity tokens), and subscription tier metadata.
+                    <strong>Personal &amp; Account Information:</strong> Your name, business email address, company name, company logo, preferred currency, sign-in identity (including Google Sign-In profile details when you choose it), salted cryptographic password hashes, and subscription tier metadata that you voluntarily provide when registering, subscribing, or contacting us.
                   </li>
                   <li>
-                    <strong>Invoice & Receivables Records:</strong> Uploaded PDF/image invoices and ledger data you import, including debtor company/party names, debtor email addresses and phone numbers, GSTINs, invoice numbers, issue/due dates, currencies, payment history tranches, remittance proofs, dispute notes, and promise-to-pay dates.
+                    <strong>Invoice &amp; Receivables Records:</strong> Uploaded PDF/image invoices and ledger data you import, including debtor company/party names, debtor email addresses and phone numbers, GSTINs, invoice numbers, issue/due dates, currencies, payment history tranches, remittance proofs, dispute notes, promise-to-pay dates, and portal responses.
                   </li>
                   <li>
-                    <strong>Channel & BYOK AI Configurations:</strong> Your configured recovery cadences, Gmail/OAuth tokens, WhatsApp/voice sender settings, and Bring-Your-Own-Key (BYOK) AI provider API keys (encrypted server-side before persistence).
+                    <strong>Connected Channels &amp; BYOK AI Configurations:</strong> Your configured recovery cadences, Google Gmail OAuth tokens, WhatsApp Cloud API sender settings, DialNexa Voice AI telephony settings (encrypted API key, single purchased calling number, selected voice, and agent ID), and Bring-Your-Own-Key (BYOK) AI provider API keys for OpenAI, Anthropic, or Gemini, which are encrypted server-side before persistence.
                   </li>
                   <li>
-                    <strong>Operational & Security Logs:</strong> Lifecycle audit logs (uploads, pauses, promises, disputes, settlements), outreach delivery timestamps, password-reset verification records (hashed tokens and request timestamps), and standard browser diagnostics required for reliability and abuse prevention.
+                    <strong>Usage &amp; Device Information:</strong> IP address, browser type and version, device and operating-system information, referring pages, pages and features visited, timestamps, and diagnostic data. This information helps us analyze trends, administer the Platform, secure accounts, and improve the user experience.
+                  </li>
+                  <li>
+                    <strong>Operational &amp; Security Logs:</strong> Lifecycle audit logs (uploads, approvals, pauses, promises, disputes, settlements), outreach delivery timestamps and channel telemetry, password-reset verification records (hashed single-use tokens and request timestamps), duplicate-detection records, and standard server diagnostics required for reliability and abuse prevention.
                   </li>
                 </ul>
               </section>
 
               <section className="space-y-2">
                 <h2 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-white">
-                  3. How We Use Information
+                  3. How We Use Your Information
                 </h2>
                 <ul className="list-disc pl-5 space-y-1.5">
-                  <li>Extract structured fields from your uploaded invoices using your connected AI provider and compute deterministic &amp; AI-assisted debtor risk scores.</li>
+                  <li>Provide, maintain, and secure the Platform and its receivables recovery services.</li>
+                  <li>Extract structured fields from your uploaded invoices using your connected AI provider and compute deterministic and AI-assisted debtor risk scores.</li>
                   <li>Execute automated Email, WhatsApp, and Voice AI recovery sequences strictly on the schedule, tone, and quota limits enabled on your workspace.</li>
                   <li>Reconcile partial or full payments, detect duplicate uploads for owner approval, pause outreach when disputes or verification holds are raised, and track real-time cash forecasts.</li>
                   <li>Authenticate your account, enforce plan usage quotas, deliver transactional notifications (including single-use password reset links), and prevent unauthorized access.</li>
+                  <li>Communicate with you about your account, recovery workflows, product updates, and support requests, and send newsletters or promotional materials you request.</li>
+                  <li>Analyze Platform usage to improve extraction accuracy, workflow reliability, and user experience.</li>
                 </ul>
                 <p>
-                  We <strong>do not sell</strong> your customer lists, debtor contacts, financial figures, or invoices to third parties, and we <strong>do not use</strong> your receivables records to train public AI foundation models.
+                  We <strong>do not sell</strong> your customer lists, debtor contacts, financial figures, or invoices to third parties, and we <strong>do not use</strong> your receivables records or Google Workspace data to train public AI foundation models.
                 </p>
               </section>
 
               <section className="space-y-2">
                 <h2 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-white">
-                  4. Bring-Your-Own-Key (BYOK) AI &amp; Third-Party Processors
+                  4. How We Share Information
                 </h2>
                 <p>
-                  ScalePods processes data only with infrastructure and user-enabled integrations needed to operate your workspace:
+                  We do not sell, trade, rent, or otherwise transfer your personal information to third parties without your consent, except as described in this Privacy Policy. We share information only with trusted service providers who process it on our behalf to operate the Platform, under confidentiality and data-protection obligations:
                 </p>
                 <ul className="list-disc pl-5 space-y-1.5">
                   <li>
-                    <strong>Cloud Database &amp; Hosting:</strong> Application hosting and tenant-scoped relational persistence with row/account isolation.
+                    <strong>Cloud Database &amp; Hosting:</strong> Supabase PostgreSQL for application hosting and tenant-scoped relational persistence, with row-level and account-level isolation.
                   </li>
                   <li>
-                    <strong>AI Extraction Providers:</strong> When you upload invoices, documents are sent exclusively through the AI provider API key you configure (OpenAI, Anthropic, or Gemini) under your provider account terms.
+                    <strong>AI Extraction &amp; Scoring Providers:</strong> When you upload invoices or request AI assistance, documents and prompts are sent exclusively through the BYOK provider API key you configure (OpenAI, Anthropic, or Gemini) under your provider account terms.
                   </li>
                   <li>
-                    <strong>Outreach &amp; Payment Channels:</strong> Google Gmail OAuth, WhatsApp Cloud API, Voice AI telephony providers, and Razorpay checkout (for paid SaaS subscription billing) only when connected or initiated by your organization.
+                    <strong>Outreach Channels:</strong> Google Gmail API (outbound email you authorize), WhatsApp Cloud API, and DialNexa Voice AI telephony, only when connected or initiated by your organization.
+                  </li>
+                  <li>
+                    <strong>Payments:</strong> Razorpay for paid SaaS subscription checkout and for debtor settlement payment links or verified merchant checkout where enabled.
+                  </li>
+                  <li>
+                    <strong>Automation &amp; Notifications:</strong> n8n workflow endpoints used to provision calling workflows, create payment orders, send transactional emails, and sync operational data.
+                  </li>
+                  <li>
+                    <strong>Currency Data:</strong> Supabase exchange-rate tables, open.er-api.com, and frankfurter.dev to convert invoice currencies for reporting and forecasting.
+                  </li>
+                  <li>
+                    <strong>Legal &amp; Compliance:</strong> Government authorities, courts, or professional advisers when required by applicable law, valid legal process, or to protect our rights, users, or the public.
                   </li>
                 </ul>
               </section>
 
               <section className="space-y-2">
                 <h2 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-white">
-                  5. Google API Services User Data Notice
+                  5. Cookies, Local Storage &amp; Similar Technologies
                 </h2>
                 <p>
-                  If you connect Google Sign-In or a Gmail mailbox, ScalePods accesses your Google user data solely to authenticate your account, dispatch invoice reminders you authorize, and match customer replies to open receivables in your workspace. ScalePods&rsquo; use and transfer of information received from Google APIs adheres to the{' '}
+                  We use cookies, browser local storage, and similar technologies to keep you signed in, remember theme and workspace preferences, cache dashboard state for performance, and understand aggregate usage. We do not use advertising cookies or sell data to ad networks. You can control cookies and local storage through your browser settings, but disabling them may affect your ability to sign in or use certain features.
+                </p>
+              </section>
+
+              <section className="space-y-2">
+                <h2 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-white">
+                  6. Your Choices &amp; Rights
+                </h2>
+                <ul className="list-disc pl-5 space-y-1.5">
+                  <li>Manage communication preferences by unsubscribing from newsletters or adjusting account settings.</li>
+                  <li>Review, update, export, or disconnect integrated channels (Google, WhatsApp, DialNexa, BYOK AI) directly from Account Settings in your dashboard.</li>
+                  <li>Revoke Google access at any time through ScalePods settings or your Google account security page.</li>
+                  <li>Request access to, correction of, or deletion of your personal information by contacting us. We will respond within the timeframe required by applicable law.</li>
+                  <li>Where you act as a controller for debtor data, you may instruct us to export or delete workspace records, subject to statutory accounting or legal retention requirements.</li>
+                </ul>
+              </section>
+
+              <section className="space-y-2">
+                <h2 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-white">
+                  7. Security &amp; Retention
+                </h2>
+                <p>
+                  We take reasonable measures to protect the security of your personal information. We apply TLS encryption in transit, 256-bit AES encryption at rest, AES-256-GCM encryption for stored BYOK AI and telephony credentials, PBKDF2 password hashing, single-use HMAC-SHA256 expiring tokens for password recovery, and strict row-level security that isolates each organization&rsquo;s records. However, no method of transmission over the internet or electronic storage is completely secure, so we cannot guarantee absolute security.
+                </p>
+                <p>
+                  Workspace records are retained while your account remains active and are removed or anonymized upon a verified deletion request, subject to statutory accounting, tax, fraud-prevention, or legal retention requirements. Backups may persist for a limited period before being securely rotated.
+                </p>
+              </section>
+
+              <section className="space-y-2">
+                <h2 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-white">
+                  8. Children&rsquo;s Privacy
+                </h2>
+                <p>
+                  The Platform is a business tool and is not directed to individuals under the age of 18. We do not knowingly collect personal information from children. If you become aware that a child has provided us with personal information, please contact us, and we will take steps to remove such information.
+                </p>
+              </section>
+
+              <section className="space-y-2">
+                <h2 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-white">
+                  9. Changes to This Privacy Policy
+                </h2>
+                <p>
+                  We may update this Privacy Policy periodically. We will notify you of material changes by posting the new Privacy Policy on this page and updating the &ldquo;Last Updated&rdquo; date. Your continued use of the Platform after such modifications constitutes your acknowledgment of the modified Privacy Policy.
+                </p>
+              </section>
+
+              <section className="space-y-2">
+                <h2 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-white">
+                  10. Google Workspace API User Data &amp; Limited Use Policy
+                </h2>
+                <p>
+                  ScalePods&rsquo; use and transfer to any other app of information received from Google APIs will adhere to the{' '}
                   <span className="font-medium text-zinc-900 dark:text-white">
                     Google API Services User Data Policy
                   </span>
-                  , including the Limited Use requirements.
+                  , including the Limited Use requirements. The use of raw or derived user data received from Google Workspace APIs will adhere to the Google User Data Policy, including the Limited Use requirements.
                 </p>
+                <ul className="list-disc pl-5 space-y-1.5">
+                  <li>
+                    <strong>Purpose &amp; Minimization:</strong> ScalePods requests the narrowest scopes necessary: (1) <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">openid</code> and <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">https://www.googleapis.com/auth/userinfo.email</code> solely to authenticate you and identify your ScalePods account, and (2) <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">https://www.googleapis.com/auth/gmail.send</code> solely to dispatch recovery emails, reminders, payment links, and settlement communications explicitly initiated by your organization. ScalePods does not request Google Calendar, Drive, Contacts, or mailbox-reading scopes.
+                  </li>
+                  <li>
+                    <strong>No Mailbox Reading or Harvesting:</strong> ScalePods does <strong>NOT</strong> access, read, search, index, store, or delete existing emails in your inbox or mailbox folders. The application only transmits outbound emails explicitly created or approved by your team.
+                  </li>
+                  <li>
+                    <strong>Prohibition on AI/ML Training:</strong> In strict compliance with Google Workspace API Limited Use requirements, raw, aggregated, or derived data obtained from Google Workspace APIs is <strong>never</strong> transferred, shared, sold, or used to train, retrain, or improve foundational, generalized, or third-party machine learning (ML) or artificial intelligence (AI) models.
+                  </li>
+                  <li>
+                    <strong>Data Isolation &amp; Control:</strong> Google OAuth access tokens and credentials are encrypted at rest (AES-256) and in transit, isolated per organization through strict row-level security, and never shared across accounts or with unapproved third parties. You can revoke Google access at any time through your ScalePods settings or your Google account security page.
+                  </li>
+                </ul>
               </section>
 
               <section className="space-y-2">
                 <h2 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-white">
-                  6. Data Security &amp; Retention
+                  11. Contact
                 </h2>
                 <p>
-                  We apply TLS encryption in transit, 256-bit AES encryption at rest, AES-256-GCM encryption for stored BYOK AI credentials, PBKDF2 password hashing, and single-use HMAC-SHA256 expiring tokens for password recovery. Workspace records are retained while your account remains active and are removed or anonymized upon verified deletion request, subject to statutory accounting or legal retention requirements.
-                </p>
-              </section>
-
-              <section className="space-y-2">
-                <h2 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-white">
-                  7. Your Rights &amp; Contact
-                </h2>
-                <p>
-                  You may review, update, export, or disconnect integrated channels directly from Account Settings in your dashboard. To request data deletion or ask privacy-related questions, contact our privacy team at{' '}
+                  To request data deletion or ask privacy-related questions, contact our privacy team at{' '}
                   <a
                     href="mailto:support@scalepods.co"
                     className="text-purple-600 dark:text-purple-400 hover:underline font-medium inline-flex items-center gap-1"
@@ -254,75 +332,105 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                   1. Acceptance of Terms
                 </h2>
                 <p>
-                  By creating an account, signing in, or using the ScalePods B2B Receivables Recovery Platform (the &ldquo;Service&rdquo;), you agree on behalf of yourself and the business entity you represent to be bound by these Terms of Service (&ldquo;Terms&rdquo;). If you do not have authority to bind your organization or do not agree with these Terms, you must not access or use the Service.
+                  By accessing, registering for, or using the ScalePods B2B Receivables Recovery Platform (the &ldquo;Service&rdquo;), you agree on behalf of yourself and the business entity you represent to be bound by these Terms of Service (&ldquo;Terms&rdquo;) and our Privacy Policy. If you do not have authority to bind your organization or do not agree with these Terms, you must not access or use the Service.
                 </p>
               </section>
 
               <section className="space-y-2">
                 <h2 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-white">
-                  2. Description of the Service
+                  2. Description of Services
                 </h2>
                 <p>
-                  ScalePods provides software tools for B2B finance teams to organize overdue invoices, extract invoice metadata, calculate debtor risk tiers, orchestrate automated reminder workflows via Email, WhatsApp, and Voice AI, host debtor self-serve settlement portals, track partial/full collections, and manage dispute pauses, verification holds, and duplicate approvals. ScalePods is a SaaS workflow platform—not a debt collection agency, law firm, bank, or payment intermediary—and charges zero percentage commission on your recovered receivables.
+                  ScalePods provides software tools for B2B finance teams to organize overdue invoices, extract invoice metadata, calculate debtor risk tiers, orchestrate automated reminder workflows via Email, WhatsApp, and Voice AI, host debtor self-serve settlement portals, track partial/full collections, and manage dispute pauses, verification holds, and duplicate approvals. ScalePods is a SaaS workflow platform&mdash;not a debt collection agency, law firm, bank, or payment intermediary&mdash;and charges zero percentage commission on your recovered receivables. We reserve the right to modify, enhance, or discontinue any feature with reasonable notice.
                 </p>
               </section>
 
               <section className="space-y-2">
                 <h2 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-white">
-                  3. Customer Responsibilities &amp; Lawful Outreach
+                  3. User Accounts and Security
+                </h2>
+                <p>
+                  To access finance, recovery, and collection workspaces, you must register for an account using accurate, current, and complete information. You are responsible for safeguarding your credentials, OAuth connections, and BYOK AI keys, and for all activities that occur under your account. Notify us promptly if you suspect unauthorized access; we may suspend compromised sessions or workspaces to protect the Service and its users.
+                </p>
+              </section>
+
+              <section className="space-y-2">
+                <h2 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-white">
+                  4. Acceptable Use
                 </h2>
                 <ul className="list-disc pl-5 space-y-1.5">
                   <li>
-                    <strong>Lawful Authority:</strong> You represent that every invoice uploaded reflects a legitimate commercial obligation and that you have legal basis and requisite notices/consents under applicable data-protection, telecom, and commercial laws (including India&rsquo;s DPDP framework and DND/messaging rules) to contact the listed debtor contacts.
+                    <strong>Lawful Outreach:</strong> You represent that every invoice uploaded reflects a legitimate commercial obligation and that you have the legal basis and requisite notices/consents under applicable data-protection, telecom, and commercial laws (including India&rsquo;s DPDP framework and DND/messaging rules) to contact the listed debtor contacts.
+                  </li>
+                  <li>
+                    <strong>Prohibited Conduct:</strong> You agree not to use the Platform for any unlawful purpose, to transmit malicious code, to harass, threaten, or impersonate government or judicial authorities, to send deceptive payment links, to reverse engineer any part of the Service, to circumvent plan rate limits, to upload malicious payloads, or to process consumer/personal debts outside permitted B2B commercial use.
                   </li>
                   <li>
                     <strong>Human Verification:</strong> AI invoice extraction, risk scoring, currency conversion estimates, and settlement workflow suggestions are decision-support aids. You remain solely responsible for verifying amounts, due dates, duplicate approvals, and payment confirmations before closing receivables.
                   </li>
-                  <li>
-                    <strong>Account Security:</strong> You are responsible for maintaining the confidentiality of workspace login credentials, OAuth connections, and BYOK AI keys, and for all actions taken under your account.
-                  </li>
                 </ul>
-              </section>
-
-              <section className="space-y-2">
-                <h2 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-white">
-                  4. Subscription Plans, Quotas &amp; Billing
-                </h2>
                 <p>
-                  Feature availability and monthly volume limits depend on your active tier (Free, Basic, Growth, or Enterprise), including monthly invoice intake allowances and Voice AI call quotas (for example, Growth plan call counts and the 25% pre-due cap). Paid upgrades processed through Razorpay grant access for the selected billing cycle. Except where required by law, subscription fees for active billing periods are non-refundable once provisioned.
+                  We reserve the right to suspend workspaces exhibiting abusive outreach, unauthorized data processing, or security violations.
                 </p>
               </section>
 
               <section className="space-y-2">
                 <h2 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-white">
-                  5. Acceptable Use Restrictions
+                  5. Subscriptions and Payments
                 </h2>
                 <p>
-                  You must not use ScalePods to harass, threaten, impersonate government or judicial authorities, transmit deceptive payment links, circumvent plan rate limits, upload malicious payloads, or pursue consumer/personal debts outside permitted B2B commercial use. We reserve the right to suspend workspaces exhibiting abusive outreach or security violations.
+                  Certain features require paid subscriptions (for example, Basic, Growth, or Enterprise). Feature availability and monthly volume limits depend on your active tier, including monthly invoice intake allowances and Voice AI call quotas (for example, Growth plan call counts and the 25% pre-due cap). Billing occurs on a recurring basis through our authorized payment partners, including Razorpay. Subscriptions renew automatically unless canceled prior to the renewal date. Paid upgrades grant access for the selected billing cycle. Except where required by law, fees for active billing periods are non-refundable once provisioned.
                 </p>
               </section>
 
               <section className="space-y-2">
                 <h2 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-white">
-                  6. Intellectual Property &amp; Data Ownership
+                  6. Customer and Debtor Data
                 </h2>
                 <p>
-                  You retain 100% ownership and all rights to your invoices, customer records, proof files, custom sequences, and recovered funds. ScalePods retains all intellectual property rights in the Platform software, workflows, UI, trademarks, and underlying architecture.
+                  You retain all ownership rights to invoices, customer and debtor records, proof files, custom sequences, and other proprietary data uploaded to ScalePods. By using the Service, you grant ScalePods a limited license to process this data solely to provide automated screening, scoring, outreach, settlement, and workflow services in accordance with our Privacy Policy. You are responsible for the accuracy, lawfulness, and permitted use of the data you upload, and for responding to debtor rights requests relating to your workspace.
                 </p>
               </section>
 
               <section className="space-y-2">
                 <h2 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-white">
-                  7. Disclaimers &amp; Limitation of Liability
+                  7. Intellectual Property
                 </h2>
                 <p>
-                  The Service is provided on an &ldquo;as is&rdquo; and &ldquo;as available&rdquo; basis. ScalePods does not guarantee debtor payment outcomes or uninterrupted third-party AI/messaging/telephony availability. To the maximum extent permitted by law, ScalePods Technologies shall not be liable for indirect, incidental, lost-profit, or consequential damages, and aggregate liability under these Terms is capped at the subscription fees paid by you in the twelve (12) months preceding the claim.
+                  All software, algorithms, designs, workflows, user interfaces, trademarks, and documentation related to ScalePods remain the exclusive intellectual property of ScalePods AI Infrastructure. You may not copy, modify, distribute, sublicense, or create derivative works without prior written consent. You retain 100% ownership and all rights to your invoices, customer records, proof files, custom sequences, and recovered funds.
                 </p>
               </section>
 
               <section className="space-y-2">
                 <h2 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-white">
-                  8. Governing Law &amp; Contact
+                  8. Third-Party Services, AI Output &amp; No Professional Advice
+                </h2>
+                <p>
+                  The Service integrates third-party providers, including Google Gmail, WhatsApp Cloud API, DialNexa Voice AI, Razorpay, Supabase, n8n, and the BYOK AI provider you select. Their availability, terms, and data practices are outside our control, and we are not responsible for interruptions or actions of those providers. AI-generated extraction, risk scores, message drafts, and workflow suggestions may contain errors and do not constitute legal, financial, tax, or collection advice. You must review outputs before relying on them.
+                </p>
+              </section>
+
+              <section className="space-y-2">
+                <h2 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-white">
+                  9. Limitation of Liability
+                </h2>
+                <p>
+                  The Service and AI-generated assessments are provided on an &ldquo;as is&rdquo; and &ldquo;as available&rdquo; basis as decision-support tools. ScalePods does not guarantee debtor payment outcomes or uninterrupted third-party AI, messaging, telephony, payment, or hosting availability. To the maximum extent permitted by law, ScalePods Technologies shall not be liable for indirect, incidental, special, consequential, lost-profit, or punitive damages, and aggregate liability under these Terms is capped at the subscription fees paid by you in the twelve (12) months preceding the claim.
+                </p>
+              </section>
+
+              <section className="space-y-2">
+                <h2 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-white">
+                  10. Termination
+                </h2>
+                <p>
+                  We reserve the right to suspend or terminate your account if you violate these Terms, fail to pay applicable fees, or create a security or legal risk. You may stop using the Service and cancel your subscription at any time. Upon termination, your right to use the Service will immediately cease, and we will handle retained data in accordance with our Privacy Policy and applicable legal obligations.
+                </p>
+              </section>
+
+              <section className="space-y-2">
+                <h2 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-white">
+                  11. Governing Law &amp; Contact
                 </h2>
                 <p>
                   These Terms are governed by the laws of India, with exclusive jurisdiction in the courts of Bengaluru, Karnataka, unless otherwise specified in a signed Enterprise Master Services Agreement. Questions regarding these Terms may be sent to{' '}

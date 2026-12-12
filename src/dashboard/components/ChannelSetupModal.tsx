@@ -24,6 +24,10 @@ import {
   RefreshCw,
   Trash2,
   ExternalLink,
+  Bot,
+  Mic,
+  Globe,
+  Cpu,
 } from 'lucide-react';
 import { WhatsAppLogo } from '../../components/WhatsAppLogo';
 
@@ -85,6 +89,34 @@ interface DialnexaPhoneNumber {
   type?: string;
 }
 
+interface DialnexaAgent {
+  id: string;
+  name: string;
+  description?: string;
+  status?: string;
+  published?: boolean;
+  pipeline?: string;
+  agentType?: string;
+  versionNumber?: string;
+  voice?: string;
+  voiceId?: string;
+  voiceProvider?: string;
+  voiceGender?: string;
+  voiceAccent?: string;
+  voicePreviewUrl?: string;
+  language?: string;
+  languageCode?: string;
+  llm?: string;
+  llmProvider?: string;
+  systemPrompt?: string;
+  welcomeMessage?: string;
+  updatedAt?: string;
+}
+
+interface DialnexaAgentDetail extends DialnexaAgent {
+  raw?: Record<string, unknown>;
+}
+
 function normalizePhoneNumberPayload(raw: unknown): DialnexaPhoneNumber | null {
   if (!raw || typeof raw !== 'object') return null;
   const record = raw as Record<string, unknown>;
@@ -141,6 +173,109 @@ function normalizeVoicePayload(raw: unknown): DialnexaVoice | null {
       String(record.previewUrl ?? record.recording ?? '').trim() || undefined,
   };
 }
+
+function textField(value: unknown): string {
+  return value !== undefined && value !== null && typeof value !== 'object'
+    ? String(value).trim()
+    : '';
+}
+
+function normalizeAgentPayload(raw: unknown): DialnexaAgent | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const record = raw as Record<string, unknown>;
+  const id = textField(record.id);
+  if (!id) return null;
+
+  return {
+    id,
+    name: textField(record.name) || id,
+    description: textField(record.description) || undefined,
+    status: textField(record.status) || undefined,
+    published: typeof record.published === 'boolean' ? record.published : undefined,
+    pipeline: textField(record.pipeline) || undefined,
+    agentType: textField(record.agentType) || undefined,
+    versionNumber: textField(record.versionNumber) || undefined,
+    voice: textField(record.voice) || undefined,
+    voiceId: textField(record.voiceId) || undefined,
+    voiceProvider: textField(record.voiceProvider) || undefined,
+    voiceGender: textField(record.voiceGender) || undefined,
+    voiceAccent: textField(record.voiceAccent) || undefined,
+    voicePreviewUrl: textField(record.voicePreviewUrl) || undefined,
+    language: textField(record.language) || undefined,
+    languageCode: textField(record.languageCode) || undefined,
+    llm: textField(record.llm) || undefined,
+    llmProvider: textField(record.llmProvider) || undefined,
+    systemPrompt: textField(record.systemPrompt) || undefined,
+    welcomeMessage: textField(record.welcomeMessage) || undefined,
+    updatedAt: textField(record.updatedAt) || undefined,
+  };
+}
+
+function normalizeAgentDetailPayload(raw: unknown): DialnexaAgentDetail | null {
+  const agent = normalizeAgentPayload(raw);
+  if (!agent) return null;
+
+  const record = raw as Record<string, unknown>;
+  const rawDetail =
+    record.raw && typeof record.raw === 'object' && !Array.isArray(record.raw)
+      ? (record.raw as Record<string, unknown>)
+      : record;
+
+  return { ...agent, raw: rawDetail };
+}
+
+const CALL_AGENT_VALUE_KEYS = ['agentId', 'agentName', 'agentVersion', 'agentVoiceId'] as const;
+
+function stripCallAgentValues(values: Record<string, string>): Record<string, string> {
+  const next = { ...values };
+  for (const key of CALL_AGENT_VALUE_KEYS) delete next[key];
+  return next;
+}
+
+function agentInitials(name: string): string {
+  return name
+    .split(/\s+/)
+    .map((word) => word.trim()[0])
+    .filter(Boolean)
+    .slice(0, 2)
+    .join('')
+    .toUpperCase();
+}
+
+function agentStatusClass(published: boolean | undefined, status: string | undefined): string {
+  const value = String(status || '').toLowerCase();
+  if (published === true || value === 'published' || value === 'active') {
+    return 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800/80 dark:bg-emerald-950/50 dark:text-emerald-400';
+  }
+  if (value === 'deleted' || value === 'failed') {
+    return 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-800/80 dark:bg-rose-950/50 dark:text-rose-400';
+  }
+  if (value) {
+    return 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800/80 dark:bg-amber-950/50 dark:text-amber-400';
+  }
+  return 'border-zinc-200 bg-zinc-100 text-zinc-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400';
+}
+
+const AgentFact: React.FC<{ label: string; value?: string; sub?: string }> = ({
+  label,
+  value,
+  sub,
+}) => {
+  if (!value) return null;
+  return (
+    <div className="rounded-lg border border-zinc-200 bg-white/80 px-2.5 py-2 dark:border-zinc-800 dark:bg-zinc-950/40">
+      <div className="text-[9px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+        {label}
+      </div>
+      <div className="mt-0.5 truncate text-[11px] font-semibold text-zinc-900 dark:text-white">
+        {value}
+      </div>
+      {sub && (
+        <div className="mt-0.5 truncate text-[9px] text-zinc-500 dark:text-zinc-400">{sub}</div>
+      )}
+    </div>
+  );
+};
 
 interface ChannelSetupModalProps {
   customerUid?: string;
@@ -586,6 +721,80 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const [phoneRegion, setPhoneRegion] = useState('');
   const [aiModelMap, setAiModelMap] = useState<AiModelMap>(FALLBACK_AI_MODELS);
   const lastCheckedCallKeyRef = useRef('');
+  const lastFetchedAgentsKeyRef = useRef('');
+  const [showNumberPicker, setShowNumberPicker] = useState(false);
+  const [showVoicePicker, setShowVoicePicker] = useState(false);
+  const [callAgentId, setCallAgentId] = useState(() => String(setup.values.call?.agentId || ''));
+  const [savedCallAgentId, setSavedCallAgentId] = useState('');
+  const [callAgentName, setCallAgentName] = useState(() => String(setup.values.call?.agentName || ''));
+  const [callAgentVersion, setCallAgentVersion] = useState(() =>
+    String(setup.values.call?.agentVersion || '')
+  );
+  const [callAgentVoiceId, setCallAgentVoiceId] = useState(() =>
+    String(setup.values.call?.agentVoiceId || '')
+  );
+  const [callAgents, setCallAgents] = useState<DialnexaAgent[]>([]);
+  const [callAgentQuery, setCallAgentQuery] = useState('');
+  const [isLoadingAgents, setIsLoadingAgents] = useState(false);
+  const [selectedAgentId, setSelectedAgentId] = useState('');
+  const [agentDetail, setAgentDetail] = useState<DialnexaAgentDetail | null>(null);
+  const [isLoadingAgentDetail, setIsLoadingAgentDetail] = useState(false);
+  const agentListRequestRef = useRef(0);
+  const agentDetailRequestRef = useRef(0);
+
+  const resetAgentBrowser = () => {
+    agentListRequestRef.current += 1;
+    agentDetailRequestRef.current += 1;
+    setCallAgents([]);
+    setCallAgentQuery('');
+    setSelectedAgentId('');
+    setAgentDetail(null);
+    setIsLoadingAgents(false);
+    setIsLoadingAgentDetail(false);
+  };
+
+  /** Remember which agent the chosen calling voice belongs to. */
+  const persistCallAgent = (agent: DialnexaAgent) => {
+    const id = String(agent.id || '').trim();
+    if (!id) return;
+
+    const name = String(agent.name || '').trim() || id;
+    const version = String(agent.versionNumber || '').trim();
+    const voiceId = String(agent.voiceId || '').trim();
+
+    setCallAgentId(id);
+    setCallAgentName(name);
+    setCallAgentVersion(version);
+    setCallAgentVoiceId(voiceId);
+
+    setSetup((prev) => ({
+      ...prev,
+      values: {
+        ...prev.values,
+        call: {
+          ...(prev.values.call || {}),
+          agentId: id,
+          agentName: name,
+          agentVersion: version,
+          agentVoiceId: voiceId,
+        },
+      },
+    }));
+  };
+
+  const clearCallAgentSelection = () => {
+    setCallAgentId('');
+    setCallAgentName('');
+    setCallAgentVersion('');
+    setCallAgentVoiceId('');
+    setSetup((prev) => ({
+      ...prev,
+      values: {
+        ...prev.values,
+        call: stripCallAgentValues(prev.values.call || {}),
+      },
+    }));
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -681,12 +890,38 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
             numbers[0] ||
             ''
         );
+
+        // The server only stores the agent id. When it changes, drop the
+        // browser-local name/version/voice and let the loaded list refill them.
+        const savedAgentId = String(data.agentId || '').trim();
+        const localAgentId = String(setup.values.call?.agentId || '').trim();
+        const replaceAgent = savedAgentId !== localAgentId;
+        setSavedCallAgentId(savedAgentId);
+        if (replaceAgent) {
+          setCallAgentId(savedAgentId);
+          setCallAgentName('');
+          setCallAgentVersion('');
+          setCallAgentVoiceId('');
+        }
+        const withSavedAgent = (previousCall: Record<string, string>) =>
+          replaceAgent
+            ? {
+                ...stripCallAgentValues(previousCall),
+                ...(savedAgentId ? { agentId: savedAgentId } : {}),
+              }
+            : previousCall;
+
         if (!data.hasKey) {
-          setSetup((prev) =>
-            prev.connected.includes('call')
-              ? { ...prev, connected: prev.connected.filter((id) => id !== 'call') }
-              : prev
-          );
+          setSetup((prev) => ({
+            ...prev,
+            values: {
+              ...prev.values,
+              call: withSavedAgent(prev.values.call || {}),
+            },
+            connected: prev.connected.includes('call')
+              ? prev.connected.filter((id) => id !== 'call')
+              : prev.connected,
+          }));
           return;
         }
 
@@ -708,7 +943,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
             ...prev,
             values: {
               ...prev.values,
-              call: { ...previousCall, apiKey: '', phoneNumber: chosenNumber },
+              call: { ...withSavedAgent(previousCall), apiKey: '', phoneNumber: chosenNumber },
             },
             connected: data.configured
               ? prev.connected.includes('call') ? prev.connected : [...prev.connected, 'call']
@@ -723,7 +958,41 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [customerUid, customerEmail]);
+
+  // The server stores only the agent id. Once the agent list arrives, refill the
+  // browser-local name/version/voice so a reload can still PATCH the agent.
+  useEffect(() => {
+    const id = String(callAgentId || '').trim();
+    if (!id || !callAgents.length) return;
+    const agent = callAgents.find((entry) => entry.id === id);
+    if (!agent) return;
+
+    const name = String(agent.name || '').trim();
+    const version = String(agent.versionNumber || '').trim();
+    const voiceId = String(agent.voiceId || '').trim();
+    if (!callAgentName && name) setCallAgentName(name);
+    if (!callAgentVersion && version) setCallAgentVersion(version);
+    if (!callAgentVoiceId && voiceId) setCallAgentVoiceId(voiceId);
+
+    setSetup((prev) => {
+      const call = prev.values.call || {};
+      if (call.agentName && call.agentVersion && call.agentVoiceId) return prev;
+      return {
+        ...prev,
+        values: {
+          ...prev.values,
+          call: {
+            ...call,
+            agentName: call.agentName || name,
+            agentVersion: call.agentVersion || version,
+            agentVoiceId: call.agentVoiceId || voiceId,
+          },
+        },
+      };
+    });
+  }, [callAgents, callAgentId, callAgentName, callAgentVersion, callAgentVoiceId]);
 
   function stopVoicePreview() {
     if (voiceAudioRef.current) {
@@ -835,6 +1104,23 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     );
   }, [callVoices, callVoiceQuery]);
 
+  const filteredCallAgents = useMemo(() => {
+    const query = callAgentQuery.trim().toLowerCase();
+    if (!query) return callAgents;
+    return callAgents.filter((agent) =>
+      [
+        agent.name,
+        agent.description,
+        agent.pipeline,
+        agent.agentType,
+        agent.status,
+        agent.voice,
+        agent.language,
+        agent.llm,
+      ].some((value) => String(value || '').toLowerCase().includes(query))
+    );
+  }, [callAgents, callAgentQuery]);
+
   const handleLoadVoices = async () => {
     const keyField = activeChannel.fields.find((field) => field.key === 'apiKey');
     const apiKey = keyField ? getFieldValue(keyField).trim() : '';
@@ -902,6 +1188,176 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       );
     } finally {
       setIsLoadingVoices(false);
+    }
+  };
+
+  const handleLoadAgents = async ({ silent = false }: { silent?: boolean } = {}) => {
+    const keyField = activeChannel.fields.find((field) => field.key === 'apiKey');
+    const apiKey = keyField ? getFieldValue(keyField).trim() : '';
+
+    if (!apiKey && !callKeyHint) {
+      if (!silent) {
+        onToast?.(
+          'warning',
+          'DialNexa key needed',
+          'Enter your DialNexa API key above, then load your agents.'
+        );
+      }
+      return;
+    }
+
+    resetAgentBrowser();
+    const requestId = agentListRequestRef.current;
+    setIsLoadingAgents(true);
+    try {
+      let response: Response;
+      if (apiKey) {
+        response = await fetch('/api/dialnexa-agents', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uid: customerUid, email: customerEmail, apiKey }),
+        });
+      } else {
+        const params = new URLSearchParams();
+        if (customerUid && customerUid !== 'local_user') params.set('uid', customerUid);
+        if (customerEmail) params.set('email', customerEmail);
+        response = await fetch(`/api/dialnexa-agents?${params.toString()}`);
+      }
+
+      const raw = await response.text().catch(() => '');
+      let data: { success?: boolean; error?: string; agents?: unknown[] } = {};
+      try {
+        data = raw ? (JSON.parse(raw) as typeof data) : {};
+      } catch {
+        data = { error: raw.slice(0, 200) || `Request failed (${response.status}).` };
+      }
+
+      if (!response.ok || !data.success) {
+        throw new Error(data.error || `Could not load DialNexa agents (HTTP ${response.status}).`);
+      }
+
+      const agents = Array.isArray(data.agents)
+        ? data.agents
+            .map((agent) => normalizeAgentPayload(agent))
+            .filter((agent): agent is DialnexaAgent => Boolean(agent))
+        : [];
+
+      if (agentListRequestRef.current !== requestId) return;
+      setCallAgents(agents);
+
+      if (!agents.length) {
+        if (!silent) {
+          onToast?.(
+            'info',
+            'No agents returned',
+            'DialNexa did not return any agents for this key. Check the workspace and try again.'
+          );
+        }
+      }
+    } catch (error) {
+      if (agentListRequestRef.current !== requestId) return;
+      if (!silent) {
+        onToast?.(
+          'warning',
+          'Could not load agents',
+          error instanceof Error ? error.message : 'Check the DialNexa key and try again.'
+        );
+      }
+    } finally {
+      if (agentListRequestRef.current === requestId) {
+        setIsLoadingAgents(false);
+      }
+    }
+  };
+
+  const handleOpenAgent = async (agent: DialnexaAgent) => {
+    const keyField = activeChannel.fields.find((field) => field.key === 'apiKey');
+    const apiKey = keyField ? getFieldValue(keyField).trim() : '';
+
+    if (!apiKey && !callKeyHint) {
+      onToast?.(
+        'warning',
+        'DialNexa key needed',
+        'Enter your DialNexa API key above, then open an agent.'
+      );
+      return;
+    }
+
+    // Clicking the open agent again collapses the detail panel.
+    if (selectedAgentId === agent.id && agentDetail && !isLoadingAgentDetail) {
+      setSelectedAgentId('');
+      setAgentDetail(null);
+      return;
+    }
+
+    const requestId = agentDetailRequestRef.current + 1;
+    agentDetailRequestRef.current = requestId;
+    setSelectedAgentId(agent.id);
+    setAgentDetail(null);
+    setIsLoadingAgentDetail(true);
+    persistCallAgent(agent);
+
+    try {
+      let response: Response;
+      if (apiKey) {
+        response = await fetch('/api/dialnexa-agents', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            uid: customerUid,
+            email: customerEmail,
+            apiKey,
+            id: agent.id,
+          }),
+        });
+      } else {
+        const params = new URLSearchParams();
+        if (customerUid && customerUid !== 'local_user') params.set('uid', customerUid);
+        if (customerEmail) params.set('email', customerEmail);
+        params.set('id', agent.id);
+        response = await fetch(`/api/dialnexa-agents?${params.toString()}`);
+      }
+
+      const raw = await response.text().catch(() => '');
+      let data: { success?: boolean; error?: string; agent?: unknown } = {};
+      try {
+        data = raw ? (JSON.parse(raw) as typeof data) : {};
+      } catch {
+        data = { error: raw.slice(0, 200) || `Request failed (${response.status}).` };
+      }
+
+      if (!response.ok || !data.success) {
+        throw new Error(
+          data.error || `Could not load that agent's details (HTTP ${response.status}).`
+        );
+      }
+
+      const detail = normalizeAgentDetailPayload(data.agent);
+      if (!detail) {
+        throw new Error('DialNexa did not return any details for that agent.');
+      }
+
+      if (agentDetailRequestRef.current !== requestId) return;
+      setAgentDetail(detail);
+      persistCallAgent({
+        ...agent,
+        name: detail.name || agent.name,
+        versionNumber: detail.versionNumber || agent.versionNumber,
+        voiceId: detail.voiceId || agent.voiceId,
+      });
+    } catch (error) {
+      if (agentDetailRequestRef.current !== requestId) return;
+      setSelectedAgentId('');
+      setAgentDetail(null);
+      onToast?.(
+        'warning',
+        'Could not load agent',
+        error instanceof Error ? error.message : 'Check the DialNexa key and try again.'
+      );
+    } finally {
+      if (agentDetailRequestRef.current === requestId) {
+        setIsLoadingAgentDetail(false);
+      }
     }
   };
 
@@ -1009,6 +1465,29 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     const timer = window.setTimeout(() => {
       lastCheckedCallKeyRef.current = key;
       void checkOwnedNumbers(enteredCallKey, { silent: true });
+    }, enteredCallKey ? 900 : 0);
+
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId, enteredCallKey, callKeyHint]);
+
+  // Agents are read-only, so load them automatically as soon as a usable key is
+  // present instead of making the user press "Load agents".
+  useEffect(() => {
+    if (activeId !== 'call') return;
+
+    const key = enteredCallKey || (callKeyHint ? '__saved__' : '');
+    if (!key) {
+      lastFetchedAgentsKeyRef.current = '';
+      return;
+    }
+
+    const ready = Boolean(callKeyHint) || enteredCallKey.length >= 16;
+    if (!ready || lastFetchedAgentsKeyRef.current === key) return;
+
+    const timer = window.setTimeout(() => {
+      lastFetchedAgentsKeyRef.current = key;
+      void handleLoadAgents({ silent: true });
     }, enteredCallKey ? 900 : 0);
 
     return () => window.clearTimeout(timer);
@@ -1159,6 +1638,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       }
       // A freshly bought number becomes the calling number for the next step.
       setCallPhoneNumber(String(data.phoneNumber || option.phoneNumber));
+      setShowNumberPicker(false);
       setCallPhoneOptions((current) =>
         current.filter((number) => number.phoneNumber !== option.phoneNumber)
       );
@@ -1221,13 +1701,19 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     setCallPhoneOptions([]);
     setOwnedNumbersChecked(false);
     setPhoneKycRequired(false);
+    resetAgentBrowser();
+    clearCallAgentSelection();
+    setSavedCallAgentId('');
+    setShowNumberPicker(false);
+    setShowVoicePicker(false);
     lastCheckedCallKeyRef.current = '';
+    lastFetchedAgentsKeyRef.current = '';
 
     const next: ChannelSetupState = {
       ...setup,
       values: {
         ...setup.values,
-        call: { ...(setup.values.call || {}), apiKey: '' },
+        call: { ...stripCallAgentValues(setup.values.call || {}), apiKey: '' },
       },
       connected: setup.connected.filter((id) => id !== 'call'),
     };
@@ -1269,6 +1755,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const chooseCallPhoneNumber = (number: string) => {
     const value = String(number || '').trim();
     setCallPhoneNumber(value);
+    setShowNumberPicker(false);
     setSetup((prev) => ({
       ...prev,
       values: {
@@ -1278,14 +1765,22 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     }));
   };
 
+  /** Finalize a voice and retract the catalogue to its summary. */
+  const chooseCallVoice = (voice: DialnexaVoice) => {
+    setCallVoice(voice);
+    setShowVoicePicker(false);
+  };
+
   const handleFieldChange = (field: ChannelField, value: string) => {
     if (activeChannel.id === 'call' && field.key === 'apiKey') {
       stopVoicePreview();
       setVoicePreviewNote('');
       setCallVoices([]);
       setCallPhoneOptions([]);
+      resetAgentBrowser();
       // A new key may belong to a different workspace, so drop any fetched
       // selection. Clearing the field falls back to the saved voice.
+      clearCallAgentSelection();
       setCallVoice(value.trim() ? null : savedCallVoice);
     }
 
@@ -1346,6 +1841,13 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       acc[field.key] = getFieldValue(field).trim();
       return acc;
     }, {});
+
+    if (activeChannel.id === 'call' && callAgentId) {
+      normalizedValues.agentId = callAgentId;
+      normalizedValues.agentName = callAgentName;
+      normalizedValues.agentVersion = callAgentVersion;
+      normalizedValues.agentVoiceId = callAgentVoiceId;
+    }
 
     if (activeChannel.id === 'ai') {
       const fieldByKey = (key: string) => activeChannel.fields.find((field) => field.key === key);
@@ -1441,21 +1943,111 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       }
 
       normalizedValues.phoneNumber = phoneNumber;
+
+      const agentVersionText = String(callAgentVersion || '').trim();
+      const agentVersionNumber = Number(agentVersionText);
+      const agentVoiceTarget = String(callVoice.id || '').trim();
+      const agentVoiceNeedsUpdate =
+        Boolean(callAgentId) &&
+        Boolean(agentVoiceTarget) &&
+        agentVersionText !== '' &&
+        Number.isInteger(agentVersionNumber) &&
+        agentVersionNumber >= 0 &&
+        agentVoiceTarget !== callAgentVoiceId;
+      const agentLabel = callAgentName || callAgentId;
+
+      // DialNexa keeps phone numbers outside an agent version, so only the
+      // chosen voice is patched onto the agent's current draft.
+      const syncAgentVoice = async (): Promise<{ updated: boolean; warning?: string }> => {
+        if (!agentVoiceNeedsUpdate) return { updated: false };
+
+        try {
+          const response = await fetch('/api/dialnexa-agents', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              uid: customerUid,
+              email: customerEmail,
+              apiKey,
+              id: callAgentId,
+              version_number: agentVersionNumber,
+              voice_id: agentVoiceTarget,
+            }),
+          });
+          const raw = await response.text().catch(() => '');
+          let data: { success?: boolean; error?: string } = {};
+          try {
+            data = raw ? (JSON.parse(raw) as typeof data) : {};
+          } catch {
+            data = { error: raw.slice(0, 200) || `Request failed (${response.status}).` };
+          }
+          if (!response.ok || !data.success) {
+            throw new Error(
+              data.error || `Could not update the agent voice (HTTP ${response.status}).`
+            );
+          }
+
+          setCallAgentVoiceId(agentVoiceTarget);
+          normalizedValues.agentVoiceId = agentVoiceTarget;
+
+          const voicePatch = {
+            voice: callVoice.name,
+            voiceId: agentVoiceTarget,
+            voiceProvider: callVoice.provider,
+            voiceGender: callVoice.gender,
+            voiceAccent: callVoice.accent,
+            voicePreviewUrl: callVoice.previewUrl,
+          };
+          setCallAgents((current) =>
+            current.map((entry) => (entry.id === callAgentId ? { ...entry, ...voicePatch } : entry))
+          );
+          setAgentDetail((current) =>
+            current && current.id === callAgentId ? { ...current, ...voicePatch } : current
+          );
+
+          return { updated: true };
+        } catch (error) {
+          return {
+            updated: false,
+            warning:
+              error instanceof Error ? error.message : 'Could not update the agent voice.',
+          };
+        }
+      };
+
       const savedNumber = String(setup.values.call?.phoneNumber || '').trim();
+      const selectedAgent = String(callAgentId || '').trim();
       const unchanged =
         !apiKey &&
         Boolean(callKeyHint) &&
         Boolean(savedCallVoice) &&
         savedCallVoice?.id === callVoice.id &&
-        savedNumber === phoneNumber;
+        savedNumber === phoneNumber &&
+        savedCallAgentId === selectedAgent;
 
       if (unchanged && isConnected) {
         normalizedValues.apiKey = '';
-        onToast?.(
-          'info',
-          'Voice Calls already connected',
-          `${callVoice.name} is already the finalized calling voice for ${phoneNumber}.`
-        );
+        setIsSavingCall(true);
+        try {
+          const sync = await syncAgentVoice();
+          if (sync.warning) {
+            onToast?.('warning', 'Agent voice not updated', sync.warning);
+          } else if (sync.updated) {
+            onToast?.(
+              'success',
+              'Agent voice updated',
+              `${agentLabel} now uses ${callVoice.name}.`
+            );
+          } else {
+            onToast?.(
+              'info',
+              'Voice Calls already connected',
+              `${callVoice.name} is already the finalized calling voice for ${phoneNumber}.`
+            );
+          }
+        } finally {
+          setIsSavingCall(false);
+        }
       } else {
         setIsSavingCall(true);
         try {
@@ -1468,6 +2060,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
               apiKey,
               phoneNumber,
               voice: callVoice,
+              agentId: callAgentId,
             }),
           });
           const raw = await response.text().catch(() => '');
@@ -1476,7 +2069,9 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
             error?: string;
             keyHint?: string;
             voice?: DialnexaVoice;
+            agentId?: string;
             webhookSent?: boolean;
+            webhookSkipped?: boolean;
             webhookError?: string;
           } = {};
           try {
@@ -1493,9 +2088,12 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
           // The browser never keeps the plaintext DialNexa key.
           normalizedValues.apiKey = '';
           setCallKeyHint(data.keyHint || callKeyHint);
+          setSavedCallAgentId(String(data.agentId || callAgentId || '').trim());
           const finalizedVoice = normalizeVoicePayload(data.voice) || callVoice;
           setCallVoice(finalizedVoice);
           setSavedCallVoice(finalizedVoice);
+          setShowVoicePicker(false);
+          setShowNumberPicker(false);
           setCallVoices((current) =>
             current.some((voice) => voice.id === finalizedVoice.id)
               ? current
@@ -1504,12 +2102,48 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
           stopVoicePreview();
           setVoicePreviewNote('');
 
-          if (data.webhookSent === false) {
+          const sync = await syncAgentVoice();
+
+          if (data.webhookSkipped) {
+            if (sync.warning) {
+              onToast?.(
+                'warning',
+                'Voice Calls updated, agent not updated',
+                `${finalizedVoice.name} will call from ${phoneNumber}. ${sync.warning}`
+              );
+            } else if (sync.updated) {
+              onToast?.(
+                'success',
+                'Voice Calls updated',
+                `${finalizedVoice.name} will call from ${phoneNumber}, and ${agentLabel}'s voice was updated.`
+              );
+            } else {
+              onToast?.(
+                'success',
+                'Voice Calls updated',
+                `${finalizedVoice.name} will call from ${phoneNumber}.`
+              );
+            }
+          } else if (data.webhookSent === false) {
             onToast?.(
               'warning',
               'Voice finalized, webhook not reached',
-              data.webhookError ||
+              `${sync.warning ? `${sync.warning} ` : ''}${
+                data.webhookError ||
                 'The key and voice are saved on your account but the calling workflow was not notified.'
+              }`
+            );
+          } else if (sync.warning) {
+            onToast?.(
+              'warning',
+              'Voice Calls connected, agent not updated',
+              `${finalizedVoice.name} will call from ${phoneNumber}. ${sync.warning}`
+            );
+          } else if (sync.updated) {
+            onToast?.(
+              'success',
+              `${activeChannel.name} connected`,
+              `${finalizedVoice.name} will call from ${phoneNumber}, and ${agentLabel}'s voice was updated.`
             );
           } else {
             onToast?.(
@@ -1586,13 +2220,23 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       setCallVoiceQuery('');
       setOwnedNumbersChecked(false);
       setPhoneKycRequired(false);
+      resetAgentBrowser();
+      clearCallAgentSelection();
+      setSavedCallAgentId('');
+      setShowNumberPicker(false);
+      setShowVoicePicker(false);
       lastCheckedCallKeyRef.current = '';
+      lastFetchedAgentsKeyRef.current = '';
       stopVoicePreview();
       setVoicePreviewNote('');
     }
 
     const next: ChannelSetupState = {
       ...setup,
+      values:
+        activeChannel.id === 'call'
+          ? { ...setup.values, call: stripCallAgentValues(setup.values.call || {}) }
+          : setup.values,
       connected: setup.connected.filter((id) => id !== activeChannel.id),
     };
     setSetup(next);
@@ -1966,17 +2610,25 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                   <div>
                     <span className="flex items-center gap-1.5 text-[11px] font-bold text-zinc-800 dark:text-zinc-200">
                       <PhoneCall className="h-3.5 w-3.5 text-indigo-500" />
-                      {callPhoneNumbers.length ? 'Your DialNexa numbers' : 'Get a new number'}
+                      {callPhoneNumbers.length
+                        ? showNumberPicker
+                          ? 'Choose your number'
+                          : 'Calling number'
+                        : 'Get a new number'}
                     </span>
                     <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
                       {callPhoneNumbers.length
-                        ? 'These numbers are already on your DialNexa workspace and ready for calls. You can still add another number below.'
+                        ? showNumberPicker
+                          ? 'These numbers are already on your DialNexa workspace and ready for calls. You can still add another number below.'
+                          : 'This is the number outbound calls will use. Change it any time.'
                         : isCheckingOwnedNumbers
                           ? 'Checking your DialNexa workspace for an existing number…'
                           : 'No outbound number is on your DialNexa workspace yet. Search live inventory and buy one to start calls.'}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {(!callPhoneNumbers.length || showNumberPicker) && (
+                      <>
                     <button
                       type="button"
                       onClick={() => {
@@ -2009,9 +2661,34 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                           ? 'Search again'
                           : 'Search numbers'}
                     </button>
+                      </>
+                    )}
                   </div>
                 </div>
 
+                {callPhoneNumbers.length > 0 && selectedCallNumber && !showNumberPicker && (
+                  <div className="mt-2.5 flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-[11px] text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-300">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-mono font-semibold">
+                        {selectedCallNumber}
+                      </span>
+                      <span className="text-[10px] text-emerald-600/80 dark:text-emerald-400/80">
+                        Calling number finalized
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowNumberPicker(true)}
+                      className="shrink-0 cursor-pointer rounded-md border border-emerald-300 bg-white px-2 py-1 text-[10px] font-semibold text-emerald-700 transition-colors hover:bg-emerald-50 dark:border-emerald-800 dark:bg-zinc-900 dark:text-emerald-300 dark:hover:bg-emerald-950/60"
+                    >
+                      Change
+                    </button>
+                  </div>
+                )}
+
+                {(!callPhoneNumbers.length || showNumberPicker) && (
+                  <>
                 <div className="mt-2.5 grid grid-cols-2 gap-1.5 sm:grid-cols-[minmax(0,7rem)_minmax(0,7rem)_minmax(0,1fr)]">
                   <CustomSelect
                     ariaLabel="Phone number country"
@@ -2157,6 +2834,8 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                         : 'Add your DialNexa API key above. We will check your workspace for an existing number first.'}
                   </p>
                 )}
+                  </>
+                )}
               </div>
             )}
 
@@ -2172,9 +2851,12 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                       Calling voice
                     </span>
                     <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
-                      Audition voices, then finalize one. The selected number, voice, key and account details are sent to the calling workflow only when you save.
+                      {callVoice && !showVoicePicker
+                        ? 'This is the voice outbound calls will use. Change it any time.'
+                        : 'Audition voices, then finalize one. The selected number, voice, key and account details are sent to the calling workflow only when you save.'}
                     </p>
                   </div>
+                  {(!callVoice || showVoicePicker) && (
                   <button
                     type="button"
                     onClick={handleLoadVoices}
@@ -2188,20 +2870,46 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                     )}
                     {isLoadingVoices ? 'Loading…' : callVoices.length ? 'Reload voices' : 'Load voices'}
                   </button>
+                  )}
                 </div>
 
                 {callVoice && (
                   <div className="mt-2.5 flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-[11px] text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-300">
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                    <span>
+                    <span className="min-w-0 flex-1 truncate">
                       Selected voice: <strong>{callVoice.name}</strong>
                       {callVoice.provider ? ` · ${callVoice.provider}` : ''}
                       {callVoice.accent ? ` · ${callVoice.accent}` : ''}
                     </span>
+                    {!showVoicePicker && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowVoicePicker(true);
+                          // Opening the picker fetches the latest catalogue so a
+                          // saved voice can be swapped without a second click.
+                          if (!isLoadingVoices) void handleLoadVoices();
+                        }}
+                        className="shrink-0 cursor-pointer rounded-md border border-emerald-300 bg-white px-2 py-1 text-[10px] font-semibold text-emerald-700 transition-colors hover:bg-emerald-50 dark:border-emerald-800 dark:bg-zinc-900 dark:text-emerald-300 dark:hover:bg-emerald-950/60"
+                      >
+                        Change
+                      </button>
+                    )}
                   </div>
                 )}
 
-                {callVoices.length > 0 && (
+                {callVoice && callAgentId && !showVoicePicker && (
+                  <p className="mt-1.5 flex items-start gap-1.5 text-[10px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                    <Bot className="mt-0.5 h-3 w-3 shrink-0 text-indigo-500" />
+                    <span>
+                      {callVoice.id === callAgentVoiceId
+                        ? `This voice already matches ${callAgentName || callAgentId}.`
+                        : `Saving updates ${callAgentName || callAgentId}'s voice to ${callVoice.name}.`}
+                    </span>
+                  </p>
+                )}
+
+                {(!callVoice || showVoicePicker) && callVoices.length > 0 && (
                   <>
                     <div className="relative mt-2.5">
                       <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
@@ -2244,7 +2952,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
 
                               <button
                                 type="button"
-                                onClick={() => setCallVoice(voice)}
+                                onClick={() => chooseCallVoice(voice)}
                                 className="min-w-0 flex-1 cursor-pointer text-left"
                               >
                                 <span className="flex items-center gap-1.5">
@@ -2263,7 +2971,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
 
                               <button
                                 type="button"
-                                onClick={() => setCallVoice(voice)}
+                                onClick={() => chooseCallVoice(voice)}
                                 className={`shrink-0 cursor-pointer rounded-md px-2 py-1 text-[10px] font-semibold transition-colors ${
                                   selected
                                     ? 'bg-indigo-600 text-white'
@@ -2294,6 +3002,272 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                       : callKeyHint
                         ? 'Using your saved key. Load voices to audition and change the calling voice.'
                         : 'Enter your DialNexa API key above, then load voices to audition them.'}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {activeChannel.id === 'call' && hasCallKey && (
+              <div className="mt-4 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3.5 dark:border-indigo-900/50 dark:bg-indigo-950/20">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="flex items-center gap-1.5 text-[11px] font-bold text-zinc-800 dark:text-zinc-200">
+                      <Bot className="h-3.5 w-3.5 text-indigo-500" />
+                      AI agents
+                    </span>
+                    <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
+                      Browse the agents in your DialNexa workspace. Click an agent to load its
+                      configuration.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleLoadAgents()}
+                    disabled={isLoadingAgents}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
+                  >
+                    {isLoadingAgents ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    )}
+                    {isLoadingAgents
+                      ? 'Loading…'
+                      : callAgents.length
+                        ? 'Reload agents'
+                        : 'Load agents'}
+                  </button>
+                </div>
+
+                {callAgents.length > 0 && (
+                  <>
+                    <div className="relative mt-2.5">
+                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+                      <input
+                        type="search"
+                        value={callAgentQuery}
+                        onChange={(event) => setCallAgentQuery(event.target.value)}
+                        placeholder="Search agents by name, pipeline or status"
+                        className="w-full rounded-lg border border-zinc-200 bg-white py-1.5 pl-8 pr-3 text-[11px] text-zinc-900 outline-none transition-colors placeholder:text-zinc-400 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 dark:border-zinc-800 dark:bg-zinc-900 dark:text-white dark:placeholder:text-zinc-600"
+                      />
+                    </div>
+
+                    <div className="mt-2 max-h-64 space-y-1.5 overflow-y-auto pr-1">
+                      {filteredCallAgents.length === 0 ? (
+                        <p className="rounded-lg bg-zinc-100 px-2.5 py-3 text-center text-[11px] text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400">
+                          No agents match “{callAgentQuery}”.
+                        </p>
+                      ) : (
+                        filteredCallAgents.map((agent) => {
+                          const selected = selectedAgentId === agent.id;
+                          const inUse = callAgentId === agent.id;
+                          const statusLabel =
+                            agent.published === true
+                              ? 'Live'
+                              : agent.published === false
+                                ? 'Draft'
+                                : agent.status || '';
+                          const meta = [
+                            agent.pipeline,
+                            agent.agentType ? agent.agentType.replace(/_/g, ' ') : '',
+                            agent.versionNumber ? `v${agent.versionNumber}` : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ');
+                          const detailVoiceSub = [
+                            agentDetail?.voiceProvider,
+                            agentDetail?.voiceGender,
+                            agentDetail?.voiceAccent,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ');
+
+                          return (
+                            <div
+                              key={agent.id}
+                              className={`overflow-hidden rounded-xl border transition-colors ${
+                                selected
+                                  ? 'border-indigo-300 bg-indigo-50/70 dark:border-indigo-700 dark:bg-indigo-950/40'
+                                  : inUse
+                                    ? 'border-indigo-300 bg-indigo-50/40 ring-1 ring-indigo-400/50 dark:border-indigo-700 dark:bg-indigo-950/30 dark:ring-indigo-700/60'
+                                    : 'border-zinc-200 bg-white hover:border-indigo-200 dark:border-zinc-800 dark:bg-zinc-900/60 dark:hover:border-indigo-900'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => handleOpenAgent(agent)}
+                                className="flex w-full cursor-pointer items-start gap-2.5 px-2.5 py-2.5 text-left"
+                                aria-expanded={selected}
+                              >
+                                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 text-[11px] font-bold text-white shadow-sm shadow-indigo-500/30">
+                                  {agentInitials(agent.name)}
+                                </span>
+
+                                <span className="min-w-0 flex-1">
+                                  <span className="flex items-center gap-1.5">
+                                    <span className="truncate text-[11px] font-semibold text-zinc-900 dark:text-white">
+                                      {agent.name}
+                                    </span>
+                                    {statusLabel && (
+                                      <span
+                                        className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide ${agentStatusClass(
+                                          agent.published,
+                                          agent.status
+                                        )}`}
+                                      >
+                                        {statusLabel}
+                                      </span>
+                                    )}
+                                    {inUse && (
+                                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-indigo-300 bg-indigo-100 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-indigo-700 dark:border-indigo-600 dark:bg-indigo-950/70 dark:text-indigo-200">
+                                        <CheckCircle2 className="h-2.5 w-2.5" />
+                                        In use
+                                      </span>
+                                    )}
+                                  </span>
+
+                                  <span className="mt-0.5 block truncate text-[10px] text-zinc-500 dark:text-zinc-400">
+                                    {meta || agent.description || 'DialNexa agent'}
+                                  </span>
+
+                                  {(agent.voice || agent.language || agent.llm) && (
+                                    <span className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[9px] text-zinc-500 dark:text-zinc-400">
+                                      {agent.voice && (
+                                        <span className="inline-flex items-center gap-1">
+                                          <Mic className="h-2.5 w-2.5 text-indigo-500" />
+                                          {agent.voice}
+                                        </span>
+                                      )}
+                                      {agent.language && (
+                                        <span className="inline-flex items-center gap-1">
+                                          <Globe className="h-2.5 w-2.5 text-indigo-500" />
+                                          {agent.language}
+                                        </span>
+                                      )}
+                                      {agent.llm && (
+                                        <span className="inline-flex items-center gap-1">
+                                          <Cpu className="h-2.5 w-2.5 text-indigo-500" />
+                                          {agent.llm}
+                                        </span>
+                                      )}
+                                    </span>
+                                  )}
+                                </span>
+
+                                {isLoadingAgentDetail && selected ? (
+                                  <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-indigo-500" />
+                                ) : (
+                                  <ChevronRight
+                                    className={`mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-400 transition-transform ${
+                                      selected ? 'rotate-90' : ''
+                                    }`}
+                                  />
+                                )}
+                              </button>
+
+                              {selected && agentDetail && (
+                                <div className="border-t border-indigo-200/70 bg-white/50 px-3 py-3 dark:border-indigo-900/60 dark:bg-zinc-950/30">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[9px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                                      Agent configuration
+                                    </span>
+                                    <span className="truncate font-mono text-[9px] text-zinc-400 dark:text-zinc-500">
+                                      {agentDetail.id}
+                                    </span>
+                                  </div>
+
+                                  {callAgentId === agentDetail.id && (
+                                    <p className="mt-2 flex items-start gap-1.5 rounded-lg bg-indigo-50 px-2 py-1.5 text-[10px] leading-relaxed text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">
+                                      <PhoneCall className="mt-0.5 h-3 w-3 shrink-0" />
+                                      <span>
+                                        Selected for calls. Finalizing Voice Calls updates this
+                                        agent's voice to the one you choose.
+                                      </span>
+                                    </p>
+                                  )}
+
+                                  <div className="mt-2 grid gap-1.5 sm:grid-cols-2">
+                                    <AgentFact
+                                      label="Voice"
+                                      value={agentDetail.voice}
+                                      sub={detailVoiceSub}
+                                    />
+                                    <AgentFact
+                                      label="Language"
+                                      value={agentDetail.language}
+                                      sub={agentDetail.languageCode}
+                                    />
+                                    <AgentFact
+                                      label="Model"
+                                      value={agentDetail.llm}
+                                      sub={agentDetail.llmProvider}
+                                    />
+                                    <AgentFact
+                                      label="Pipeline"
+                                      value={agentDetail.pipeline}
+                                      sub={
+                                        agentDetail.agentType
+                                          ? agentDetail.agentType.replace(/_/g, ' ')
+                                          : undefined
+                                      }
+                                    />
+                                  </div>
+
+                                  {agentDetail.description && (
+                                    <p className="mt-2 text-[10px] leading-relaxed text-zinc-600 dark:text-zinc-400">
+                                      {agentDetail.description}
+                                    </p>
+                                  )}
+
+                                  {agentDetail.systemPrompt && (
+                                    <div className="mt-2">
+                                      <div className="text-[9px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                                        System prompt
+                                      </div>
+                                      <p className="mt-1 max-h-28 overflow-y-auto whitespace-pre-wrap rounded-lg border border-zinc-200 bg-white px-2.5 py-2 text-[10px] leading-relaxed text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300">
+                                        {agentDetail.systemPrompt}
+                                      </p>
+                                    </div>
+                                  )}
+
+                                  {agentDetail.welcomeMessage && (
+                                    <div className="mt-2">
+                                      <div className="text-[9px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                                        Welcome message
+                                      </div>
+                                      <p className="mt-1 whitespace-pre-wrap rounded-lg border border-zinc-200 bg-white px-2.5 py-2 text-[10px] leading-relaxed text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300">
+                                        {agentDetail.welcomeMessage}
+                                      </p>
+                                    </div>
+                                  )}
+
+                                  {!agentDetail.voice &&
+                                    !agentDetail.language &&
+                                    !agentDetail.llm &&
+                                    !agentDetail.description &&
+                                    !agentDetail.systemPrompt &&
+                                    !agentDetail.welcomeMessage && (
+                                      <p className="mt-2 text-[10px] text-zinc-500 dark:text-zinc-400">
+                                        This agent has no extra configuration fields.
+                                      </p>
+                                    )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {!callAgents.length && !isLoadingAgents && (
+                  <p className="mt-2 text-[10px] text-zinc-500 dark:text-zinc-400">
+                    {enteredCallKey
+                      ? 'Agents load automatically once the key is valid.'
+                      : callKeyHint
+                        ? 'Using your saved key. Agents load automatically.'
+                        : 'Enter your DialNexa API key above to load your agents.'}
                   </p>
                 )}
               </div>

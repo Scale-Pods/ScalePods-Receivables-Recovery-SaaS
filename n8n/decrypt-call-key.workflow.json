@@ -1,0 +1,87 @@
+{
+  "name": "Decrypt ScalePods call key",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "8b1d0f7a-2c4e-4a9b-b6d3-5e7f9a0c1d2e",
+      "name": "When clicking 'Execute workflow'",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "b2e4c6a8-1d3f-4b5a-8c7e-9f0a1b2c3d4e",
+              "name": "call_key",
+              "value": "enc:v1:PASTE_YOUR_ENCRYPTED_CALL_KEY_HERE",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "d4a6e8c0-3f5b-4d7c-8e9a-1b2c3d4e5f60",
+      "name": "Encrypted call key",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const out = [];\nconst cfg = (name) => {\n  try {\n    return (\n      (typeof $vars !== 'undefined' && $vars && $vars[name]) ||\n      (typeof $env !== 'undefined' && $env && $env[name]) ||\n      ''\n    );\n  } catch (error) {\n    return '';\n  }\n};\n\nfor (const item of $input.all()) {\n  const j = item.json || {};\n  const enc = String(j.call_key || j.callKey || j.encrypted_key || j.encrypted || j.value || '').trim();\n  const secret = String(j.ai_secret || cfg('AI_CREDENTIALS_SECRET') || '').trim();\n\n  if (!enc) {\n    out.push({ json: { ...j, error: 'Missing call_key.' } });\n    continue;\n  }\n  if (!enc.startsWith('enc:v1:')) {\n    out.push({ json: { ...j, call_key: enc, api_key: enc, decrypted: true, error: '' } });\n    continue;\n  }\n  if (!secret) {\n    out.push({ json: { ...j, error: 'Missing AI_CREDENTIALS_SECRET. Set it as an n8n Variable or pass ai_secret on the item.' } });\n    continue;\n  }\n\n  try {\n    const b64 = (value) => Uint8Array.from(atob(value), (c) => c.charCodeAt(0));\n    const [iv, tag, data] = enc.slice(7).split(':').map(b64);\n    const ciphertext = new Uint8Array(data.length + tag.length);\n    ciphertext.set(data, 0);\n    ciphertext.set(tag, data.length);\n    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(secret));\n    const key = await crypto.subtle.importKey('raw', hash, { name: 'AES-GCM' }, false, ['decrypt']);\n    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv, tagLength: 128 }, key, ciphertext);\n    const value = new TextDecoder().decode(plain);\n    out.push({ json: { ...j, call_key: value, api_key: value, decrypted: true, error: '' } });\n  } catch (error) {\n    out.push({ json: { ...j, call_key: '', api_key: '', decrypted: false, error: 'Decrypt failed. Check AI_CREDENTIALS_SECRET. ' + (error && error.message ? error.message : String(error)) } });\n  }\n}\n\nreturn out;"
+      },
+      "id": "e5b7f9d1-4a6c-4e8d-9f0b-2c3d4e5f6a71",
+      "name": "Decrypt call key",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When clicking 'Execute workflow'": {
+      "main": [
+        [
+          {
+            "node": "Encrypted call key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Encrypted call key": {
+      "main": [
+        [
+          {
+            "node": "Decrypt call key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

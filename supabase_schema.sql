@@ -36,6 +36,7 @@ create table if not exists public."Credentials" (
   ai_key text,
   call_key text,
   call_voice jsonb,
+  "Call_AgentId" text,
   password_changed_at timestamptz
 );
 
@@ -60,12 +61,16 @@ comment on column public."Credentials".ai_key is
 -- call_key is the DialNexa API key used by the Voice Calls channel, encrypted
 -- with AES-256-GCM by the server (AI_CREDENTIALS_SECRET). call_voice stores the
 -- finalized voice ({ id, name, provider, gender, accent, previewUrl }).
+-- "Call_AgentId" stores the DialNexa agent whose voice is updated on finalize.
 alter table public."Credentials" add column if not exists call_key text;
 alter table public."Credentials" add column if not exists call_voice jsonb;
+alter table public."Credentials" add column if not exists "Call_AgentId" text;
 comment on column public."Credentials".call_key is
   'AES-256-GCM encrypted DialNexa API key (enc:v1:iv:tag:ciphertext). Never expose to the browser.';
 comment on column public."Credentials".call_voice is
   'Finalized DialNexa voice for the Voice Calls channel, as JSON. Never contains the API key.';
+comment on column public."Credentials"."Call_AgentId" is
+  'DialNexa agent selected for the Voice Calls channel. Its draft voice is updated on finalize.';
 
 -- ==============================================================================
 -- 2. Domain Seat Quota & Subdomain Abuse Prevention Trigger

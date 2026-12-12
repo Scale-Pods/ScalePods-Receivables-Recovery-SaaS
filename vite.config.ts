@@ -9,6 +9,7 @@ import aiCredentialsHandler from './api/ai-credentials.js'
 import callCredentialsHandler from './api/call-credentials.js'
 import dialnexaVoicesHandler from './api/dialnexa-voices.js'
 import dialnexaPhoneNumbersHandler from './api/dialnexa-phone-numbers.js'
+import dialnexaAgentsHandler from './api/dialnexa-agents.js'
 import chatImageHandler from './api/chat-image.js'
 import forgotPasswordHandler from './api/forgot-password.js'
 import resetPasswordHandler from './api/reset-password.js'
@@ -247,6 +248,22 @@ function dialnexaPhoneNumbersPlugin(env: Record<string, string>): Plugin {
   }
 }
 
+function dialnexaAgentsPlugin(env: Record<string, string>): Plugin {
+  return {
+    name: 'dialnexa-agents-dev-middleware',
+    configureServer(server) {
+      server.middlewares.use('/api/dialnexa-agents', async (req, res) => {
+        await dialnexaAgentsHandler(req, res, env)
+      })
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use('/api/dialnexa-agents', async (req, res) => {
+        await dialnexaAgentsHandler(req, res, env)
+      })
+    },
+  }
+}
+
 function chatImagePlugin(): Plugin {
   return {
     name: 'chat-image-dev-middleware',
@@ -316,7 +333,7 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
 
   return {
-    plugins: [react(), googleTokenExchangePlugin(env), planLimitsPlugin(env), passwordResetPlugin(env), aiChatPlugin(env), aiCredentialsPlugin(env), callCredentialsPlugin(env), dialnexaVoicesPlugin(env), dialnexaPhoneNumbersPlugin(env), chatImagePlugin(), exchangeRatesPlugin(env), invoiceWorkflowPlugin(env)],
+    plugins: [react(), googleTokenExchangePlugin(env), planLimitsPlugin(env), passwordResetPlugin(env), aiChatPlugin(env), aiCredentialsPlugin(env), callCredentialsPlugin(env), dialnexaVoicesPlugin(env), dialnexaPhoneNumbersPlugin(env), dialnexaAgentsPlugin(env), chatImagePlugin(), exchangeRatesPlugin(env), invoiceWorkflowPlugin(env)],
     resolve: {
       alias: [
         // Keep generated/copied UI primitives at the requested root-level /components/ui path.

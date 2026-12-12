@@ -2,15 +2,17 @@
  * Per-account DialNexa key + voice for the Voice Calls channel.
  *
  * GET    /api/call-credentials?uid=...&email=...
- *        Returns whether a key is saved, a masked key hint, and the saved voice.
- * POST   /api/call-credentials  { uid, email, apiKey?, phoneNumber, voice }
+ *        Returns whether a key is saved, a masked key hint, the saved voice and
+ *        the selected DialNexa agent id.
+ * POST   /api/call-credentials  { uid, email, apiKey?, phoneNumber, voice, agentId? }
  *        Finalizes the channel: encrypts the key (or keeps the saved one) into
- *        Credentials.call_key, stores Credentials.call_voice, and forwards the
- *        user details + plaintext key + calling number + voice to the n8n call
- *        webhook.
+ *        Credentials.call_key, stores Credentials.call_voice and
+ *        Credentials."Call_AgentId", and updates the calling number. Only a new
+ *        setup is forwarded to the n8n call webhook; later voice/number/agent
+ *        updates are saved without re-notifying it.
  * DELETE /api/call-credentials  { uid, email, keyOnly? }
- *        Clears Credentials.call_key and Credentials.call_voice. With
- *        `keyOnly: true` only the key is cleared; the saved voice is kept.
+ *        Clears Credentials.call_key and Credentials."Call_AgentId". With
+ *        `keyOnly: true` the saved voice is kept; otherwise it is cleared too.
  */
 
 import {
@@ -121,6 +123,13 @@ export default async function handler(req, res, env = process.env) {
         payload.callPhoneNumber ??
         ''
     ).trim();
+    // Leave the property undefined when absent so an older client cannot wipe
+    // the stored agent; an explicit empty value clears the selection.
+    const agentId =
+      payload.agentId ??
+      payload.callAgentId ??
+      payload.agent_id ??
+      payload.call_agent_id;
 
     if (!uid && !email) {
       sendJson(res, 400, { success: false, error: 'uid or email is required.' });
@@ -139,7 +148,14 @@ export default async function handler(req, res, env = process.env) {
     }
 
     try {
-      const result = await saveCallCredentials(env, { uid, email, apiKey, phoneNumber, voice });
+      const result = await saveCallCredentials(env, {
+        uid,
+        email,
+        apiKey,
+        phoneNumber,
+        voice,
+        agentId,
+      });
       sendJson(res, 200, result);
     } catch (error) {
       errorResponse(res, error);

@@ -6,6 +6,7 @@ import {
   buildCallWebhookPayload,
   normalizeCallVoice,
   parseStoredCallVoice,
+  shouldNotifyCallWebhook,
 } from '../server/callCredentials.js';
 
 const FINAL_VOICE = {
@@ -27,6 +28,7 @@ test('call webhook payload carries the user details, plaintext key, number, and 
       Phone: '+919876543210',
       tier: 'growth',
       Call_PhNo: '+919876543210,+919812345678',
+      Call_AgentId: 'agent_GHGW0gfjSrKeDz',
     },
     { uid: '42', email: 'owner@example.com' },
     'dn_live_key_1234',
@@ -48,6 +50,7 @@ test('call webhook payload carries the user details, plaintext key, number, and 
   assert.equal(payload.phoneNumber, '+919812345678');
   assert.equal(payload.callingNumber, '+919812345678');
   assert.deepEqual(payload.phoneNumbers, ['+919876543210', '+919812345678']);
+  assert.equal(payload.agentId, 'agent_GHGW0gfjSrKeDz');
   assert.equal(payload.voiceId, 'voice_a81fccdc55954d');
   assert.equal(payload.voiceName, 'Meera');
   assert.equal(payload.voiceProvider, 'cartesia');
@@ -72,6 +75,7 @@ test('call webhook payload falls back to the request identity and stays flat', (
   assert.equal(payload.phoneNumber, '');
   assert.equal(payload.callingNumber, '');
   assert.deepEqual(payload.phoneNumbers, []);
+  assert.equal(payload.agentId, '');
   assert.equal(payload.voiceId, '');
   assert.equal(payload.voiceName, '');
   assert.equal(payload.voice, null);
@@ -117,5 +121,28 @@ test('the default webhook is the configured n8n endpoint', () => {
   assert.equal(
     DEFAULT_CALL_WEBHOOK_URL,
     'https://n8n.srv1711190.hstgr.cloud/webhook/3a576a52-34b9-424a-b768-42dac0b14b2a'
+  );
+});
+
+test('the n8n webhook runs only for a new setup or a changed key', () => {
+  assert.equal(
+    shouldNotifyCallWebhook({ hasStoredKey: false, hasStoredVoice: false }),
+    true
+  );
+  assert.equal(
+    shouldNotifyCallWebhook({ hasStoredKey: true, hasStoredVoice: false }),
+    true
+  );
+  assert.equal(
+    shouldNotifyCallWebhook({ hasStoredKey: false, hasStoredVoice: true }),
+    true
+  );
+  assert.equal(
+    shouldNotifyCallWebhook({ hasStoredKey: true, hasStoredVoice: true, keyChanged: true }),
+    true
+  );
+  assert.equal(
+    shouldNotifyCallWebhook({ hasStoredKey: true, hasStoredVoice: true }),
+    false
   );
 });

@@ -287,14 +287,19 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                 </h2>
                 <p>
                   ScalePods&rsquo; use and transfer to any other app of information received from Google APIs will adhere to the{' '}
-                  <span className="font-medium text-zinc-900 dark:text-white">
+                  <a
+                    href="https://developers.google.com/terms/api-services-user-data-policy"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-medium text-purple-600 dark:text-purple-400 hover:underline"
+                  >
                     Google API Services User Data Policy
-                  </span>
-                  , including the Limited Use requirements. The use of raw or derived user data received from Google Workspace APIs will adhere to the Google User Data Policy, including the Limited Use requirements.
+                  </a>
+                  , including the Limited Use requirements. The use of raw or derived user data received from Google Workspace APIs will adhere to the Google User Data Policy, including the Limited Use requirements, and will never be sold or used for advertising.
                 </p>
                 <ul className="list-disc pl-5 space-y-1.5">
                   <li>
-                    <strong>Purpose &amp; Minimization:</strong> ScalePods requests the narrowest scopes necessary: (1) <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">openid</code> and <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">https://www.googleapis.com/auth/userinfo.email</code> solely to authenticate you and identify your ScalePods account, and (2) <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">https://www.googleapis.com/auth/gmail.send</code> solely to dispatch recovery emails, reminders, payment links, and settlement communications explicitly initiated by your organization. ScalePods does not request Google Calendar, Drive, Contacts, or mailbox-reading scopes.
+                    <strong>Purpose &amp; Minimization:</strong> ScalePods requests the narrowest scopes necessary: (1) <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">openid</code>, <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">https://www.googleapis.com/auth/userinfo.email</code>, and <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">https://www.googleapis.com/auth/userinfo.profile</code> solely to authenticate you via Google Sign-In and populate your account name and profile avatar, and (2) <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">https://www.googleapis.com/auth/gmail.send</code> solely to dispatch recovery emails, reminders, payment links, and settlement communications explicitly initiated by your organization. ScalePods does not request Google Calendar, Drive, Contacts, or mailbox-reading scopes.
                   </li>
                   <li>
                     <strong>No Mailbox Reading or Harvesting:</strong> ScalePods does <strong>NOT</strong> access, read, search, index, store, or delete existing emails in your inbox or mailbox folders. The application only transmits outbound emails explicitly created or approved by your team.
@@ -406,7 +411,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                   8. Third-Party Services, AI Output &amp; No Professional Advice
                 </h2>
                 <p>
-                  The Service integrates third-party providers, including Google Gmail, WhatsApp Cloud API, DialNexa Voice AI, Razorpay, Supabase, n8n, and the BYOK AI provider you select. Their availability, terms, and data practices are outside our control, and we are not responsible for interruptions or actions of those providers. AI-generated extraction, risk scores, message drafts, and workflow suggestions may contain errors and do not constitute legal, financial, tax, or collection advice. You must review outputs before relying on them.
+                  The Service integrates third-party providers, including Google Sign-In and Google Gmail API, WhatsApp Cloud API, DialNexa Voice AI, Razorpay, Supabase, n8n, and the BYOK AI provider you select. Their availability, terms, and data practices are outside our control, and we are not responsible for interruptions or actions of those providers. When you choose Sign in with Google or connect a Google Workspace mailbox, you authorize ScalePods to verify your Google identity (<code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">openid</code>, <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">userinfo.email</code>, <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">userinfo.profile</code>) and transmit only the outbound recovery emails configured on your workspace (<code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">gmail.send</code>) in accordance with our Privacy Policy. AI-generated extraction, risk scores, message drafts, and workflow suggestions may contain errors and do not constitute legal, financial, tax, or collection advice. You must review outputs before relying on them.
                 </p>
               </section>
 

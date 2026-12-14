@@ -85,6 +85,7 @@ function getAllowedOrigins(req, env) {
     const origin = normalizeOrigin(value, proto);
     if (origin) allowed.add(origin);
   }
+  allowed.add('https://receivables.scalepods.tech');
 
   if (!isProductionEnv(env) && req?.headers?.host) {
     const proto = String(req?.headers?.['x-forwarded-proto'] || 'http').split(',')[0].trim();

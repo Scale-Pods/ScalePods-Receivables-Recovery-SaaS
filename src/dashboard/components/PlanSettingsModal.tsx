@@ -5,7 +5,6 @@ import {
 } from 'lucide-react';
 import { ChannelType, Invoice, PlanTier } from '../types/dashboard';
 import { QuotaUsage } from '../utils/quota';
-import { EmailIntegrationCard } from './EmailIntegrationCard';
 
 interface PlanSettingsModalProps {
   currentTier?: PlanTier;
@@ -26,7 +25,7 @@ export const PlanSettingsModal: React.FC<PlanSettingsModalProps> = ({
   customerUid = 'local_user',
   onToast,
 }) => {
-  const [activeTab, setActiveTab] = useState<'mailbox' | 'calling_hours' | 'safety'>('mailbox');
+  const [activeTab, setActiveTab] = useState<'calling_hours' | 'safety'>('calling_hours');
   const [optOutSearch, setOptOutSearch] = useState('');
 
   // Calling Hours State
@@ -84,7 +83,6 @@ export const PlanSettingsModal: React.FC<PlanSettingsModalProps> = ({
         {/* Modal Navigation Tabs */}
         <div className="flex border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-[#0A0B10] px-6 text-xs overflow-x-auto">
           {[
-            { id: 'mailbox', label: 'Connected Mailbox (Google Workspace)' },
             { id: 'calling_hours', label: 'Calling Hours (9am–7pm IST)' },
             { id: 'safety', label: 'Consent & Opt-Out Registry' },
           ].map((tab) => (
@@ -102,17 +100,7 @@ export const PlanSettingsModal: React.FC<PlanSettingsModalProps> = ({
           ))}
         </div>
 
-        {/* TAB 1: CONNECTED MAILBOX (OAUTH 2.0) */}
-        {activeTab === 'mailbox' && (
-          <div className="p-6 space-y-4">
-            <EmailIntegrationCard
-              customerUid={customerUid}
-              onToast={onToast}
-            />
-          </div>
-        )}
-
-        {/* TAB 3: CALLING HOURS ENFORCEMENT */}
+        {/* TAB 1: CALLING HOURS ENFORCEMENT */}
         {activeTab === 'calling_hours' && (
           <div className="p-6 space-y-6">
             <div>

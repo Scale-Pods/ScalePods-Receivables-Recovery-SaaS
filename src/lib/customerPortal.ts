@@ -38,7 +38,6 @@ export interface PortalInvoice {
   proofName?: string | null;
   proofUploadedAt?: string | null;
   paymentHistory: PortalPaymentTranche[];
-  optedOutChannels: PortalChannel[];
   isPrimary?: boolean;
 }
 
@@ -50,7 +49,6 @@ export interface PortalDataResponse {
   vendor?: PortalVendor;
   primaryInvoiceId?: string | null;
   invoices?: PortalInvoice[];
-  optedOutChannels?: PortalChannel[];
 }
 
 export interface ProofAttachmentPayload {
@@ -96,7 +94,7 @@ export async function fetchCustomerPortal(token: string): Promise<PortalDataResp
 
 export async function submitCustomerPortalAction(payload: {
   token: string;
-  action: 'report_paid' | 'will_pay' | 'raise_dispute' | 'opt_out_channel';
+  action: 'report_paid' | 'will_pay' | 'raise_dispute';
   invoiceId?: string;
   paymentScope?: 'full' | 'partial';
   amount?: number;
@@ -106,14 +104,12 @@ export async function submitCustomerPortalAction(payload: {
   promisedDate?: string;
   reason?: string;
   proofFile?: ProofAttachmentPayload | null;
-  optedOutChannels?: PortalChannel[];
 }): Promise<{
   success: boolean;
   message: string;
   code?: string;
   linkConsumed?: boolean;
   invoice?: PortalInvoice;
-  optedOutChannels?: PortalChannel[];
 }> {
   try {
     const res = await fetch('/api/customer-portal', {
@@ -137,7 +133,6 @@ export async function submitCustomerPortalAction(payload: {
       message: String(data.message || 'Submitted.'),
       ...(data.linkConsumed ? { linkConsumed: true } : {}),
       invoice: data.invoice as PortalInvoice | undefined,
-      optedOutChannels: data.optedOutChannels as PortalChannel[] | undefined,
     };
   } catch {
     return {

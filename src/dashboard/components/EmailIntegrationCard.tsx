@@ -17,11 +17,13 @@ import {
 interface EmailIntegrationCardProps {
   customerUid?: string;
   onToast?: (type: 'success' | 'warning' | 'info', title: string, message?: string) => void;
+  onIntegrationChange?: (integration: EmailIntegration | null) => void;
 }
 
 export const EmailIntegrationCard: React.FC<EmailIntegrationCardProps> = ({
   customerUid = 'local_user',
   onToast,
+  onIntegrationChange,
 }) => {
   const [integration, setIntegration] = useState<EmailIntegration | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -35,6 +37,7 @@ export const EmailIntegrationCard: React.FC<EmailIntegrationCardProps> = ({
       const data = await getEmailIntegration(customerUid);
       if (mounted) {
         setIntegration(data);
+        onIntegrationChange?.(data);
         setLoading(false);
       }
     })();
@@ -67,6 +70,7 @@ export const EmailIntegrationCard: React.FC<EmailIntegrationCardProps> = ({
     setLoading(true);
     await disconnectEmailIntegration(customerUid);
     setIntegration(null);
+    onIntegrationChange?.(null);
     setLoading(false);
     if (onToast) {
       onToast('info', 'Mailbox Disconnected', 'Google Workspace integration was successfully removed.');

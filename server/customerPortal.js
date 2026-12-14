@@ -6,7 +6,6 @@ export const PORTAL_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const MAX_PROOF_BYTES = 5 * 1024 * 1024; // 5 MB
 const PORTAL_RATE_WINDOW_MS = 15 * 60 * 1000;
 const MAX_PORTAL_REQUESTS_PER_IP = 60;
-const ALLOWED_CHANNELS = new Set(['email', 'whatsapp', 'voice']);
 const ALLOWED_PROOF_MIME = new Set([
   'application/pdf',
   'image/png',
@@ -134,8 +133,10 @@ function getSupabaseClient(env) {
 export function getCustomerPortalSecret(env = process.env) {
   const configured =
     envValue(env, 'CUSTOMER_PORTAL_SECRET') ||
+    envValue(env, 'PORTAL_SECRET') ||
     envValue(env, 'PASSWORD_RESET_SECRET') ||
     envValue(env, 'DRAFT_SIGNING_SECRET') ||
+    envValue(env, 'PORTAL_LINK_SECRET') ||
     envValue(env, 'SUPABASE_SERVICE_ROLE_KEY');
   if (configured) return configured;
 
@@ -250,26 +251,6 @@ export function verifyPortalToken(token, env = process.env, nowMs = Date.now()) 
   return claims;
 }
 
-export function normalizeOptedOutChannels(raw) {
-  let list = [];
-  if (Array.isArray(raw)) {
-    list = raw;
-  } else if (typeof raw === 'string' && raw.trim()) {
-    try {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) list = parsed;
-    } catch {
-      list = raw.split(',').map((s) => s.trim());
-    }
-  }
-  const seen = new Set();
-  for (const ch of list) {
-    const clean = String(ch || '').trim().toLowerCase();
-    if (ALLOWED_CHANNELS.has(clean)) seen.add(clean);
-  }
-  return Array.from(seen);
-}
-
 export function isRowBelongsToTenant(row, claims) {
   if (!row || !claims) return false;
   const rowUid = asText(row.customer_uid);
@@ -381,7 +362,6 @@ export function sanitizePortalInvoice(row, claims, defaultCurrency = 'INR') {
     proofName: asText(row.proof_name) || null,
     proofUploadedAt: asText(row.proof_uploaded_at) || null,
     paymentHistory,
-    optedOutChannels: normalizeOptedOutChannels(row.opted_out_channels),
     isPrimary: Boolean(isPrimary),
   };
 }
@@ -546,6 +526,7 @@ function appendAuditEvents(existingAuditLog, newEvents) {
 function verifyLinkMintSecret(req, body, env) {
   const expected =
     envValue(env, 'PORTAL_LINK_SECRET') ||
+    envValue(env, 'PORTAL_SECRET') ||
     envValue(env, 'N8N_PORTAL_SECRET') ||
     envValue(env, 'CUSTOMER_PORTAL_SECRET') ||
     envValue(env, 'PASSWORD_RESET_SECRET');
@@ -600,11 +581,6 @@ export async function handleCustomerPortal(req, res, env = process.env, deps = {
         .map((r) => sanitizePortalInvoice(r, claims, vendor.currency))
         .sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary));
 
-      const optedOutSet = new Set();
-      for (const inv of mapped) {
-        for (const ch of inv.optedOutChannels) optedOutSet.add(ch);
-      }
-
       const primary = mapped.find((inv) => inv.isPrimary) || mapped[0] || null;
       return sendJson(res, 200, {
         success: true,
@@ -612,7 +588,6 @@ export async function handleCustomerPortal(req, res, env = process.env, deps = {
         vendor,
         primaryInvoiceId: primary?.id || null,
         invoices: mapped,
-        optedOutChannels: Array.from(optedOutSet),
       });
     }
 
@@ -715,39 +690,6 @@ export async function handleCustomerPortal(req, res, env = process.env, deps = {
     }
 
     const nowIso = new Date().toISOString();
-
-    if (action === 'opt_out_channel') {
-      const nextOptOuts = normalizeOptedOutChannels(body.optedOutChannels);
-      const prefDesc =
-        nextOptOuts.length > 0
-          ? `Customer opted out of: ${nextOptOuts.map((c) => c.toUpperCase()).join(', ')}.`
-          : 'Customer enabled all reminder channels (Email, WhatsApp, Voice).';
-
-      const updatedRows = [];
-      for (const row of matchingRows) {
-        const nextAudit = appendAuditEvents(row.audit_log, [
-          {
-            id: `evt-portal-opt-${row.id}-${Date.now()}`,
-            timestamp: nowIso,
-            type: 'owner_action',
-            title: 'Communication Preferences Updated (Customer Portal)',
-            description: prefDesc,
-          },
-        ]);
-        const updated = await updateRecoveryRowWithFallback(supabase, row.id, {
-          opted_out_channels: nextOptOuts,
-          audit_log: nextAudit,
-          updated_at: nowIso,
-        });
-        if (updated) updatedRows.push(updated);
-      }
-
-      return sendJson(res, 200, {
-        success: true,
-        message: 'Communication preferences saved.',
-        optedOutChannels: nextOptOuts,
-      });
-    }
 
     const invoiceId = asText(body.invoiceId);
     const targetRow =

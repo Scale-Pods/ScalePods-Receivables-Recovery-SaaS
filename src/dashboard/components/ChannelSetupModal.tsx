@@ -3,7 +3,9 @@ import { createPortal } from 'react-dom';
 import { notifyAiCredentialsUpdated } from '../../lib/aiCredentials';
 import { validateEmailFormat, validatePhoneNumber } from '../../lib/contactValidation.mjs';
 import { formatCallPhoneNumber } from '../../lib/callPhoneNumber.mjs';
+import { getEmailIntegration, type EmailIntegration } from '../../lib/emailIntegration';
 import { supabase } from '../../lib/supabase';
+import { EmailIntegrationCard } from './EmailIntegrationCard';
 import {
   X,
   Sparkles,
@@ -405,17 +407,8 @@ const CHANNELS: ChannelDefinition[] = [
     iconClass: 'text-sky-600 dark:text-sky-400',
     iconWrapClass: 'bg-sky-500/10 border-sky-200/70 dark:border-sky-800/60',
     activeClass: 'border-sky-400/70 bg-sky-500/[0.07] dark:border-sky-500/40',
-    requirements: [
-      'Mailbox with OAuth or SMTP access',
-      'Send and read permission for reply detection',
-      'SPF / DKIM configured on the sending domain',
-    ],
-    fields: [
-      { key: 'provider', label: 'Provider', type: 'select', options: ['Google Workspace', 'Microsoft 365', 'SMTP'], required: true },
-      { key: 'senderEmail', label: 'Sender email', placeholder: 'ar@yourcompany.com', type: 'email', required: true },
-      { key: 'displayName', label: 'Display name', placeholder: 'Accounts Receivable', required: true },
-      { key: 'replyTo', label: 'Reply-to (optional)', placeholder: 'replies@yourcompany.com', type: 'email' },
-    ],
+    requirements: [],
+    fields: [],
   },
   {
     id: 'whatsapp',
@@ -826,6 +819,48 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const enteredCallKey = String(setup.values.call?.apiKey || '').trim();
   const hasCallKey = Boolean(enteredCallKey || callKeyHint);
   const selectedCallNumber = callPhoneNumber || callPhoneNumbers[0] || '';
+
+  const handleEmailIntegrationChange = (integration: EmailIntegration | null) => {
+    setSetup((prev) => {
+      if (integration?.is_active) {
+        const nextEmailValues = {
+          ...(prev.values.email || {}),
+          provider: prev.values.email?.provider || 'Google Workspace',
+          senderEmail: prev.values.email?.senderEmail || integration.connected_email || '',
+        };
+        const next: ChannelSetupState = {
+          values: { ...prev.values, email: nextEmailValues },
+          connected: prev.connected.includes('email')
+            ? prev.connected
+            : [...prev.connected, 'email'],
+        };
+        persist(next);
+        return next;
+      }
+
+      if (prev.connected.includes('email')) {
+        const next: ChannelSetupState = {
+          ...prev,
+          connected: prev.connected.filter((id) => id !== 'email'),
+        };
+        persist(next);
+        return next;
+      }
+      return prev;
+    });
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    void getEmailIntegration(customerUid).then((integration) => {
+      if (!cancelled && integration?.is_active) {
+        handleEmailIntegrationChange(integration);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [customerUid]);
 
   // Hydrate the AI channel from the Credentials row. The key itself is never
   // returned; only its last four characters are used as a placeholder hint.
@@ -2436,7 +2471,19 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
               </div>
             )}
 
+            {/* Google Workspace OAuth Mailbox Card (Email Channel) */}
+            {activeChannel.id === 'email' && (
+              <div className="mt-4">
+                <EmailIntegrationCard
+                  customerUid={customerUid}
+                  onToast={onToast}
+                  onIntegrationChange={handleEmailIntegrationChange}
+                />
+              </div>
+            )}
+
             {/* Requirements */}
+            {activeChannel.id !== 'email' && (
             <div className="mt-4 rounded-xl border border-zinc-200 bg-zinc-50 p-3.5 dark:border-zinc-800 dark:bg-[#0E0F16]">
               <div className="mb-2 flex items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 text-[11px] font-bold text-zinc-800 dark:text-zinc-200">
@@ -2461,8 +2508,10 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                 ))}
               </ul>
             </div>
+            )}
 
             {/* Credentials */}
+            {activeChannel.id !== 'email' && (
             <div className="mt-4">
               <div className="mb-2 flex items-center justify-between">
                 <span className="text-[11px] font-bold text-zinc-800 dark:text-zinc-200">Connection details</span>
@@ -2606,6 +2655,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                 })}
               </div>
             </div>
+            )}
 
             {activeChannel.id === 'call' && hasCallKey && (
               <div className="mt-4 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3.5 dark:border-indigo-900/50 dark:bg-indigo-950/20">
@@ -3247,6 +3297,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
             )}
 
             {/* Channel actions */}
+            {activeChannel.id !== 'email' && (
             <div className="mt-5 flex flex-col-reverse gap-2 border-t border-zinc-200 pt-4 dark:border-zinc-800 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 {isConnected ? (
@@ -3279,6 +3330,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                       : 'Save & connect'}
               </button>
             </div>
+            )}
           </div>
         </div>
 

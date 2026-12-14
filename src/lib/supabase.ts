@@ -38,65 +38,115 @@ export const supabase = isSupabaseConfigured
     })
   : null;
 
-/** Redirect URI that must be allowlisted in both Supabase and Google Cloud. */
+const GOOGLE_AUTH_STATE_KEY = 'scalepods_google_auth_state';
+const googleCodeExchangeInFlight = new Map<
+  string,
+  Promise<{ account: UserAccount | null; error: string | null }>
+>();
+
+/** Redirect URI that must be allowlisted in Google Cloud Console OAuth settings. */
 export function getGoogleAuthRedirectUrl(): string {
   return `${window.location.origin}/auth/google/callback`;
 }
 
 /**
- * Starts Google sign-in/up through Supabase Auth. The Supabase session is only
- * used to verify the Google identity; the app session still comes from the
- * custom Credentials table via completeGoogleSignIn().
+ * Starts Google sign-in/up directly via Google OAuth 2.0 using VITE_GOOGLE_CLIENT_ID.
+ * Exchanging the returned code server-side avoids requiring Google provider
+ * configuration in Supabase Auth while keeping all credentials in Credentials.
  */
 export async function startGoogleSignIn(): Promise<{ error: string | null }> {
-  if (!isSupabaseConfigured || !supabase) {
-    return { error: 'Google sign-in requires Supabase to be configured.' };
+  const clientId = String(import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim();
+  if (!clientId || clientId.includes('your-google-client-id')) {
+    return { error: 'Google Client ID (VITE_GOOGLE_CLIENT_ID) is not configured.' };
   }
 
-  const { error } = await supabase.auth.signInWithOAuth({
-    provider: 'google',
-    options: {
-      redirectTo: getGoogleAuthRedirectUrl(),
-      queryParams: { prompt: 'select_account' },
-    },
+  const state = generateUnusablePassword().slice(0, 32);
+  try {
+    sessionStorage.setItem(GOOGLE_AUTH_STATE_KEY, state);
+  } catch {
+    // Continue even if sessionStorage is restricted in strict privacy mode.
+  }
+
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: getGoogleAuthRedirectUrl(),
+    response_type: 'code',
+    scope: 'openid email profile',
+    prompt: 'select_account',
+    state,
   });
 
-  return { error: error?.message || null };
+  window.location.href = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+  return { error: null };
 }
 
 /**
- * Completes the Google callback: verifies the Supabase session, then either
- * signs in an existing Credentials row or creates one for a new Google user.
+ * Completes the direct Google OAuth callback (/auth/google/callback):
+ * checks CSRF state, exchanges the authorization code at /api/google-auth, and
+ * resolves or provisions the matching Credentials row.
  */
 export async function completeGoogleSignIn(): Promise<{
   account: UserAccount | null;
   error: string | null;
 }> {
-  if (!isSupabaseConfigured || !supabase) {
-    return { account: null, error: 'Google sign-in requires Supabase to be configured.' };
+  const searchParams = new URLSearchParams(window.location.search);
+  const code = String(searchParams.get('code') || '').trim();
+  const returnedState = String(searchParams.get('state') || '').trim();
+
+  if (!code) {
+    return { account: null, error: 'Google did not return an authorization code. Please try again.' };
   }
 
-  try {
-    const { data, error } = await supabase.auth.getSession();
-    if (error) {
-      return { account: null, error: error.message || 'Unable to verify the Google sign-in.' };
-    }
-
-    const googleUser = data.session?.user;
-    const email = String(googleUser?.email || '').trim().toLowerCase();
-    if (!googleUser || !email) {
-      return { account: null, error: 'Google did not return an email address. Please try again.' };
-    }
-
-    const metadata = googleUser.user_metadata || {};
-    return signInWithGoogleUser({
-      email,
-      fullName: String(metadata.full_name || metadata.name || ''),
-      avatarUrl: String(metadata.avatar_url || metadata.picture || ''),
-    });
-  } catch (err: any) {
-    return { account: null, error: err?.message || 'Unable to complete Google sign-in.' };
+  // Deduplicate React StrictMode double-mounts for the same single-use OAuth code.
+  const existingPromise = googleCodeExchangeInFlight.get(code);
+  if (existingPromise) {
+    return existingPromise;
   }
+
+  const run = (async (): Promise<{ account: UserAccount | null; error: string | null }> => {
+    try {
+      let expectedState = '';
+      try {
+        expectedState = sessionStorage.getItem(GOOGLE_AUTH_STATE_KEY) || '';
+        sessionStorage.removeItem(GOOGLE_AUTH_STATE_KEY);
+      } catch {}
+
+      if (expectedState && returnedState !== expectedState) {
+        return {
+          account: null,
+          error: 'Google sign-in state mismatch. Please start sign-in again.',
+        };
+      }
+
+      const response = await fetch('/api/google-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code,
+          redirectUri: getGoogleAuthRedirectUrl(),
+        }),
+      });
+
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload?.success || !payload?.user?.email) {
+        return {
+          account: null,
+          error: payload?.error || 'Unable to verify your Google account.',
+        };
+      }
+
+      return signInWithGoogleUser({
+        email: String(payload.user.email),
+        fullName: String(payload.user.name || ''),
+        avatarUrl: String(payload.user.picture || ''),
+      });
+    } catch (err: any) {
+      return { account: null, error: err?.message || 'Unable to complete Google sign-in.' };
+    }
+  })();
+
+  googleCodeExchangeInFlight.set(code, run);
+  return run;
 }
 
 /**

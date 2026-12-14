@@ -1,25 +1,20 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
-  BellOff,
   CalendarClock,
   CheckCircle2,
   Clock,
   FileCheck2,
   Loader2,
-  Mail,
   Moon,
   Paperclip,
-  PhoneCall,
   ShieldCheck,
   Sun,
   Upload,
 } from 'lucide-react';
-import WhatsAppLogo from './WhatsAppLogo';
 import {
   fetchCustomerPortal,
   submitCustomerPortalAction,
-  type PortalChannel,
   type PortalInvoice,
   type PortalVendor,
   type ProofAttachmentPayload,
@@ -103,7 +98,6 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
   const [expiresAt, setExpiresAt] = useState<string>('');
   const [invoices, setInvoices] = useState<PortalInvoice[]>([]);
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string>('');
-  const [optedOutChannels, setOptedOutChannels] = useState<PortalChannel[]>([]);
 
   // Per-action form state
   const [activeTab, setActiveTab] = useState<PortalActionTab>('report_paid');
@@ -121,7 +115,6 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
   const [proofAttachment, setProofAttachment] = useState<ProofAttachmentPayload | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
-  const [savingPrefs, setSavingPrefs] = useState(false);
   const [submittedReceipt, setSubmittedReceipt] = useState<{
     message: string;
     invoiceNumber: string;
@@ -155,7 +148,6 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
       setVendor(res.vendor || null);
       setExpiresAt(res.expiresAt || '');
       setInvoices(list);
-      setOptedOutChannels(res.optedOutChannels || []);
       const firstId = res.primaryInvoiceId || list[0]?.id || '';
       setSelectedInvoiceId(firstId);
       const firstInv = list.find((i) => i.id === firstId) || list[0];
@@ -300,29 +292,6 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
         message: res.message,
         invoiceNumber: selectedInvoice.invoiceNumber,
       });
-      return;
-    }
-    setFeedback({ type: 'success', message: res.message });
-  };
-
-  const toggleChannelOptOut = (channel: PortalChannel) => {
-    setOptedOutChannels((prev) =>
-      prev.includes(channel) ? prev.filter((c) => c !== channel) : [...prev, channel]
-    );
-  };
-
-  const handleSaveChannelPreferences = async () => {
-    setFeedback(null);
-    setSavingPrefs(true);
-    const res = await submitCustomerPortalAction({
-      token,
-      action: 'opt_out_channel',
-      optedOutChannels,
-    });
-    setSavingPrefs(false);
-
-    if (!res.success) {
-      setFeedback({ type: 'error', message: res.message });
       return;
     }
     setFeedback({ type: 'success', message: res.message });
@@ -839,80 +808,6 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
                 </form>
                 )}
               </section>
-            )}
-
-            {/* Channel Opt-Out Preferences (available while link is still open) */}
-            {!submittedReceipt && (
-            <section className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#0D0E15] p-5 sm:p-6 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-sm font-bold text-zinc-900 dark:text-white flex items-center gap-2">
-                    <BellOff className="w-4 h-4 text-purple-500" />
-                    <span>Communication Channel Preferences</span>
-                  </h2>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                    Choose which reminder channels you want to opt out of across your open invoices with{' '}
-                    {vendor?.companyName || 'this vendor'}.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleSaveChannelPreferences}
-                  disabled={savingPrefs}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200 hover:border-purple-500 transition-colors cursor-pointer shrink-0 disabled:opacity-50"
-                >
-                  {savingPrefs ? 'Saving…' : 'Save Preferences'}
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {[
-                  {
-                    id: 'email' as PortalChannel,
-                    label: 'Email Reminders',
-                    icon: Mail,
-                  },
-                  {
-                    id: 'whatsapp' as PortalChannel,
-                    label: 'WhatsApp Messages',
-                    icon: WhatsAppLogo,
-                  },
-                  {
-                    id: 'voice' as PortalChannel,
-                    label: 'Automated Voice Calls',
-                    icon: PhoneCall,
-                  },
-                ].map(({ id, label, icon: Icon }) => {
-                  const isOptedOut = optedOutChannels.includes(id);
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => toggleChannelOptOut(id)}
-                      className={`p-3.5 rounded-xl border text-left flex items-center justify-between gap-3 transition-all cursor-pointer ${
-                        isOptedOut
-                          ? 'border-amber-400/60 bg-amber-50/70 dark:bg-amber-500/10'
-                          : 'border-slate-200 dark:border-zinc-800 bg-slate-50/40 dark:bg-zinc-900/40'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-                        <Icon className="w-4 h-4 shrink-0" />
-                        <span>{label}</span>
-                      </span>
-                      <span
-                        className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full ${
-                          isOptedOut
-                            ? 'bg-amber-500/20 text-amber-800 dark:text-amber-200'
-                            : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                        }`}
-                      >
-                        {isOptedOut ? 'Opted Out' : 'Enabled'}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
             )}
           </>
         )}

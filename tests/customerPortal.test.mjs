@@ -272,10 +272,10 @@ test('GET /api/customer-portal scopes to open debtor invoices without leaking cl
   assert.equal(body.invoices[0].id, '11', 'reminded invoice is placed first');
   assert.equal('riskScore' in body.invoices[0], false);
   assert.equal('riskReason' in body.invoices[1], false);
-  assert.deepEqual(body.optedOutChannels, ['whatsapp']);
+  assert.equal('optedOutChannels' in body, false);
 });
 
-test('POST /api/customer-portal supports report_paid with half/proof, will_pay, raise_dispute, opt_out_channel, and create_link', async () => {
+test('POST /api/customer-portal supports report_paid with half/required proof, will_pay, raise_dispute, single-use expiry, and create_link', async () => {
   const env = {
     NODE_ENV: 'production',
     APP_URL: 'https://app.scalepods.co',
@@ -359,7 +359,7 @@ test('POST /api/customer-portal supports report_paid with half/proof, will_pay, 
     return r.json().token;
   };
 
-  // 2a. opt_out_channel can be updated while link is open before submission
+  // 2a. opt_out_channel is no longer exposed on the customer portal
   const optRes = createMockRes();
   await handleCustomerPortal(
     {
@@ -376,10 +376,9 @@ test('POST /api/customer-portal supports report_paid with half/proof, will_pay, 
     env,
     { supabase }
   );
-  assert.equal(optRes.statusCode, 200);
+  assert.equal(optRes.statusCode, 400);
   assert.equal(optRes.getHeader('Referrer-Policy'), 'no-referrer');
   assert.equal(optRes.getHeader('Cache-Control'), 'no-store');
-  assert.deepEqual(supabase.state.outreach[0].opted_out_channels, ['voice', 'whatsapp']);
 
   // 2b. report_paid requires proofFile
   const missingProofRes = createMockRes();

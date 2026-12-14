@@ -320,11 +320,11 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                 <p>
                   To request data deletion or ask privacy-related questions, contact our privacy team at{' '}
                   <a
-                    href="mailto:support@scalepods.co"
+                    href="mailto:automation@scalepods.co"
                     className="text-purple-600 dark:text-purple-400 hover:underline font-medium inline-flex items-center gap-1"
                   >
                     <Mail className="w-3.5 h-3.5" />
-                    <span>support@scalepods.co</span>
+                    <span>automation@scalepods.co</span>
                   </a>
                   .
                 </p>
@@ -440,11 +440,11 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                 <p>
                   These Terms are governed by the laws of India, with exclusive jurisdiction in the courts of Bengaluru, Karnataka, unless otherwise specified in a signed Enterprise Master Services Agreement. Questions regarding these Terms may be sent to{' '}
                   <a
-                    href="mailto:support@scalepods.co"
+                    href="mailto:automation@scalepods.co"
                     className="text-purple-600 dark:text-purple-400 hover:underline font-medium inline-flex items-center gap-1"
                   >
                     <Mail className="w-3.5 h-3.5" />
-                    <span>support@scalepods.co</span>
+                    <span>automation@scalepods.co</span>
                   </a>
                   .
                 </p>

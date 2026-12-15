@@ -167,95 +167,10 @@ export async function exchangeGoogleAuthCode(params: {
       }
     }
 
-    // 2. Client fallback exchange if VITE_GOOGLE_CLIENT_SECRET is available
-    const clientSecret = import.meta.env.VITE_GOOGLE_CLIENT_SECRET;
-    const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
-
-    if (clientId && clientSecret) {
-      const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          code,
-          client_id: clientId,
-          client_secret: clientSecret,
-          redirect_uri: redirectUri,
-          grant_type: 'authorization_code',
-        }),
-      });
-
-      if (!tokenRes.ok) {
-        const errJson = await tokenRes.json().catch(() => ({}));
-        throw new Error(errJson.error_description || errJson.error || 'Google token exchange failed');
-      }
-
-      const tokenData = await tokenRes.json();
-      const accessToken = tokenData.access_token;
-      const refreshToken = tokenData.refresh_token;
-
-      // Fetch user profile email from Google
-      const profileRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
-        headers: { Authorization: `Bearer ${accessToken}` },
-      });
-      const profileData = await profileRes.json();
-      const connectedEmail = profileData.email || 'accounts@workspace';
-
-      // Save to Supabase
-      if (isSupabaseConfigured && supabase) {
-        const rowPayload = {
-          customer_uid: customerUid,
-          provider: 'google',
-          connected_email: connectedEmail,
-          refresh_token: refreshToken,
-          is_active: true,
-          updated_at: new Date().toISOString(),
-        };
-
-        const attempt1 = await supabase.from('user_email_integrations').upsert(rowPayload, { onConflict: 'customer_uid' });
-        if (attempt1.error) {
-          const attempt2 = await supabase.from('user_email_integrations').upsert(rowPayload, { onConflict: 'customer_uid,provider' });
-          if (attempt2.error) {
-            await supabase.from('user_email_integrations').upsert(rowPayload);
-          }
-        }
-
-        // Sync to Credentials table
-        if (customerUid && customerUid !== 'local_user') {
-          const numericId = Number(customerUid);
-          const idVal = !isNaN(numericId) && numericId > 0 && String(numericId) === String(customerUid) ? numericId : customerUid;
-          const res1 = await supabase.from('Credentials').update({ connected_email: connectedEmail }).eq('uid', customerUid);
-          if (res1.error) {
-            const res2 = await supabase.from('Credentials').update({ connected_email: connectedEmail }).eq('id', idVal);
-            if (res2.error) {
-              await supabase.from('Credentials').update({ connected_email: connectedEmail }).eq('customer_uid', customerUid);
-            }
-          }
-        }
-      }
-
-      // Cache locally
-      const integration: EmailIntegration = {
-        customer_uid: customerUid,
-        provider: 'google',
-        connected_email: connectedEmail,
-        is_active: true,
-        updated_at: new Date().toISOString(),
-      };
-      localStorage.setItem(`${STORAGE_KEY_PREFIX}${customerUid}`, JSON.stringify(integration));
-
-      try {
-        const storedUserRaw = localStorage.getItem('recovr_user_account');
-        if (storedUserRaw) {
-          const storedUser = JSON.parse(storedUserRaw);
-          storedUser.connected_email = connectedEmail;
-          localStorage.setItem('recovr_user_account', JSON.stringify(storedUser));
-        }
-      } catch {}
-
-      return { success: true, email: connectedEmail };
-    }
-
-    throw new Error('OAuth exchange server returned an error. Please verify Google Cloud credentials.');
+    const errJson = await response.json().catch(() => ({}));
+    throw new Error(
+      errJson?.error || 'OAuth exchange server returned an error. Please verify Google Cloud credentials.'
+    );
   } catch (err: any) {
     console.error('Exchange error:', err);
     return {

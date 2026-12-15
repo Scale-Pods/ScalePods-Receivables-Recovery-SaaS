@@ -13,7 +13,7 @@ export const GoogleAuthCallbackHandler: React.FC<GoogleAuthCallbackHandlerProps>
   onCancel,
 }) => {
   const [status, setStatus] = useState<'processing' | 'success' | 'error'>('processing');
-  const [message, setMessage] = useState('Verifying your Google account...');
+  const [message, setMessage] = useState('Verifying your authentication...');
   const [account, setAccount] = useState<UserAccount | null>(null);
   const onCompleteRef = useRef(onComplete);
 
@@ -80,7 +80,7 @@ export const GoogleAuthCallbackHandler: React.FC<GoogleAuthCallbackHandlerProps>
         {status === 'success' && (
           <>
             <CheckCircle2 className="w-11 h-11 mx-auto text-emerald-400" />
-            <h1 className="mt-5 text-lg font-bold">Google sign-in successful</h1>
+            <h1 className="mt-5 text-lg font-bold">Sign-in verified</h1>
             <p className="mt-2 text-sm text-zinc-400">
               {account?.email || 'Your account'} is ready. Continue to your dashboard.
             </p>
@@ -97,7 +97,7 @@ export const GoogleAuthCallbackHandler: React.FC<GoogleAuthCallbackHandlerProps>
         {status === 'error' && (
           <>
             <AlertTriangle className="w-11 h-11 mx-auto text-rose-400" />
-            <h1 className="mt-5 text-lg font-bold">Google sign-in failed</h1>
+            <h1 className="mt-5 text-lg font-bold">Authentication failed</h1>
             <p className="mt-2 text-sm text-zinc-400 break-words">{message}</p>
             <button
               type="button"

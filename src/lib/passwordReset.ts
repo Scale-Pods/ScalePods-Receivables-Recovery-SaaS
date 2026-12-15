@@ -1,80 +1,117 @@
-interface PasswordResetResponse {
+import { supabase, isSupabaseConfigured, signOutUser } from './supabase';
+
+export interface PasswordResetResponse {
   success: boolean;
   message: string;
-  devResetUrl?: string;
-  passwordChangedAt?: string;
-}
-
-async function readJson(response: Response): Promise<PasswordResetResponse> {
-  const raw = await response.text();
-  let data: Record<string, unknown> = {};
-
-  if (raw) {
-    try {
-      data = JSON.parse(raw);
-    } catch {
-      // A non-JSON response is treated as a generic failure below.
-    }
-  }
-
-  return {
-    success: data.success === true,
-    message: typeof data.message === 'string' ? data.message : '',
-    devResetUrl: typeof data.devResetUrl === 'string' ? data.devResetUrl : undefined,
-    passwordChangedAt:
-      typeof data.passwordChangedAt === 'string' ? data.passwordChangedAt : undefined,
-  };
 }
 
 export async function requestPasswordReset(email: string): Promise<PasswordResetResponse> {
-  try {
-    const response = await fetch('/api/forgot-password', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email }),
-    });
-    const data = await readJson(response);
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) {
+    return { success: false, message: 'Enter the email address for your account.' };
+  }
 
-    if (!response.ok) {
+  if (!isSupabaseConfigured || !supabase) {
+    return { success: false, message: 'Password reset requires Supabase Auth to be configured.' };
+  }
+
+  try {
+    const redirectTo =
+      typeof window !== 'undefined' ? `${window.location.origin}/reset-password` : undefined;
+    const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+      ...(redirectTo ? { redirectTo } : {}),
+    });
+
+    if (error) {
       return {
         success: false,
-        message: data.message || 'Unable to send the reset link right now. Please try again.',
+        message: error.message || 'Unable to send the reset link right now. Please try again.',
       };
     }
 
-    return data;
-  } catch {
+    return {
+      success: true,
+      message: 'If an account exists with this email, a password reset link has been sent.',
+    };
+  } catch (err: any) {
     return {
       success: false,
-      message: 'Unable to reach the password reset service. Please check your connection.',
+      message: err?.message || 'Unable to reach Supabase Auth. Please check your connection.',
     };
   }
 }
 
-export async function confirmPasswordReset(
-  token: string,
-  password: string
-): Promise<PasswordResetResponse> {
-  try {
-    const response = await fetch('/api/reset-password', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token, password }),
-    });
-    const data = await readJson(response);
+/**
+ * Ensures the browser has a valid Supabase Auth recovery session when landing on
+ * /reset-password (supporting PKCE ?code=..., ?token_hash=&type=recovery, or #access_token=...).
+ */
+export async function prepareRecoverySession(): Promise<{ ready: boolean; error?: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ready: false, error: 'Supabase Auth is not configured.' };
+  }
 
-    if (!response.ok) {
+  if (typeof window !== 'undefined') {
+    const params = new URLSearchParams(window.location.search);
+    const code = String(params.get('code') || '').trim();
+    const tokenHash = String(params.get('token_hash') || '').trim();
+    const type = String(params.get('type') || '').trim();
+    const urlError = params.get('error_description') || params.get('error');
+
+    if (urlError) {
+      return { ready: false, error: urlError };
+    }
+
+    if (code) {
+      const { error } = await supabase.auth.exchangeCodeForSession(code);
+      if (error) {
+        return { ready: false, error: error.message || 'Recovery link is invalid or has expired.' };
+      }
+    } else if (tokenHash && type === 'recovery') {
+      const { error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type: 'recovery' });
+      if (error) {
+        return { ready: false, error: error.message || 'Recovery link is invalid or has expired.' };
+      }
+    }
+  }
+
+  const { data, error } = await supabase.auth.getSession();
+  if (error || !data?.session?.user) {
+    return {
+      ready: false,
+      error: error?.message || 'Recovery session expired or missing. Please request a new reset link.',
+    };
+  }
+
+  return { ready: true };
+}
+
+export async function confirmPasswordReset(password: string): Promise<PasswordResetResponse> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { success: false, message: 'Supabase Auth is not configured.' };
+  }
+  if (!password || password.length < 8) {
+    return { success: false, message: 'Password must be at least 8 characters.' };
+  }
+
+  try {
+    const { error } = await supabase.auth.updateUser({ password });
+    if (error) {
       return {
         success: false,
-        message: data.message || 'Unable to reset your password right now. Please try again.',
+        message: error.message || 'Unable to update your password. Request a fresh reset link.',
       };
     }
 
-    return data;
-  } catch {
+    // Clear active session so the user signs in cleanly with their new password.
+    await signOutUser();
+    return {
+      success: true,
+      message: 'Your password has been updated. Please log in with your new password.',
+    };
+  } catch (err: any) {
     return {
       success: false,
-      message: 'Unable to reach the password reset service. Please check your connection.',
+      message: err?.message || 'Unable to reset your password right now.',
     };
   }
 }
@@ -85,26 +122,42 @@ export async function changeAccountPassword(params: {
   currentPassword: string;
   newPassword: string;
 }): Promise<PasswordResetResponse> {
-  try {
-    const response = await fetch('/api/change-password', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
-    });
-    const data = await readJson(response);
+  if (!isSupabaseConfigured || !supabase) {
+    return { success: false, message: 'Supabase Auth is not configured.' };
+  }
 
-    if (!response.ok) {
+  const cleanEmail = String(params.email || '').trim().toLowerCase();
+  if (!cleanEmail || !params.currentPassword || params.newPassword.length < 8) {
+    return { success: false, message: 'Enter your current password and an 8+ character new password.' };
+  }
+
+  try {
+    const { error: verifyError } = await supabase.auth.signInWithPassword({
+      email: cleanEmail,
+      password: params.currentPassword,
+    });
+    if (verifyError) {
+      return { success: false, message: 'Current password is incorrect.' };
+    }
+
+    const { error: updateError } = await supabase.auth.updateUser({
+      password: params.newPassword,
+    });
+    if (updateError) {
       return {
         success: false,
-        message: data.message || 'Unable to change your password right now. Please try again.',
+        message: updateError.message || 'Unable to update password right now.',
       };
     }
 
-    return data;
-  } catch {
+    return {
+      success: true,
+      message: 'Your password has been updated.',
+    };
+  } catch (err: any) {
     return {
       success: false,
-      message: 'Unable to reach the password service. Please check your connection.',
+      message: err?.message || 'Unable to reach Supabase Auth. Please check your connection.',
     };
   }
 }

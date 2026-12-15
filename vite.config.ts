@@ -1,5 +1,4 @@
 import path from 'node:path'
-import type { IncomingMessage, ServerResponse } from 'node:http'
 import react from '@vitejs/plugin-react'
 import { defineConfig, loadEnv, type Plugin } from 'vite'
 import { createInvoiceWorkflowHandler } from './server/invoiceWorkflow.js'
@@ -11,12 +10,8 @@ import dialnexaVoicesHandler from './api/dialnexa-voices.js'
 import dialnexaPhoneNumbersHandler from './api/dialnexa-phone-numbers.js'
 import dialnexaAgentsHandler from './api/dialnexa-agents.js'
 import chatImageHandler from './api/chat-image.js'
-import forgotPasswordHandler from './api/forgot-password.js'
-import resetPasswordHandler from './api/reset-password.js'
-import changePasswordHandler from './api/change-password.js'
 import customerPortalHandler from './api/customer-portal.js'
 import exchangeRatesHandler from './api/exchange-rates.js'
-import googleAuthHandler from './api/google-auth.js'
 
 function googleTokenExchangePlugin(env: Record<string, string>): Plugin {
   return {
@@ -142,34 +137,6 @@ function planLimitsPlugin(env: Record<string, string>): Plugin {
       server.middlewares.use('/api/plan-limits', async (req, res) => {
         await planLimitsHandler(req, res, env)
       })
-    },
-  }
-}
-
-function passwordResetPlugin(env: Record<string, string>): Plugin {
-  const routes = [
-    ['/api/forgot-password', forgotPasswordHandler],
-    ['/api/reset-password', resetPasswordHandler],
-    ['/api/change-password', changePasswordHandler],
-  ] as const
-
-  const attach = (middlewares: {
-    use: (route: string, fn: (req: IncomingMessage, res: ServerResponse) => void) => void
-  }) => {
-    for (const [route, handler] of routes) {
-      middlewares.use(route, async (req, res) => {
-        await handler(req, res, env)
-      })
-    }
-  }
-
-  return {
-    name: 'password-reset-dev-middleware',
-    configureServer(server) {
-      attach(server.middlewares)
-    },
-    configurePreviewServer(server) {
-      attach(server.middlewares)
     },
   }
 }
@@ -330,27 +297,11 @@ function invoiceWorkflowPlugin(env: Record<string, string>): Plugin {
   }
 }
 
-function googleAuthPlugin(env: Record<string, string>): Plugin {
-  return {
-    name: 'google-auth-dev-middleware',
-    configureServer(server) {
-      server.middlewares.use('/api/google-auth', async (req, res) => {
-        await googleAuthHandler(req, res, env)
-      })
-    },
-    configurePreviewServer(server) {
-      server.middlewares.use('/api/google-auth', async (req, res) => {
-        await googleAuthHandler(req, res, env)
-      })
-    },
-  }
-}
-
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
 
   return {
-    plugins: [react(), googleTokenExchangePlugin(env), googleAuthPlugin(env), planLimitsPlugin(env), passwordResetPlugin(env), aiChatPlugin(env), aiCredentialsPlugin(env), callCredentialsPlugin(env), dialnexaVoicesPlugin(env), dialnexaPhoneNumbersPlugin(env), dialnexaAgentsPlugin(env), chatImagePlugin(), exchangeRatesPlugin(env), invoiceWorkflowPlugin(env)],
+    plugins: [react(), googleTokenExchangePlugin(env), planLimitsPlugin(env), aiChatPlugin(env), aiCredentialsPlugin(env), callCredentialsPlugin(env), dialnexaVoicesPlugin(env), dialnexaPhoneNumbersPlugin(env), dialnexaAgentsPlugin(env), chatImagePlugin(), exchangeRatesPlugin(env), invoiceWorkflowPlugin(env)],
     resolve: {
       alias: [
         // Keep generated/copied UI primitives at the requested root-level /components/ui path.
@@ -359,6 +310,6 @@ export default defineConfig(({ mode }) => {
         { find: /^@\//, replacement: `${path.resolve(process.cwd(), 'src')}/` },
       ],
     },
-    envPrefix: ['VITE_', 'SUPABASE_'],
+    envPrefix: ['VITE_'],
   }
 })

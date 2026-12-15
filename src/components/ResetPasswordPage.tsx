@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, ArrowRight, CheckCircle2, Eye, EyeOff, Loader2, Lock } from 'lucide-react';
-import { confirmPasswordReset } from '../lib/passwordReset';
+import { confirmPasswordReset, prepareRecoverySession } from '../lib/passwordReset';
 
 const PASSWORD_MIN_LENGTH = 8;
 
@@ -9,29 +9,42 @@ interface ResetPasswordPageProps {
 }
 
 export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({ onDone }) => {
-  const [token] = useState(
-    () => new URLSearchParams(window.location.search).get('token') || ''
-  );
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+  const [isCheckingLink, setIsCheckingLink] = useState(true);
+  const [isRecoveryReady, setIsRecoveryReady] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Strip the one-time token from the browser URL bar/history as soon as it is read.
   useEffect(() => {
-    if (window.location.search.includes('token=')) {
-      window.history.replaceState({}, document.title, window.location.pathname);
-    }
+    let active = true;
+    (async () => {
+      const result = await prepareRecoverySession();
+      if (!active) return;
+      if (window.location.search || window.location.hash) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+      setIsRecoveryReady(result.ready);
+      if (!result.ready) {
+        setErrorMsg(
+          result.error || 'This reset link is invalid or has expired. Request a new one from the login page.'
+        );
+      }
+      setIsCheckingLink(false);
+    })();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     setErrorMsg('');
 
-    if (!token) {
-      setErrorMsg('This reset link is missing its token. Request a new one from the login page.');
+    if (!isRecoveryReady) {
+      setErrorMsg('This reset link is invalid or has expired. Request a new one from the login page.');
       return;
     }
     if (password.length < PASSWORD_MIN_LENGTH) {
@@ -44,7 +57,7 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({ onDone }) 
     }
 
     setIsSubmitting(true);
-    const result = await confirmPasswordReset(token, password);
+    const result = await confirmPasswordReset(password);
     setIsSubmitting(false);
 
     if (!result.success) {
@@ -69,7 +82,14 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({ onDone }) 
           className="h-5 w-auto object-contain mb-6 hidden dark:block"
         />
 
-        {successMsg ? (
+        {isCheckingLink ? (
+          <div className="py-6 text-center">
+            <Loader2 className="w-8 h-8 mx-auto text-purple-500 animate-spin" />
+            <p className="mt-3 text-xs text-zinc-500 dark:text-zinc-400">
+              Verifying your password reset link...
+            </p>
+          </div>
+        ) : successMsg ? (
           <>
             <CheckCircle2 className="w-11 h-11 text-emerald-500 dark:text-emerald-400" />
             <h1 className="mt-5 text-xl font-bold text-zinc-900 dark:text-white">Password updated</h1>

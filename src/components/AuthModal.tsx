@@ -20,6 +20,7 @@ import {
   signUpUser,
   signInUser,
   startGoogleSignIn,
+  resendVerificationEmail,
 } from '../lib/supabase';
 import { requestPasswordReset } from '../lib/passwordReset';
 import { validateWorkEmail, hasUnlimitedDomainSeats } from '../lib/workEmailValidator';
@@ -70,7 +71,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [isCurrencyValid, setIsCurrencyValid] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
-  const [devResetUrl, setDevResetUrl] = useState('');
+  const [pendingVerificationEmail, setPendingVerificationEmail] = useState('');
+  const [isResendingVerification, setIsResendingVerification] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isGoogleStarting, setIsGoogleStarting] = useState(false);
 
@@ -92,7 +94,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setIsCurrencyValid(true);
     setErrorMsg('');
     setSuccessMsg('');
-    setDevResetUrl('');
+    setPendingVerificationEmail('');
   }, [initialMode, isOpen]);
 
   if (!isOpen) return null;
@@ -127,7 +129,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const handleForgotPassword = async () => {
     setErrorMsg('');
     setSuccessMsg('');
-    setDevResetUrl('');
+    setPendingVerificationEmail('');
 
     if (!email.trim()) {
       setErrorMsg('Enter the email address for your account.');
@@ -150,7 +152,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
 
     setSuccessMsg(result.message);
-    setDevResetUrl(result.devResetUrl || '');
+  };
+
+  const handleResendVerification = async () => {
+    if (!pendingVerificationEmail) return;
+    setErrorMsg('');
+    setIsResendingVerification(true);
+    const { error } = await resendVerificationEmail(pendingVerificationEmail);
+    setIsResendingVerification(false);
+    if (error) {
+      setErrorMsg(error);
+      return;
+    }
+    setSuccessMsg(`Verification email re-sent to ${pendingVerificationEmail}. Check your inbox.`);
   };
 
   const handleGoogleSignIn = async () => {
@@ -202,7 +216,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
       setIsSubmitting(true);
 
-      const { account, error } = await signUpUser({
+      const { account, error, requiresEmailConfirmation } = await signUpUser({
         email: email.trim().toLowerCase(),
         password,
         fullName: name.trim(),
@@ -213,8 +227,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
       setIsSubmitting(false);
 
-      if (error || !account) {
-        setErrorMsg(error || 'Failed to sign up.');
+      if (error) {
+        setErrorMsg(error);
+        return;
+      }
+
+      if (requiresEmailConfirmation) {
+        const normalized = email.trim().toLowerCase();
+        setPendingVerificationEmail(normalized);
+        setSuccessMsg(
+          `Verification link sent to ${normalized}. Open your email to confirm and activate your account.`
+        );
+        return;
+      }
+
+      if (!account) {
+        setErrorMsg('Failed to sign up.');
         return;
       }
 
@@ -250,7 +278,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
       setIsSubmitting(true);
 
-      const { account, error } = await signInUser({
+      const { account, error, emailNotConfirmed } = await signInUser({
         email: email.trim().toLowerCase(),
         password,
       });
@@ -258,6 +286,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setIsSubmitting(false);
 
       if (error || !account) {
+        if (emailNotConfirmed) {
+          setPendingVerificationEmail(email.trim().toLowerCase());
+        }
         setErrorMsg(error || 'Invalid email or password.');
         return;
       }
@@ -357,14 +388,29 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 Didn&apos;t see it? Check your Spam or Junk folder, or wait 60 seconds to send another link.
               </p>
             )}
-            {devResetUrl && (
-              <a
-                href={devResetUrl}
-                className="mt-2 block text-purple-600 hover:text-purple-700 dark:text-purple-300 dark:hover:text-purple-200 underline underline-offset-2 break-all"
+            {pendingVerificationEmail && (
+              <button
+                type="button"
+                onClick={handleResendVerification}
+                disabled={isResendingVerification}
+                className="mt-2 ml-6 text-[11px] font-semibold text-purple-600 hover:text-purple-700 dark:text-purple-300 dark:hover:text-purple-200 underline underline-offset-2 cursor-pointer disabled:opacity-60"
               >
-                Dev shortcut: open reset link
-              </a>
+                {isResendingVerification ? 'Resending...' : 'Resend verification email'}
+              </button>
             )}
+          </div>
+        )}
+
+        {errorMsg && pendingVerificationEmail && !successMsg && (
+          <div className="mb-4 flex justify-end">
+            <button
+              type="button"
+              onClick={handleResendVerification}
+              disabled={isResendingVerification}
+              className="text-xs font-semibold text-purple-600 hover:text-purple-700 dark:text-purple-300 underline underline-offset-2 cursor-pointer disabled:opacity-60"
+            >
+              {isResendingVerification ? 'Resending verification email...' : 'Resend verification email'}
+            </button>
           </div>
         )}
 

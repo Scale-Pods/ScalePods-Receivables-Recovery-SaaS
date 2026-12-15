@@ -1,36 +1,33 @@
-import { createClient } from '@supabase/supabase-js';
+import { createClient, type User } from '@supabase/supabase-js';
 import { UserAccount, PlanTierType, UserRole, STORAGE_KEY_USER, STORAGE_KEY_USERS_DB } from '../types/auth';
 import { hashPassword, verifyPassword } from './security';
 import { extractRootDomain, validateWorkEmail, resolveDomainSeatPlan, hasUnlimitedDomainSeats } from './workEmailValidator';
 import { getCurrencyCode } from './currency';
+import {
+  completeAuthCallbackFlow,
+  ensureCredentialProfileForAuthUser,
+  stashPendingSignupProfile,
+  type AuthFlowDeps,
+} from './supabaseAuthFlow.mjs';
 
-// 1. Read Supabase credentials from Vite environment variables (.env)
-// Supports both VITE_ prefixed and standard SUPABASE_ prefixed variables
-const supabaseUrl = 
-  import.meta.env.VITE_SUPABASE_URL || 
-  import.meta.env.SUPABASE_URL || 
-  '';
-
-// Pricing is never read with this client: recovery_plan_limits.Price comes
-// only from the server-side /api/plan-limits endpoint.
-const supabaseKey = 
-  import.meta.env.SUPABASE_SERVICE_ROLE_KEY || 
-  import.meta.env.VITE_SUPABASE_ANON_KEY || 
-  import.meta.env.SUPABASE_ANON_KEY || 
-  '';
+// 1. Read public Supabase credentials from Vite environment variables (.env)
+// Never expose SUPABASE_SERVICE_ROLE_KEY in the browser bundle.
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
+const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
 
 // Detect if Supabase is properly configured
 export const isSupabaseConfigured = Boolean(
-  supabaseUrl && 
-  supabaseKey && 
-  !supabaseUrl.includes('your-project') &&
-  supabaseUrl.startsWith('https://')
+  supabaseUrl &&
+    supabaseKey &&
+    !supabaseUrl.includes('your-project') &&
+    supabaseUrl.startsWith('https://')
 );
 
-// 2. Initialize Supabase Client
-export const supabase = isSupabaseConfigured 
+// 2. Initialize Supabase Client (browser PKCE Auth + session management)
+export const supabase = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseKey, {
       auth: {
+        flowType: 'pkce',
         persistSession: true,
         autoRefreshToken: true,
         detectSessionInUrl: true,
@@ -38,126 +35,110 @@ export const supabase = isSupabaseConfigured
     })
   : null;
 
-const GOOGLE_AUTH_STATE_KEY = 'scalepods_google_auth_state';
-const googleCodeExchangeInFlight = new Map<
-  string,
-  Promise<{ account: UserAccount | null; error: string | null }>
->();
+const authFlowDeps: AuthFlowDeps = {
+  validateWorkEmail,
+  resolveDomainSeatPlan,
+  hasUnlimitedDomainSeats,
+  hashPassword,
+  getCurrencyCode,
+};
 
-/** Redirect URI that must be allowlisted in Google Cloud Console OAuth settings. */
+let callbackInFlightKey = '';
+let callbackInFlightPromise: Promise<{ account: UserAccount | null; error: string | null }> | null =
+  null;
+
+/** Redirect URI that must be allowlisted in Supabase URL Configuration. */
 export function getGoogleAuthRedirectUrl(): string {
   return `${window.location.origin}/auth/google/callback`;
 }
 
 /**
- * Starts Google sign-in/up directly via Google OAuth 2.0 using VITE_GOOGLE_CLIENT_ID.
- * Exchanging the returned code server-side avoids requiring Google provider
- * configuration in Supabase Auth while keeping all credentials in Credentials.
+ * Starts Google sign-in/up via Supabase Auth OAuth.
+ * Redirects to Google and returns to /auth/google/callback for PKCE code exchange.
  */
 export async function startGoogleSignIn(): Promise<{ error: string | null }> {
-  const clientId = String(import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim();
-  if (!clientId || clientId.includes('your-google-client-id')) {
-    return { error: 'Google Client ID (VITE_GOOGLE_CLIENT_ID) is not configured.' };
+  if (!isSupabaseConfigured || !supabase) {
+    return { error: 'Google sign-in requires Supabase Auth to be configured.' };
   }
 
-  const state = generateUnusablePassword().slice(0, 32);
-  try {
-    sessionStorage.setItem(GOOGLE_AUTH_STATE_KEY, state);
-  } catch {
-    // Continue even if sessionStorage is restricted in strict privacy mode.
-  }
-
-  const params = new URLSearchParams({
-    client_id: clientId,
-    redirect_uri: getGoogleAuthRedirectUrl(),
-    response_type: 'code',
-    scope: 'openid email profile',
-    prompt: 'select_account',
-    state,
+  const { data, error } = await supabase.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo: getGoogleAuthRedirectUrl(),
+      queryParams: {
+        access_type: 'offline',
+        prompt: 'select_account',
+      },
+    },
   });
 
-  window.location.href = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+  if (error) {
+    return { error: error.message || 'Unable to start Google sign-in.' };
+  }
+  if (data?.url && typeof window !== 'undefined') {
+    window.location.assign(data.url);
+  }
   return { error: null };
 }
 
 /**
- * Completes the direct Google OAuth callback (/auth/google/callback):
- * checks CSRF state, exchanges the authorization code at /api/google-auth, and
- * resolves or provisions the matching Credentials row.
+ * Completes the Supabase Auth callback (/auth/google/callback or /auth/callback):
+ * handles PKCE ?code=..., email OTP ?token_hash=..., or hydrated session, then
+ * resolves or provisions the matching Credentials row (enforcing corporate domains).
  */
 export async function completeGoogleSignIn(): Promise<{
   account: UserAccount | null;
   error: string | null;
 }> {
-  const searchParams = new URLSearchParams(window.location.search);
-  const code = String(searchParams.get('code') || '').trim();
-  const returnedState = String(searchParams.get('state') || '').trim();
-
-  if (!code) {
-    return { account: null, error: 'Google did not return an authorization code. Please try again.' };
+  if (!isSupabaseConfigured || !supabase) {
+    return { account: null, error: 'Google sign-in requires Supabase Auth to be configured.' };
   }
 
-  // Deduplicate React StrictMode double-mounts for the same single-use OAuth code.
-  const existingPromise = googleCodeExchangeInFlight.get(code);
-  if (existingPromise) {
-    return existingPromise;
+  const currentUrl = typeof window !== 'undefined' ? window.location.href : 'https://localhost/';
+  if (callbackInFlightPromise && callbackInFlightKey === currentUrl) {
+    return callbackInFlightPromise;
   }
 
-  const run = (async (): Promise<{ account: UserAccount | null; error: string | null }> => {
+  callbackInFlightKey = currentUrl;
+  callbackInFlightPromise = (async () => {
     try {
-      let expectedState = '';
-      try {
-        expectedState = sessionStorage.getItem(GOOGLE_AUTH_STATE_KEY) || '';
-        sessionStorage.removeItem(GOOGLE_AUTH_STATE_KEY);
-      } catch {}
-
-      if (expectedState && returnedState !== expectedState) {
-        return {
-          account: null,
-          error: 'Google sign-in state mismatch. Please start sign-in again.',
-        };
+      const result = await completeAuthCallbackFlow(supabase, currentUrl, authFlowDeps);
+      if (result.account) {
+        try {
+          localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(result.account));
+        } catch {}
       }
-
-      const response = await fetch('/api/google-auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          code,
-          redirectUri: getGoogleAuthRedirectUrl(),
-        }),
-      });
-
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok || !payload?.success || !payload?.user?.email) {
-        return {
-          account: null,
-          error: payload?.error || 'Unable to verify your Google account.',
-        };
-      }
-
-      return signInWithGoogleUser({
-        email: String(payload.user.email),
-        fullName: String(payload.user.name || ''),
-        avatarUrl: String(payload.user.picture || ''),
-      });
+      return result;
     } catch (err: any) {
-      return { account: null, error: err?.message || 'Unable to complete Google sign-in.' };
+      return { account: null, error: err?.message || 'Unable to complete authentication.' };
     }
   })();
 
-  googleCodeExchangeInFlight.set(code, run);
-  return run;
+  return callbackInFlightPromise;
 }
 
 /**
- * SIGN UP USER:
- * Inserts a new record into the "Credentials" table:
- * - "Name": fullName
- * - "Email": email
- * - "Password": password
- * - "Tier": 'free'
- * - "companyName": companyName
- * - "companyLogo": companyLogo
+ * Resolves a Credentials-backed UserAccount from an active Supabase Auth user.
+ */
+export async function resolveAuthenticatedAccount(
+  authUser: User | null | undefined
+): Promise<{ account: UserAccount | null; error: string | null }> {
+  if (!isSupabaseConfigured || !supabase || !authUser) {
+    return { account: null, error: 'No active authenticated user.' };
+  }
+  const result = await ensureCredentialProfileForAuthUser(supabase, authUser, authFlowDeps);
+  if (result.account) {
+    try {
+      localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(result.account));
+    } catch {}
+  }
+  return result;
+}
+
+/**
+ * SIGN UP USER via Supabase Auth:
+ * Validates corporate work email & domain seat quota, registers via supabase.auth.signUp,
+ * and provisions the Credentials row either immediately or upon email confirmation.
  */
 export async function signUpUser(params: {
   email: string;
@@ -166,19 +147,23 @@ export async function signUpUser(params: {
   companyName: string;
   companyLogo?: string | null;
   currency?: string;
-  role?: UserRole;
-}): Promise<{ account: UserAccount | null; error: string | null }> {
-  const { email, password, fullName, companyName, companyLogo, currency, role = 'client' } = params;
+}): Promise<{
+  account: UserAccount | null;
+  error: string | null;
+  requiresEmailConfirmation?: boolean;
+}> {
+  const { email, password, fullName, companyName, companyLogo, currency } = params;
   const normalizedCurrency = getCurrencyCode(currency, 'INR');
   const normalizedEmail = email.trim().toLowerCase();
 
-  // Phase 1: Work Email Validation (Filtering Out Personal / Disposable Emails)
   const emailValidation = validateWorkEmail(normalizedEmail);
   if (!emailValidation.isValid) {
-    return { account: null, error: emailValidation.error || 'Please use a corporate work email address.' };
+    return {
+      account: null,
+      error: emailValidation.error || 'Please use a corporate work email address.',
+    };
   }
-  const domain = emailValidation.domain;
-  const rootDomain = emailValidation.rootDomain || domain;
+  const rootDomain = emailValidation.rootDomain || emailValidation.domain;
 
   if (!companyLogo || !companyLogo.trim()) {
     return { account: null, error: 'Company logo is required to create an account.' };
@@ -186,155 +171,89 @@ export async function signUpUser(params: {
 
   if (isSupabaseConfigured && supabase) {
     try {
-      // 1. Check if user with this email already exists in "Credentials"
-      const { data: existingUser, error: checkError } = await supabase
+      const { data: existingUser } = await supabase
         .from('Credentials')
         .select('id')
         .ilike('Email', normalizedEmail)
         .maybeSingle();
 
-      if (checkError && checkError.code !== 'PGRST116') {
-        console.warn('Check user query notice:', checkError);
-      }
-
       if (existingUser) {
         return { account: null, error: 'An account with this email already exists. Please log in.' };
       }
 
-      // Phase 2: Domain-Level Seat Quota Enforcement
-      // Checks across rootDomain to prevent subdomain bypass abuse (e.g. sales.acme.com vs eng.acme.com).
-      // Plans stay exclusive to each person; only the shared seat limit comes
-      // from the highest plan held on the domain (Free/Basic 3, Growth 5, Enterprise 10).
-      let isOrgOwner = true;
-      // Test/internal domains (e.g. scalepods.co) are exempt from seat limits.
       const unlimitedSeats = hasUnlimitedDomainSeats(rootDomain);
-
-      const { data: domainAccounts, error: domainCheckError } = await supabase
+      const { data: domainAccounts } = await supabase
         .from('Credentials')
         .select('*')
         .or(`Email.ilike.%@${rootDomain},Email.ilike.%.${rootDomain}`);
-
-      if (domainCheckError) {
-        console.warn('Domain quota check notice:', domainCheckError);
-      }
 
       const domainRows = domainAccounts || [];
       const domainPlan = resolveDomainSeatPlan(
         domainRows.map((row: any) => row.Tier ?? row.tier ?? row.plan_tier),
         domainRows.length
       );
-      // The new account keeps its own plan; it does not inherit the domain's
-      // highest plan. Only the seat allowance is shared.
-      const assignedTier: PlanTierType = 'free';
-
-      if (domainRows.length > 0) {
-        isOrgOwner = false; // Existing account(s) exist; this user is a team member
-
-        if (!unlimitedSeats && domainRows.length >= domainPlan.seats) {
-          return {
-            account: null,
-            error: `Your domain (${rootDomain}) already has ${domainRows.length} accounts, the ${domainPlan.tier.toUpperCase()} plan limit of ${domainPlan.seats}. The highest plan on a domain sets its shared seat limit. Ask a workspace owner to upgrade, or sign in with an existing account.`,
-          };
-        }
+      if (!unlimitedSeats && domainRows.length > 0 && domainRows.length >= domainPlan.seats) {
+        return {
+          account: null,
+          error: `Your domain (${rootDomain}) already has ${domainRows.length} accounts, the ${domainPlan.tier.toUpperCase()} plan limit of ${domainPlan.seats}. The highest plan on a domain sets its shared seat limit. Ask a workspace owner to upgrade, or sign in with an existing account.`,
+        };
       }
 
-      // 2. Cryptographically hash password before storing in Supabase
-      const hashedPassword = await hashPassword(password);
-
-      // 3. Insert new user into "Credentials" (Account #1 is marked owner, subsequent users are team members)
-      const initialRole: UserRole = isOrgOwner ? 'owner' : (role || 'client');
-      const insertPayload: Record<string, any> = {
-        Name: fullName,
-        Email: normalizedEmail,
-        Password: hashedPassword,
-        Tier: assignedTier,
-        companyName: companyName,
-        companyLogo: companyLogo || null,
+      stashPendingSignupProfile(normalizedEmail, {
+        fullName,
+        companyName,
+        companyLogo,
         currency: normalizedCurrency,
-        Role: initialRole,
-      };
+      });
 
-      let createdRow: any = null;
-      let insertError: any = null;
+      const { data, error } = await supabase.auth.signUp({
+        email: normalizedEmail,
+        password,
+        options: {
+          emailRedirectTo: getGoogleAuthRedirectUrl(),
+          data: {
+            full_name: fullName,
+            company_name: companyName,
+            currency: normalizedCurrency,
+          },
+        },
+      });
 
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        const res = await supabase
-          .from('Credentials')
-          .insert([insertPayload])
-          .select()
-          .single();
+      if (error) {
+        return { account: null, error: error.message || 'Unable to create account.' };
+      }
 
-        createdRow = res.data;
-        insertError = res.error;
-        if (!insertError) break;
+      // Supabase returns empty identities when email enumeration protection hides duplicate signups.
+      if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+        return { account: null, error: 'An account with this email already exists. Please log in.' };
+      }
 
-        const msg = (insertError.message || '').toLowerCase();
-        const isMissingCol =
-          insertError.code === '42703' ||
-          insertError.code === 'PGRST204' ||
-          msg.includes('column');
-        if (!isMissingCol) break;
-
-        let stripped = false;
-        if (msg.includes('role') && ('Role' in insertPayload || 'role' in insertPayload)) {
-          delete insertPayload.Role;
-          delete insertPayload.role;
-          stripped = true;
+      if (data.session && data.user) {
+        const resolved = await ensureCredentialProfileForAuthUser(
+          supabase,
+          data.user,
+          authFlowDeps,
+          { fullName, companyName, companyLogo, currency: normalizedCurrency }
+        );
+        if (resolved.account) {
+          try {
+            localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(resolved.account));
+          } catch {}
         }
-        if (msg.includes('currency') && ('currency' in insertPayload || 'Currency' in insertPayload)) {
-          delete insertPayload.currency;
-          delete insertPayload.Currency;
-          stripped = true;
-        }
-        if (!stripped) break;
+        return resolved;
       }
 
-      if (insertError) {
-        return { account: null, error: insertError.message || 'Failed to create user in Credentials table.' };
-      }
-
-      if (!createdRow) {
-        return { account: null, error: 'Sign up failed. Please try again.' };
-      }
-
-      // Read role from DB (checks both Role and role, defaults to 'client')
-      const rawRole = (createdRow.Role ?? createdRow.role)
-        ? String(createdRow.Role ?? createdRow.role).trim().toLowerCase()
-        : null;
-      const assignedRole: UserRole = rawRole === 'developer' ? 'developer' : rawRole === 'owner' ? 'owner' : isOrgOwner ? 'owner' : 'client';
-
-      const customerUid = (createdRow.customer_uid ?? createdRow.uid)
-        ? String(createdRow.customer_uid ?? createdRow.uid)
-        : String(createdRow.id);
-
-      const account: UserAccount = {
-        id: String(createdRow.id),
-        customer_uid: customerUid,
-        uid: customerUid,
-        email: createdRow.Email || normalizedEmail,
-        connected_email: createdRow.connected_email || undefined,
-        name: createdRow.Name || fullName,
-        companyName: createdRow.companyName || companyName,
-        companyLogo: createdRow.companyLogo || undefined,
-        planTier: ((createdRow.Tier ?? createdRow.tier)?.toLowerCase() || 'free') as PlanTierType,
-        billingCycle: 'monthly',
-        currency: getCurrencyCode(createdRow.currency ?? createdRow.Currency ?? normalizedCurrency, 'INR'),
-        role: assignedRole,
-        isOwner: isOrgOwner || assignedRole === 'owner',
-        domain: rootDomain,
-        createdAt: createdRow.created_at || new Date().toISOString(),
-        authenticatedAt: new Date().toISOString(),
+      return {
+        account: null,
+        error: null,
+        requiresEmailConfirmation: true,
       };
-
-      // Persist active session in localStorage
-      localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(account));
-      return { account, error: null };
     } catch (err: any) {
       return { account: null, error: err?.message || 'Network error connecting to Supabase.' };
     }
   }
 
-  // --- LOCAL DEV MODE (Fallback when Supabase .env keys are not provided yet) ---
+  // --- LOCAL DEV MODE Fallback when Supabase .env keys are absent ---
   try {
     const usersDbRaw = localStorage.getItem(STORAGE_KEY_USERS_DB) || '[]';
     const usersDb = JSON.parse(usersDbRaw);
@@ -343,22 +262,15 @@ export async function signUpUser(params: {
       return { account: null, error: 'An account with this work email already exists. Please log in.' };
     }
 
-    // Phase 2: Domain-Level Seat Quota in Local Storage (matches across root domain).
-    // Plans stay exclusive to each person; only the shared seat limit comes
-    // from the highest plan held on the domain (Free/Basic 3, Growth 5, Enterprise 10).
     const domainAccounts = usersDb.filter((u: any) => {
-      const email = String(u.email || '').toLowerCase();
-      return extractRootDomain(email) === rootDomain;
+      const e = String(u.email || '').toLowerCase();
+      return extractRootDomain(e) === rootDomain;
     });
     const domainPlan = resolveDomainSeatPlan(
       domainAccounts.map((u: any) => u.planTier || 'free'),
       domainAccounts.length
     );
-    // The new account keeps its own plan; it does not inherit the domain's
-    // highest plan. Only the seat allowance is shared.
-    const assignedTier: PlanTierType = 'free';
     const isOrgOwner = domainAccounts.length === 0;
-    // Test/internal domains (e.g. scalepods.co) are exempt from seat limits.
     const unlimitedSeats = hasUnlimitedDomainSeats(rootDomain);
 
     if (!unlimitedSeats && domainAccounts.length > 0 && domainAccounts.length >= domainPlan.seats) {
@@ -368,18 +280,16 @@ export async function signUpUser(params: {
       };
     }
 
-    const assignedRole: UserRole = isOrgOwner ? 'owner' : (role || 'client');
-
     const newAccount: UserAccount = {
       id: `usr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
       email: normalizedEmail,
       name: fullName,
       companyName,
       companyLogo: companyLogo || undefined,
-      planTier: assignedTier,
+      planTier: 'free',
       billingCycle: 'monthly',
       currency: normalizedCurrency,
-      role: assignedRole,
+      role: isOrgOwner ? 'owner' : 'client',
       isOwner: isOrgOwner,
       domain: rootDomain,
       createdAt: new Date().toISOString(),
@@ -387,87 +297,70 @@ export async function signUpUser(params: {
     };
 
     const hashedPassword = await hashPassword(password);
-
-    usersDb.push({
-      ...newAccount,
-      password: hashedPassword,
-    });
-
+    usersDb.push({ ...newAccount, password: hashedPassword });
     localStorage.setItem(STORAGE_KEY_USERS_DB, JSON.stringify(usersDb));
     localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(newAccount));
-
     return { account: newAccount, error: null };
   } catch (err: any) {
     return { account: null, error: err?.message || 'Local storage error' };
   }
 }
 
+export async function resendVerificationEmail(email: string): Promise<{ error: string | null }> {
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  if (!isSupabaseConfigured || !supabase || !normalizedEmail) {
+    return { error: 'Enter your work email address to resend the verification email.' };
+  }
+  const { error } = await supabase.auth.resend({
+    type: 'signup',
+    email: normalizedEmail,
+    options: { emailRedirectTo: getGoogleAuthRedirectUrl() },
+  });
+  return { error: error?.message || null };
+}
+
 /**
- * SIGN IN USER:
- * Queries the "Credentials" table by Email and verifies Password.
+ * SIGN IN USER via Supabase Auth:
+ * Authenticates via supabase.auth.signInWithPassword and resolves the linked Credentials row.
  */
 export async function signInUser(params: {
   email: string;
   password: string;
-}): Promise<{ account: UserAccount | null; error: string | null }> {
+}): Promise<{ account: UserAccount | null; error: string | null; emailNotConfirmed?: boolean }> {
   const { email, password } = params;
   const normalizedEmail = email.trim().toLowerCase();
 
   if (isSupabaseConfigured && supabase) {
     try {
-      // 1. Query "Credentials" table for matching Email
-      const { data: userRow, error: fetchError } = await supabase
-        .from('Credentials')
-        .select('*')
-        .ilike('Email', normalizedEmail)
-        .maybeSingle();
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: normalizedEmail,
+        password,
+      });
 
-      if (fetchError) {
-        return { account: null, error: `Authentication error: ${fetchError.message}` };
+      if (error || !data?.user) {
+        const msg = String(error?.message || '');
+        const unconfirmed = msg.toLowerCase().includes('email not confirmed');
+        return {
+          account: null,
+          emailNotConfirmed: unconfirmed,
+          error: unconfirmed
+            ? 'Please confirm your email address first (check your inbox or resend the link below).'
+            : msg || 'Invalid email or password.',
+        };
       }
 
-      if (!userRow) {
-        return { account: null, error: 'No account found with this email. Please sign up.' };
+      const resolved = await ensureCredentialProfileForAuthUser(supabase, data.user, authFlowDeps);
+      if (resolved.error || !resolved.account) {
+        await supabase.auth.signOut().catch(() => {});
+        return { account: null, error: resolved.error || 'Unable to load your workspace account.' };
       }
 
-      // 2. Cryptographically verify password
-      const isPasswordValid = await verifyPassword(password, userRow.Password);
-      if (!isPasswordValid) {
-        return { account: null, error: 'Incorrect password. Please verify your credentials.' };
-      }
-
-      // Read role from DB column "Role" or "role" in Supabase Credentials table
-      const rawRole = (userRow.Role ?? userRow.role)
-        ? String(userRow.Role ?? userRow.role).trim().toLowerCase()
-        : null;
-      const assignedRole: UserRole = rawRole === 'developer' ? 'developer' : 'client';
-
-      const customerUid = (userRow.customer_uid ?? userRow.uid)
-        ? String(userRow.customer_uid ?? userRow.uid)
-        : String(userRow.id);
-
-      const account: UserAccount = {
-        id: String(userRow.id),
-        customer_uid: customerUid,
-        uid: customerUid,
-        email: userRow.Email || normalizedEmail,
-        connected_email: userRow.connected_email || undefined,
-        name: userRow.Name || 'Admin',
-        companyName: userRow.companyName || 'My Enterprise',
-        companyLogo: userRow.companyLogo || undefined,
-        planTier: ((userRow.Tier ?? userRow.tier)?.toLowerCase() || 'free') as PlanTierType,
-        billingCycle: 'monthly',
-        currency: getCurrencyCode(userRow.currency ?? userRow.Currency, 'INR'),
-        role: assignedRole,
-        createdAt: userRow.created_at || new Date().toISOString(),
-        authenticatedAt: new Date().toISOString(),
-      };
-
-      // Persist active session in localStorage
-      localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(account));
-      return { account, error: null };
+      try {
+        localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(resolved.account));
+      } catch {}
+      return { account: resolved.account, error: null };
     } catch (err: any) {
-      return { account: null, error: err?.message || 'Failed to authenticate with Supabase.' };
+      return { account: null, error: err?.message || 'Failed to authenticate with Supabase Auth.' };
     }
   }
 
@@ -475,23 +368,16 @@ export async function signInUser(params: {
   try {
     const usersDbRaw = localStorage.getItem(STORAGE_KEY_USERS_DB) || '[]';
     const usersDb = JSON.parse(usersDbRaw);
-
-    const userRecord = usersDb.find(
-      (u: any) => u.email.toLowerCase() === normalizedEmail
-    );
-
+    const userRecord = usersDb.find((u: any) => u.email.toLowerCase() === normalizedEmail);
     if (!userRecord) {
       return { account: null, error: 'No account found with this email. Please sign up.' };
     }
-
     const isPasswordValid = await verifyPassword(password, userRecord.password);
     if (!isPasswordValid) {
       return { account: null, error: 'Incorrect password. Please verify your credentials.' };
     }
-
     const rawRole = userRecord.role ? String(userRecord.role).trim().toLowerCase() : null;
     const assignedRole: UserRole = rawRole === 'developer' ? 'developer' : 'client';
-
     const account: UserAccount = {
       id: userRecord.id,
       customer_uid: userRecord.customer_uid || userRecord.uid || userRecord.id,
@@ -508,7 +394,6 @@ export async function signInUser(params: {
       createdAt: userRecord.createdAt,
       authenticatedAt: new Date().toISOString(),
     };
-
     localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(account));
     return { account, error: null };
   } catch (err: any) {
@@ -516,161 +401,21 @@ export async function signInUser(params: {
   }
 }
 
-function generateUnusablePassword(): string {
-  const bytes = new Uint8Array(32);
-  if (globalThis.crypto?.getRandomValues) {
-    globalThis.crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
-  }
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
-function companyNameFromEmail(email: string): string {
-  const domainPart = email.split('@')[1]?.split('.')[0] || 'My Enterprise';
-  const words = domainPart
-    .split(/[-_]+/)
-    .filter(Boolean)
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1));
-  return words.join(' ') || 'My Enterprise';
-}
-
-function defaultGoogleLogo(fullName: string): string {
-  const initial = (fullName.trim().charAt(0) || 'R').toUpperCase().replace(/[<>&"']/g, '');
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" rx="28" fill="#7c3aed"/><text x="64" y="80" font-size="56" text-anchor="middle" fill="#ffffff" font-family="Arial,sans-serif">${initial}</text></svg>`;
-  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
-}
-
-function accountFromGoogleCredentialRow(row: any, fallbackEmail: string): UserAccount {
-  const rawRole = (row.Role ?? row.role)
-    ? String(row.Role ?? row.role).trim().toLowerCase()
-    : null;
-  const assignedRole: UserRole = rawRole === 'developer' ? 'developer' : rawRole === 'owner' ? 'owner' : 'client';
-  const customerUid = (row.customer_uid ?? row.uid)
-    ? String(row.customer_uid ?? row.uid)
-    : String(row.id);
-  const domain = row.domain || String(row.Email || row.email || fallbackEmail).split('@')[1] || '';
-
-  return {
-    id: String(row.id),
-    customer_uid: customerUid,
-    uid: customerUid,
-    email: row.Email || row.email || fallbackEmail,
-    connected_email: row.connected_email || undefined,
-    name: row.Name || row.name || fallbackEmail.split('@')[0],
-    companyName: row.companyName || row.company_name || companyNameFromEmail(fallbackEmail),
-    companyLogo: row.companyLogo || row.company_logo || undefined,
-    planTier: ((row.Tier ?? row.tier)?.toLowerCase() || 'free') as PlanTierType,
-    billingCycle: row.billingCycle || 'monthly',
-    currency: getCurrencyCode(row.currency ?? row.Currency, 'INR'),
-    role: assignedRole,
-    isOwner: assignedRole === 'owner',
-    domain,
-    createdAt: row.created_at || new Date().toISOString(),
-    authenticatedAt: new Date().toISOString(),
-  };
-}
-
-/**
- * Resolves a verified Google identity against the custom Credentials table.
- * Existing accounts sign in directly; new Google users are created with an
- * unusable random password and can still use email/password reset later.
- */
-export async function signInWithGoogleUser(params: {
-  email: string;
-  fullName?: string;
-  avatarUrl?: string;
-}): Promise<{ account: UserAccount | null; error: string | null }> {
-  const normalizedEmail = params.email.trim().toLowerCase();
-  const fullName = String(params.fullName || '').trim() || normalizedEmail.split('@')[0];
-
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
-    return { account: null, error: 'Google did not return a valid email address.' };
-  }
-
-  const newAccountParams = {
-    email: normalizedEmail,
-    password: generateUnusablePassword(),
-    fullName,
-    companyName: companyNameFromEmail(normalizedEmail),
-    companyLogo: params.avatarUrl || defaultGoogleLogo(fullName),
-    role: 'client' as UserRole,
-  };
-
-  if (isSupabaseConfigured && supabase) {
-    try {
-      const row = await readCredentialsRow([[
-        { column: 'Email', operator: 'ilike', value: normalizedEmail },
-        { column: 'email', operator: 'ilike', value: normalizedEmail },
-      ]]);
-
-      if (row) {
-        const account = accountFromGoogleCredentialRow(row, normalizedEmail);
-        localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(account));
-        return { account, error: null };
-      }
-
-      const emailValidation = validateWorkEmail(normalizedEmail);
-      if (!emailValidation.isValid) {
-        return {
-          account: null,
-          error: emailValidation.error || 'Google sign-up requires a corporate work email.',
-        };
-      }
-
-      return signUpUser(newAccountParams);
-    } catch (err: any) {
-      return { account: null, error: err?.message || 'Unable to sign in with Google.' };
-    }
-  }
-
-  // Local dev fallback keeps the same lookup/create behaviour without Supabase.
-  try {
-    const usersDbRaw = localStorage.getItem(STORAGE_KEY_USERS_DB) || '[]';
-    const usersDb = JSON.parse(usersDbRaw);
-    const existing = usersDb.find(
-      (user: any) => String(user.email || '').toLowerCase() === normalizedEmail
-    );
-
-    if (existing) {
-      const account: UserAccount = {
-        id: existing.id,
-        customer_uid: existing.customer_uid || existing.uid || existing.id,
-        uid: existing.uid || existing.customer_uid || existing.id,
-        email: existing.email,
-        name: existing.name,
-        companyName: existing.companyName,
-        companyLogo: existing.companyLogo,
-        planTier: existing.planTier || 'free',
-        billingCycle: existing.billingCycle || 'monthly',
-        currency: getCurrencyCode(existing.currency, 'INR'),
-        role: existing.role || 'client',
-        createdAt: existing.createdAt || new Date().toISOString(),
-        authenticatedAt: new Date().toISOString(),
-      };
-      localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(account));
-      return { account, error: null };
-    }
-
-    return signUpUser(newAccountParams);
-  } catch (err: any) {
-    return { account: null, error: err?.message || 'Local Google sign-in failed.' };
-  }
-}
-
 /**
  * SIGN OUT:
- * Clears Supabase session and localStorage.
+ * Clears Supabase Auth session and localStorage cache.
  */
 export async function signOutUser(): Promise<void> {
   if (isSupabaseConfigured && supabase) {
     try {
       await supabase.auth.signOut();
-    } catch (e) {
-      // Ignored for custom credentials table
+    } catch {
+      // Ignore network errors while clearing local session.
     }
   }
-  localStorage.removeItem(STORAGE_KEY_USER);
+  try {
+    localStorage.removeItem(STORAGE_KEY_USER);
+  } catch {}
 }
 
 interface CredentialFilter {

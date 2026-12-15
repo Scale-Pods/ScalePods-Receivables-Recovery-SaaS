@@ -13,7 +13,9 @@ import { PricingPlan, pricingPlans } from './data/landingData';
 import { DashboardView } from './dashboard/App';
 import { isDashboardPath } from './dashboard/routes';
 import {
+  supabase,
   signOutUser,
+  resolveAuthenticatedAccount,
   updatePlanTierInSupabase,
   fetchRemoteAccountState,
   isSupabaseConfigured,
@@ -192,6 +194,36 @@ export function App() {
     };
   }, [syncUserFromSupabase]);
 
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) return;
+    const { data: subscription } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY') return;
+      if (event === 'SIGNED_OUT') {
+        try {
+          localStorage.removeItem(STORAGE_KEY_USER);
+        } catch {}
+        setCurrentUser(null);
+        setActiveView((prev) => (prev === 'dashboard' ? 'landing' : prev));
+        if (isDashboardPath(window.location.pathname)) {
+          window.history.pushState({}, '', '/');
+        }
+        return;
+      }
+      if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') && session?.user) {
+        const path = window.location.pathname.toLowerCase();
+        if (path.startsWith('/reset-password') || path.startsWith('/auth/google/callback') || path === '/auth/callback') {
+          return;
+        }
+        void resolveAuthenticatedAccount(session.user).then(({ account }) => {
+          if (account) setCurrentUser(account);
+        });
+      }
+    });
+    return () => {
+      subscription?.subscription?.unsubscribe();
+    };
+  }, []);
+
   // Protected pages must never render without a signed-in account. Send the
   // visitor back to the landing page, scrub the protected URL and open sign-in.
   const redirectToLogin = useCallback(() => {
@@ -210,13 +242,18 @@ export function App() {
       const path = window.location.pathname.toLowerCase();
       const hash = window.location.hash.toLowerCase();
 
-      // Check the Google login callback first. The older /auth/callback/google
-      // route is reserved for Gmail mailbox connection and must keep working.
-      if (path.startsWith('/auth/google/callback')) {
+      // Check Gmail mailbox OAuth (/auth/callback/google) BEFORE general /auth/callback.
+      if (path.startsWith('/auth/callback/google')) {
+        setActiveView('oauth-callback');
+        setIsPurchaseModalOpen(false);
+      } else if (path.startsWith('/auth/google/callback') || path === '/auth/callback') {
         setActiveView('google-auth-callback');
         setIsPurchaseModalOpen(false);
-      } else if (path.startsWith('/auth/callback')) {
-        setActiveView('oauth-callback');
+      } else if (path === '/auth') {
+        const params = new URLSearchParams(window.location.search);
+        setAuthModalMode(params.get('mode') === 'signup' ? 'signup' : 'signin');
+        setIsAuthModalOpen(true);
+        setActiveView('landing');
         setIsPurchaseModalOpen(false);
       } else if (path === '/reset-password') {
         setActiveView('reset-password');

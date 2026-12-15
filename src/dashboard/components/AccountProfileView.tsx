@@ -202,7 +202,7 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
         return;
       }
 
-      const nextAuthenticatedAt = result.passwordChangedAt || new Date().toISOString();
+      const nextAuthenticatedAt = new Date().toISOString();
       const updatedAccount: UserAccount = {
         ...user,
         authenticatedAt: nextAuthenticatedAt,
@@ -216,7 +216,7 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
       onToast?.(
         'success',
         'Password updated',
-        'Your new password is saved and older sessions have been signed out.'
+        'Your new password has been saved.'
       );
     } catch (err: any) {
       const message = err?.message || 'Unexpected error while updating your password.';

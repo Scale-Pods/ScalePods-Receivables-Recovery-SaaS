@@ -218,8 +218,11 @@ export const EmailIntegrationCard: React.FC<EmailIntegrationCardProps> = ({
               To enable 1-click Google Workspace connection, add your OAuth Client ID into your <code className="px-1 py-0.5 rounded bg-amber-500/20 font-mono">.env</code>:
             </p>
             <pre className="p-2.5 rounded-lg bg-black/80 text-amber-300 font-mono text-[11px] overflow-x-auto">
-{`VITE_GOOGLE_CLIENT_ID="your-client-id.apps.googleusercontent.com"
-VITE_GOOGLE_CLIENT_SECRET="your-client-secret"`}
+{`# Browser (public):
+VITE_GOOGLE_CLIENT_ID="your-client-id.apps.googleusercontent.com"
+# Server-side only (Vercel / .env):
+GOOGLE_CLIENT_ID="your-client-id.apps.googleusercontent.com"
+GOOGLE_CLIENT_SECRET="your-client-secret"`}
             </pre>
             <p className="text-[11px] text-amber-800 dark:text-amber-300">
               Make sure you have added <code className="font-mono">{window.location.origin}/auth/callback/google</code> to your Google Cloud Console <strong>Authorized redirect URIs</strong>.

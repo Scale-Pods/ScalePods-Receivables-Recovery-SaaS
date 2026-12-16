@@ -13,6 +13,7 @@ import chatImageHandler from './api/chat-image.js'
 import customerPortalHandler from './api/customer-portal.js'
 import exchangeRatesHandler from './api/exchange-rates.js'
 import authLoginHandler from './api/auth-login.js'
+import authProfileHandler from './api/auth-profile.js'
 
 function googleTokenExchangePlugin(env: Record<string, string>): Plugin {
   return {
@@ -281,6 +282,22 @@ function authLoginPlugin(env: Record<string, string>): Plugin {
   }
 }
 
+function authProfilePlugin(env: Record<string, string>): Plugin {
+  return {
+    name: 'auth-profile-dev-middleware',
+    configureServer(server) {
+      server.middlewares.use('/api/auth-profile', async (req, res) => {
+        await authProfileHandler(req, res, env)
+      })
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use('/api/auth-profile', async (req, res) => {
+        await authProfileHandler(req, res, env)
+      })
+    },
+  }
+}
+
 function invoiceWorkflowPlugin(env: Record<string, string>): Plugin {
   const routes: Record<string, ReturnType<typeof createInvoiceWorkflowHandler>> = {
     '/api/invoice-extract': createInvoiceWorkflowHandler('extract'),
@@ -318,7 +335,7 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
 
   return {
-    plugins: [react(), googleTokenExchangePlugin(env), planLimitsPlugin(env), aiChatPlugin(env), aiCredentialsPlugin(env), callCredentialsPlugin(env), dialnexaVoicesPlugin(env), dialnexaPhoneNumbersPlugin(env), dialnexaAgentsPlugin(env), chatImagePlugin(), exchangeRatesPlugin(env), authLoginPlugin(env), invoiceWorkflowPlugin(env)],
+    plugins: [react(), googleTokenExchangePlugin(env), planLimitsPlugin(env), aiChatPlugin(env), aiCredentialsPlugin(env), callCredentialsPlugin(env), dialnexaVoicesPlugin(env), dialnexaPhoneNumbersPlugin(env), dialnexaAgentsPlugin(env), chatImagePlugin(), exchangeRatesPlugin(env), authLoginPlugin(env), authProfilePlugin(env), invoiceWorkflowPlugin(env)],
     resolve: {
       alias: [
         // Keep generated/copied UI primitives at the requested root-level /components/ui path.

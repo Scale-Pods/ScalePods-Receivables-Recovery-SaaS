@@ -81,6 +81,30 @@ export async function startGoogleSignIn(): Promise<{ error: string | null }> {
   return { error: null };
 }
 
+async function resolveProfileViaServer(accessToken: string): Promise<{
+  account: UserAccount | null;
+  error: string | null;
+  handled: boolean;
+}> {
+  try {
+    const res = await fetch('/api/auth-profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ access_token: accessToken }),
+    });
+    const payload = await res.json().catch(() => ({} as any));
+    if (!res.ok) {
+      return { account: null, error: payload?.error || 'Unable to resolve workspace account.', handled: true };
+    }
+    if (payload?.account?.email) {
+      return { account: payload.account as UserAccount, error: null, handled: true };
+    }
+    return { account: null, error: 'Unable to resolve workspace account.', handled: true };
+  } catch {
+    return { account: null, error: null, handled: false };
+  }
+}
+
 /**
  * Completes the Supabase Auth callback (/auth/google/callback or /auth/callback):
  * handles PKCE ?code=..., email OTP ?token_hash=..., or hydrated session, then
@@ -102,11 +126,62 @@ export async function completeGoogleSignIn(): Promise<{
   callbackInFlightKey = currentUrl;
   callbackInFlightPromise = (async () => {
     try {
+      // Exchange code / verify session on the client (needs browser PKCE storage).
+      const url = new URL(currentUrl, window.location.origin);
+      const searchParams = url.searchParams;
+      const hashParams = new URLSearchParams(String(url.hash || '').replace(/^#/, ''));
+      const providerError =
+        searchParams.get('error_description') ||
+        hashParams.get('error_description') ||
+        searchParams.get('error') ||
+        hashParams.get('error');
+      if (providerError) {
+        return { account: null, error: providerError === 'access_denied' ? 'Google sign-in was cancelled.' : providerError };
+      }
+
+      const code = String(searchParams.get('code') || '').trim();
+      const tokenHash = String(searchParams.get('token_hash') || '').trim();
+      const type = String(searchParams.get('type') || '').trim();
+
+      if (code) {
+        const { error } = await supabase.auth.exchangeCodeForSession(code);
+        if (error) {
+          const existing = await supabase.auth.getSession().catch(() => null);
+          if (!existing?.data?.session?.user) {
+            return { account: null, error: error.message || 'Unable to complete sign-in.' };
+          }
+        }
+      } else if (tokenHash && type) {
+        const { error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type: type as any });
+        if (error) {
+          return { account: null, error: error.message || 'Verification link is invalid or expired.' };
+        }
+      }
+
+      const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+      const session = sessionData?.session;
+      if (sessionError || !session?.user) {
+        return { account: null, error: sessionError?.message || 'Authentication session could not be verified.' };
+      }
+
+      // Prefer server-side profile provisioning (service role) to avoid RLS blocking Credentials.
+      const serverResolved = await resolveProfileViaServer(session.access_token);
+      if (serverResolved.handled) {
+        if (serverResolved.account) {
+          try { localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(serverResolved.account)); } catch {}
+          return { account: serverResolved.account, error: null };
+        }
+        // Server endpoint responded with an error (e.g. blocked personal email).
+        if (serverResolved.error) {
+          await supabase.auth.signOut().catch(() => {});
+          return { account: null, error: serverResolved.error };
+        }
+      }
+
+      // Fallback: client-side resolution (works when RLS allows).
       const result = await completeAuthCallbackFlow(supabase, currentUrl, authFlowDeps);
       if (result.account) {
-        try {
-          localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(result.account));
-        } catch {}
+        try { localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(result.account)); } catch {}
       }
       return result;
     } catch (err: any) {
@@ -126,6 +201,25 @@ export async function resolveAuthenticatedAccount(
   if (!isSupabaseConfigured || !supabase || !authUser) {
     return { account: null, error: 'No active authenticated user.' };
   }
+
+  // Prefer server-side provisioning (service role) to avoid RLS blocking Credentials.
+  try {
+    const { data } = await supabase.auth.getSession();
+    const token = data?.session?.access_token;
+    if (token) {
+      const serverResolved = await resolveProfileViaServer(token);
+      if (serverResolved.handled) {
+        if (serverResolved.account) {
+          try { localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(serverResolved.account)); } catch {}
+          return { account: serverResolved.account, error: null };
+        }
+        if (serverResolved.error) return { account: null, error: serverResolved.error };
+      }
+    }
+  } catch {
+    // fall back to client-side resolution
+  }
+
   const result = await ensureCredentialProfileForAuthUser(supabase, authUser, authFlowDeps);
   if (result.account) {
     try {

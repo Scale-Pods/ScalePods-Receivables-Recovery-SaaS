@@ -92,6 +92,10 @@ function createMockSupabase({ credentials = [], authUser = null } = {}) {
         state.credentials.push(...pendingInsert);
         return builder;
       },
+      update(payload) {
+        state.lastUpdate = payload;
+        return builder;
+      },
       single() {
         const row = pendingInsert?.[0] || runSelect()[0] || null;
         return Promise.resolve({ data: row ? { ...row } : null, error: null });
@@ -229,6 +233,53 @@ test('completeAuthCallbackFlow supports email verification OTP and enforces doma
   assert.equal(created.account.customer_uid, 'sb-new-1');
 });
 
+test('provisioning strips only the exact missing column and keeps uid for RLS', async () => {
+  const attempts = [];
+  const supabase = {
+    from(table) {
+      assert.equal(table, 'Credentials');
+      let pending = null;
+      const builder = {
+        select() { return builder; },
+        insert(rows) { pending = rows[0]; return builder; },
+        eq() { return builder; },
+        ilike() { return builder; },
+        maybeSingle() { return Promise.resolve({ data: null, error: null }); },
+        single() {
+          attempts.push({ ...pending });
+          // First attempt fails because customer_uid does not exist. If `uid`
+          // is also stripped here, the next insert would violate RLS.
+          if (attempts.length === 1 && 'customer_uid' in pending) {
+            return Promise.resolve({
+              data: null,
+              error: { code: '42703', message: 'column "customer_uid" of relation "Credentials" does not exist' },
+            });
+          }
+          return Promise.resolve({ data: { id: 99, ...pending }, error: null });
+        },
+        then(resolve, reject) {
+          return Promise.resolve({ data: [], error: null }).then(resolve, reject);
+        },
+      };
+      return builder;
+    },
+    auth: { getSession: async () => ({ data: { session: null }, error: null }) },
+  };
+
+  const result = await ensureCredentialProfileForAuthUser(
+    supabase,
+    { id: 'sb-uuid-5', email: 'alex@newco.io', user_metadata: {} },
+    testDeps
+  );
+
+  assert.equal(result.error, null);
+  assert.equal(attempts.length, 2);
+  assert.equal('customer_uid' in attempts[0], true);
+  assert.equal('customer_uid' in attempts[1], false);
+  // This is the regression: uid must survive the retry so RLS can match auth.uid().
+  assert.equal(attempts[1].uid, 'sb-uuid-5');
+});
+
 test('frontend bundle configuration never exposes server-side secrets', () => {
   const root = path.resolve(import.meta.dirname, '..');
   const viteCfg = fs.readFileSync(path.join(root, 'vite.config.ts'), 'utf8');
@@ -322,3 +373,85 @@ test('auth-login prepare_password_reset returns 404 when email has no account an
   assert.equal(okRes.statusCode, 200);
   assert.equal(okRes.json().exists, true);
 });
+
+test('auth-login check_reset_email rejects unconfirmed and unknown auth users', async () => {
+  const credentials = [
+    { id: 1, Email: 'confirmed@acmecorp.com', Tier: 'free' },
+    { id: 2, Email: 'unconfirmed@acmecorp.com', Tier: 'free' },
+  ];
+  const authUsers = [
+    { id: 'u1', email: 'confirmed@acmecorp.com', email_confirmed_at: '2025-01-01T00:00:00Z' },
+    { id: 'u2', email: 'unconfirmed@acmecorp.com', email_confirmed_at: null },
+  ];
+  const sb = createMockSupabase({ credentials });
+  const adminClient = {
+    ...sb,
+    auth: {
+      admin: {
+        async listUsers() { return { data: { users: authUsers }, error: null }; },
+      },
+    },
+  };
+
+  const unknownRes = createServerMockRes();
+  await authLoginHandler(
+    { method: 'POST', body: { action: 'check_reset_email', email: 'stranger@acmecorp.com' } },
+    unknownRes,
+    {},
+    { adminClient, anonClient: {} }
+  );
+  assert.equal(unknownRes.statusCode, 404);
+  assert.match(String(unknownRes.json().error), /no verified account/i);
+
+  const unconfirmedRes = createServerMockRes();
+  await authLoginHandler(
+    { method: 'POST', body: { action: 'check_reset_email', email: 'unconfirmed@acmecorp.com' } },
+    unconfirmedRes,
+    {},
+    { adminClient, anonClient: {} }
+  );
+  assert.equal(unconfirmedRes.statusCode, 404);
+  assert.match(String(unconfirmedRes.json().error), /no verified account/i);
+
+  const okRes = createServerMockRes();
+  await authLoginHandler(
+    { method: 'POST', body: { action: 'check_reset_email', email: 'confirmed@acmecorp.com' } },
+    okRes,
+    {},
+    { adminClient, anonClient: {} }
+  );
+  assert.equal(okRes.statusCode, 200);
+  assert.equal(okRes.json().exists, true);
+});
+
+test('auth-login finalize_password_reset stamps password_changed_at via service role', async () => {
+  const sb = createMockSupabase({
+    credentials: [{ id: 1, Email: 'owner@acmecorp.com', Tier: 'free' }],
+  });
+  const adminClient = {
+    ...sb,
+    auth: { admin: {} },
+  };
+  const anonClient = {
+    auth: {
+      async getUser(token) {
+        assert.equal(token, 'tok');
+        return { data: { user: { id: 'u1', email: 'owner@acmecorp.com' } }, error: null };
+      },
+    },
+  };
+
+  const res = createServerMockRes();
+  await authLoginHandler(
+    { method: 'POST', body: { action: 'finalize_password_reset', access_token: 'tok' } },
+    res,
+    {},
+    { adminClient, anonClient }
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.ok(res.json().password_changed_at);
+  assert.ok(sb.state.lastUpdate);
+  assert.ok(sb.state.lastUpdate.password_changed_at);
+});
+

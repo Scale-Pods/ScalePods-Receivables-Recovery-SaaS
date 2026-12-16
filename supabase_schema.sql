@@ -22,6 +22,7 @@ create table if not exists public."Credentials" (
   "companyName" text,
   "companyLogo" text,
   uid uuid unique,
+  customer_uid text,
   "Plan_Expiry" text,
   "Plan_Starts" text,
   "Invoice_limit" text,
@@ -43,6 +44,7 @@ create table if not exists public."Credentials" (
 );
 
 -- Incremental migrations for existing installs
+alter table public."Credentials" add column if not exists customer_uid text;
 alter table public."Credentials" add column if not exists connected_email text;
 alter table public."Credentials" add column if not exists "Sequence" text;
 alter table public."Credentials" add column if not exists currency text not null default 'INR';

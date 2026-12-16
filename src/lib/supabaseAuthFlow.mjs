@@ -173,18 +173,37 @@ export async function ensureCredentialProfileForAuthUser(
     uid: authUser?.id || '',
   });
   if (existingRow) {
-    return {
-      account: buildAccountFromCredentialRow(existingRow, {
-        email: normalizedEmail,
-        authUid: authUser?.id || '',
-        fullName,
-        companyName,
-        companyLogo,
-        currency,
-        getCurrencyCode: deps.getCurrencyCode,
-      }),
-      error: null,
-    };
+    const account = buildAccountFromCredentialRow(existingRow, {
+      email: normalizedEmail,
+      authUid: authUser?.id || '',
+      fullName,
+      companyName,
+      companyLogo,
+      currency,
+      getCurrencyCode: deps.getCurrencyCode,
+    });
+
+    // If the row has no stable identifier (e.g. a legacy signup created before
+    // Supabase Auth was introduced), bind it to the verified auth user so the
+    // built-in "Credentials update own row" RLS policy can match on uid.
+    const storedUid = String(existingRow.uid ?? existingRow.customer_uid ?? '').trim();
+    const needsUidBackfill =
+      authUser?.id &&
+      (!storedUid || (existingRow.id != null && storedUid === String(existingRow.id)));
+    if (needsUidBackfill && typeof supabase?.from === 'function') {
+      const idValue = Number(existingRow.id);
+      const idFilter =
+        Number.isFinite(idValue) && idValue > 0 && String(idValue) === String(existingRow.id)
+          ? idValue
+          : existingRow.id;
+      const payload = { uid: authUser.id, customer_uid: authUser.id };
+      const byUid = await supabase.from('Credentials').update(payload).eq('id', idFilter);
+      if (byUid?.error) {
+        await supabase.from('Credentials').update(payload).eq('Email', normalizedEmail);
+      }
+    }
+
+    return { account, error: null };
   }
 
   // 2. New user -> enforce corporate work email + domain seat quota
@@ -250,11 +269,22 @@ export async function ensureCredentialProfileForAuthUser(
       insertError.code === '42703' || insertError.code === 'PGRST204' || msg.includes('column');
     if (!isMissingCol) break;
 
+    // Extract the exact missing column from messages like
+    // 'column "customer_uid" of relation "Credentials" does not exist'.
+    // Do NOT use substring matching here: 'customer_uid'.includes('uid') is
+    // true, and stripping `uid` breaks the RLS `uid = auth.uid()` check.
+    const quotedCol = insertError.message?.match(/column\s+"([^"]+)"/i)?.[1];
     let stripped = false;
-    for (const col of ['Role', 'role', 'currency', 'Currency', 'uid', 'customer_uid']) {
-      if (msg.includes(col.toLowerCase()) && col in insertPayload) {
-        delete insertPayload[col];
-        stripped = true;
+    if (quotedCol && quotedCol in insertPayload) {
+      delete insertPayload[quotedCol];
+      stripped = true;
+    } else {
+      for (const col of ['customer_uid', 'Role', 'role', 'currency', 'Currency', 'uid']) {
+        if (new RegExp(`\\b${col}\\b`, 'i').test(msg) && col in insertPayload) {
+          delete insertPayload[col];
+          stripped = true;
+          break;
+        }
       }
     }
     if (!stripped) break;

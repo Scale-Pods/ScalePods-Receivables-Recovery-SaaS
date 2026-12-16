@@ -16,24 +16,34 @@ export async function requestPasswordReset(email: string): Promise<PasswordReset
   }
 
   try {
-    // Verify account exists in Credentials (and prepare legacy users for Supabase reset).
+    // Verify the account exists in Credentials AND in Supabase Auth (confirmed).
+    // `resetPasswordForEmail` resolves successfully even for unknown emails, so
+    // without this check the form always claims mail was sent when none was.
     try {
       const checkRes = await fetch('/api/auth-login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'prepare_password_reset', email: cleanEmail }),
+        body: JSON.stringify({ action: 'check_reset_email', email: cleanEmail }),
       });
-      const checkPayload = await checkRes.json().catch(() => ({} as any));
-      if (!checkRes.ok) {
-        return {
-          success: false,
-          message:
-            checkPayload?.error ||
-            (checkRes.status === 404
-              ? 'No account exists with this email address.'
-              : 'Unable to send the reset link right now. Please try again.'),
-        };
+      if (checkRes.ok) {
+        const checkPayload = await checkRes.json().catch(() => ({} as any));
+        if (!checkPayload?.exists) {
+          return {
+            success: false,
+            message: 'No verified account exists with this email address.',
+          };
+        }
+      } else {
+        const checkPayload = await checkRes.json().catch(() => ({} as any));
+        if (checkRes.status === 404) {
+          return {
+            success: false,
+            message: checkPayload?.error || 'No verified account exists with this email address.',
+          };
+        }
       }
+      // Network errors fall through in offline dev; deployment errors surface a
+      // generic failure only when resetPasswordForEmail itself fails.
     } catch {
       // Only fall through if API endpoint itself is unreachable in offline dev.
     }
@@ -45,6 +55,13 @@ export async function requestPasswordReset(email: string): Promise<PasswordReset
     });
 
     if (error) {
+      const message = String(error.message || '').toLowerCase();
+      if (message.includes('not found') || message.includes('no user')) {
+        return {
+          success: false,
+          message: 'No verified account exists with this email address.',
+        };
+      }
       return {
         success: false,
         message: error.message || 'Unable to send the reset link right now. Please try again.',
@@ -53,7 +70,7 @@ export async function requestPasswordReset(email: string): Promise<PasswordReset
 
     return {
       success: true,
-      message: `Password reset link sent to ${cleanEmail}. Please check your inbox.`,
+      message: `Password reset link sent to ${cleanEmail}. Please check your inbox and spam folder.`,
     };
   } catch (err: any) {
     return {
@@ -84,28 +101,48 @@ export async function prepareRecoverySession(): Promise<{ ready: boolean; error?
     }
 
     if (code) {
-      const { error } = await supabase.auth.exchangeCodeForSession(code);
+      const { error } = await supabase.auth.exchangeCodeForSession(code).catch((e: any) => ({
+        error: e,
+      }));
       if (error) {
         // detectSessionInUrl may have already exchanged this PKCE code.
         const existing = await supabase.auth.getSession().catch(() => null);
         if (!existing?.data?.session?.user) {
-          return { ready: false, error: error.message || 'Recovery link is invalid or has expired.' };
+          return {
+            ready: false,
+            error: error.message || 'Recovery link is invalid or has expired.',
+          };
         }
       }
     } else if (tokenHash && type === 'recovery') {
-      const { error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type: 'recovery' });
+      const { error } = await supabase.auth
+        .verifyOtp({ token_hash: tokenHash, type: 'recovery' })
+        .catch((e: any) => ({ error: e }));
       if (error) {
-        return { ready: false, error: error.message || 'Recovery link is invalid or has expired.' };
+        // detectSessionInUrl may have already verified this token.
+        const existing = await supabase.auth.getSession().catch(() => null);
+        if (!existing?.data?.session?.user) {
+          return {
+            ready: false,
+            error: error.message || 'Recovery link is invalid or has expired.',
+          };
+        }
       }
     }
   }
 
-  const { data, error } = await supabase.auth.getSession();
-  if (error || !data?.session?.user) {
-    return {
-      ready: false,
-      error: error?.message || 'Recovery session expired or missing. Please request a new reset link.',
-    };
+  // `getUser()` re-validates against Supabase Auth; `getSession()` alone can
+  // return a stale session left over from a different tab.
+  const { data, error } = await supabase.auth.getUser();
+  if (error || !data?.user) {
+    const fallback = await supabase.auth.getSession().catch(() => null);
+    if (!fallback?.data?.session?.user) {
+      return {
+        ready: false,
+        error:
+          error?.message || 'Recovery session expired or missing. Please request a new reset link.',
+      };
+    }
   }
 
   return { ready: true };
@@ -126,6 +163,22 @@ export async function confirmPasswordReset(password: string): Promise<PasswordRe
         success: false,
         message: error.message || 'Unable to update your password. Request a fresh reset link.',
       };
+    }
+
+    // Mark the password change in Credentials so other tabs/devices are forced to
+    // re-authenticate. Uses the server (service role) to bypass browser RLS.
+    try {
+      const { data } = await supabase.auth.getSession();
+      const token = data?.session?.access_token;
+      if (token) {
+        await fetch('/api/auth-login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'finalize_password_reset', access_token: token }),
+        }).catch(() => {});
+      }
+    } catch {
+      // Non-fatal: the password itself has already been updated in Supabase Auth.
     }
 
     // Clear active session so the user signs in cleanly with their new password.
@@ -174,6 +227,21 @@ export async function changeAccountPassword(params: {
         success: false,
         message: updateError.message || 'Unable to update password right now.',
       };
+    }
+
+    // Stamp the change so other sessions are invalidated on next sync.
+    try {
+      const { data } = await supabase.auth.getSession();
+      const token = data?.session?.access_token;
+      if (token) {
+        await fetch('/api/auth-login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'finalize_password_reset', access_token: token }),
+        }).catch(() => {});
+      }
+    } catch {
+      // Non-fatal.
     }
 
     return {

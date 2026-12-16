@@ -194,9 +194,15 @@ export default async function handler(req, res, env = process.env, deps = {}) {
   const action = String(payload.action || '').trim();
   const email = String(payload.email || '').trim().toLowerCase();
   const password = String(payload.password || '');
-  if (action === 'prepare_password_reset') {
+  const accessToken = String(payload.access_token || '').trim();
+  if (action === 'prepare_password_reset' || action === 'check_reset_email') {
     if (!email) {
       sendJson(res, 400, { error: 'Enter the email address for your account.' });
+      return;
+    }
+  } else if (action === 'finalize_password_reset') {
+    if (!accessToken) {
+      sendJson(res, 400, { error: 'Missing access_token.' });
       return;
     }
   } else if (!email || !password) {
@@ -224,9 +230,54 @@ export default async function handler(req, res, env = process.env, deps = {}) {
       auth: { autoRefreshToken: false, persistSession: false },
     });
 
-  if (action === 'prepare_password_reset') {
+  if (action === 'finalize_password_reset') {
+    // Called after supabase.auth.updateUser({ password }) succeeds. Writes a
+    // timestamp to Credentials so other tabs/devices are forced to re-authenticate
+    // with the new password (see App.tsx passwordChangedAt check). Uses the
+    // service-role client so this works even when browser RLS is misconfigured.
+    try {
+      const { data: userData, error: userError } = await anonClient.auth.getUser(accessToken);
+      const authUser = userData?.user;
+      if (userError || !authUser?.email) {
+        sendJson(res, 401, { error: 'Invalid or expired session.' });
+        return;
+      }
+
+      const changedAt = new Date().toISOString();
+      const row = await findCredentialRow(adminClient, authUser.email, authUser.id);
+      if (row?.id != null) {
+        await adminClient.from('Credentials').update({ password_changed_at: changedAt }).eq('id', row.id);
+      }
+
+      sendJson(res, 200, { password_changed_at: changedAt });
+    } catch (error) {
+      console.error('finalize_password_reset error:', error);
+      sendJson(res, 500, { error: 'Unable to finalize password reset.' });
+    }
+    return;
+  }
+
+  if (action === 'prepare_password_reset' || action === 'check_reset_email') {
+    // Lightweight check used by the forgot-password form before calling Supabase
+    // Auth. resetPasswordForEmail() resolves successfully even for unknown or
+    // unconfirmed emails, so we surface the real state here.
     try {
       const credentialRow = await findCredentialRow(adminClient, email, '');
+      const existingAuthUser = await findAuthUserByEmail(adminClient, email).catch(() => null);
+
+      if (action === 'check_reset_email') {
+        // Do not reveal which check failed; only that the account cannot receive a reset.
+        if (!credentialRow || !existingAuthUser || !existingAuthUser.email_confirmed_at) {
+          sendJson(res, 404, {
+            exists: false,
+            error: 'No verified account exists with this email address.',
+          });
+          return;
+        }
+        sendJson(res, 200, { exists: true });
+        return;
+      }
+
       if (!credentialRow) {
         sendJson(res, 404, {
           exists: false,
@@ -237,7 +288,6 @@ export default async function handler(req, res, env = process.env, deps = {}) {
 
       // Ensure legacy pre-migration Credentials users also exist in auth.users
       // without changing an existing Supabase Auth user's password.
-      const existingAuthUser = await findAuthUserByEmail(adminClient, email).catch(() => null);
       if (!existingAuthUser) {
         const tempPassword = crypto.randomBytes(24).toString('hex');
         await adminClient.auth.admin

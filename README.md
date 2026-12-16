@@ -221,19 +221,31 @@ To set up the cloud database tables, run the provided SQL schema in your Supabas
 - [`supabase_schema.sql`](./supabase_schema.sql)
 
 #### Password reset email
-The login modal now includes **Forgot password?**. It calls `/api/forgot-password`, stores only a
-hashed one-time token in `public.password_reset_tokens`, and emails a 30-minute reset link to the
-customer. Configure one delivery method in `.env`:
+The login modal includes **Forgot password?**, which uses native Supabase Auth password recovery:
 
-```env
-APP_URL=http://localhost:5174
-PASSWORD_RESET_SECRET=a-long-random-value
-PASSWORD_RESET_WEBHOOK_URL=https://your-webhook.example.com/password-reset
-# or: RESEND_API_KEY=... + EMAIL_FROM=Recovr <no-reply@yourdomain.com>
-```
+1. `/api/auth-login` (`check_reset_email`) confirms the address has both a `Credentials` row and a
+   confirmed `auth.users` account. `resetPasswordForEmail()` itself resolves successfully even for
+   unknown emails, so this check is what prevents a false "email sent" message.
+2. `supabase.auth.resetPasswordForEmail()` sends the reset email. The redirect target is
+   `<current origin>/reset-password`.
+3. `/reset-password` exchanges the PKCE code (or recovery token), then
+   `supabase.auth.updateUser({ password })` sets the new password.
+4. `/api/auth-login` (`finalize_password_reset`) stamps `Credentials.password_changed_at`, which
+   forces all other tabs/devices to re-authenticate with the new password.
 
-With no provider configured, local development returns a `devResetUrl` in the API response and the
-modal shows a shortcut link for testing. Production never exposes this shortcut.
+Setup required in Supabase:
+
+- **Authentication → URL Configuration → Redirect URLs**: allowlist every origin that can trigger a
+  reset (e.g. `http://localhost:5173/reset-password` and
+  `https://receivables.scalepods.tech/reset-password`). A missing allowlisted URL is the most common
+  reason no mail arrives.
+- **Authentication → Email**: make sure the user's email is confirmed — Supabase only sends reset
+  mail to confirmed users.
+- Run [`supabase_auth_fix.sql`](./supabase_auth_fix.sql) in the SQL Editor so the `Credentials`
+  INSERT/UPDATE RLS policies exist. Without them profile resolution fails with
+  `new row violates row-level security policy for table "Credentials"` (HTTP 403).
+- If mail still does not arrive, check **Supabase Dashboard → Logs** while requesting a link — it
+  shows rate limits, SMTP errors, or bounces. Also check the recipient's spam folder.
 
 #### Google sign-in / sign-up
 Enable Google in **Supabase → Authentication → Providers → Google** and add the callback URL to both

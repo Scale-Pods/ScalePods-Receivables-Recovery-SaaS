@@ -169,7 +169,7 @@ async function findCredentialRow(adminClient, email, uid) {
   return null;
 }
 
-export default async function handler(req, res, env = process.env) {
+export default async function handler(req, res, env = process.env, deps = {}) {
   setCorsHeaders(res);
 
   if (req.method === 'OPTIONS') {
@@ -185,15 +185,21 @@ export default async function handler(req, res, env = process.env) {
 
   let payload;
   try {
-    payload = JSON.parse((await readBody(req)) || '{}');
+    payload = req.body && typeof req.body === 'object' ? req.body : JSON.parse((await readBody(req)) || '{}');
   } catch {
     sendJson(res, 400, { error: 'Invalid JSON body.' });
     return;
   }
 
+  const action = String(payload.action || '').trim();
   const email = String(payload.email || '').trim().toLowerCase();
   const password = String(payload.password || '');
-  if (!email || !password) {
+  if (action === 'prepare_password_reset') {
+    if (!email) {
+      sendJson(res, 400, { error: 'Enter the email address for your account.' });
+      return;
+    }
+  } else if (!email || !password) {
     sendJson(res, 400, { error: 'Email and password are required.' });
     return;
   }
@@ -202,17 +208,50 @@ export default async function handler(req, res, env = process.env) {
   const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
   const anonKey = env.SUPABASE_ANON_KEY || env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY;
 
-  if (!supabaseUrl || !serviceRoleKey || !anonKey) {
+  if (!deps.adminClient && (!supabaseUrl || !serviceRoleKey || !anonKey)) {
     sendJson(res, 500, { error: 'Server auth configuration is missing.' });
     return;
   }
 
-  const adminClient = createClient(supabaseUrl, serviceRoleKey, {
-    auth: { autoRefreshToken: false, persistSession: false },
-  });
-  const anonClient = createClient(supabaseUrl, anonKey, {
-    auth: { autoRefreshToken: false, persistSession: false },
-  });
+  const adminClient =
+    deps.adminClient ||
+    createClient(supabaseUrl, serviceRoleKey, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
+  const anonClient =
+    deps.anonClient ||
+    createClient(supabaseUrl, anonKey, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
+
+  if (action === 'prepare_password_reset') {
+    try {
+      const credentialRow = await findCredentialRow(adminClient, email, '');
+      if (!credentialRow) {
+        sendJson(res, 404, {
+          exists: false,
+          error: 'No account exists with this email address.',
+        });
+        return;
+      }
+
+      // Ensure legacy pre-migration Credentials users also exist in auth.users
+      // without changing an existing Supabase Auth user's password.
+      const existingAuthUser = await findAuthUserByEmail(adminClient, email).catch(() => null);
+      if (!existingAuthUser) {
+        const tempPassword = crypto.randomBytes(24).toString('hex');
+        await adminClient.auth.admin
+          .createUser({ email, password: tempPassword, email_confirm: true })
+          .catch(() => {});
+      }
+
+      sendJson(res, 200, { exists: true });
+    } catch (error) {
+      console.error('prepare_password_reset error:', error);
+      sendJson(res, 500, { error: 'Unable to verify account right now. Please try again.' });
+    }
+    return;
+  }
 
   try {
     // Fast path: normal Supabase Auth users.

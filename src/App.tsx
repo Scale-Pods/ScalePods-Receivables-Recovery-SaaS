@@ -282,6 +282,12 @@ export function App() {
     const { data: subscription } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'PASSWORD_RECOVERY') return;
       if (event === 'SIGNED_OUT') {
+        if (isAuthHandlingPath()) {
+          // Keep callback/reset screens mounted so they can show errors (e.g. blocked personal email).
+          clearCachedSession();
+          setCurrentUser(null);
+          return;
+        }
         forceSignedOut();
         return;
       }

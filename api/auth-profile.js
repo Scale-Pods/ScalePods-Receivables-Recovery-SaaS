@@ -1,6 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import crypto from 'node:crypto';
-import { ensureCredentialProfileForAuthUser } from '../src/lib/supabaseAuthFlow.mjs';
+import { ensureCredentialProfileForAuthUser, findCredentialRow } from '../src/lib/supabaseAuthFlow.mjs';
 import { validateEmailFormat } from '../src/lib/contactValidation.mjs';
 
 const BLOCKED_EMAIL_DOMAINS = new Set([
@@ -109,13 +109,18 @@ function readBody(req) {
   });
 }
 
-export default async function handler(req, res, env = process.env) {
+export default async function handler(req, res, env = process.env, deps = {}) {
   setCorsHeaders(res);
   if (req.method === 'OPTIONS') { res.statusCode = 204; res.end(); return; }
   if (req.method !== 'POST') { sendJson(res, 405, { error: 'Method not allowed. Use POST.' }); return; }
 
   let payload;
-  try { payload = JSON.parse((await readBody(req)) || '{}'); } catch { sendJson(res, 400, { error: 'Invalid JSON body.' }); return; }
+  try {
+    payload = req.body && typeof req.body === 'object' ? req.body : JSON.parse((await readBody(req)) || '{}');
+  } catch {
+    sendJson(res, 400, { error: 'Invalid JSON body.' });
+    return;
+  }
 
   const accessToken = String(payload.access_token || '').trim();
   if (!accessToken) { sendJson(res, 400, { error: 'Missing access_token.' }); return; }
@@ -123,10 +128,13 @@ export default async function handler(req, res, env = process.env) {
   const supabaseUrl = env.SUPABASE_URL || env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
   const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
   const anonKey = env.SUPABASE_ANON_KEY || env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY;
-  if (!supabaseUrl || !serviceRoleKey || !anonKey) { sendJson(res, 500, { error: 'Server auth configuration is missing.' }); return; }
+  if ((!deps.adminClient || !deps.anonClient) && (!supabaseUrl || !serviceRoleKey || !anonKey)) {
+    sendJson(res, 500, { error: 'Server auth configuration is missing.' });
+    return;
+  }
 
-  const anonClient = createClient(supabaseUrl, anonKey, { auth: { autoRefreshToken: false, persistSession: false } });
-  const adminClient = createClient(supabaseUrl, serviceRoleKey, { auth: { autoRefreshToken: false, persistSession: false } });
+  const anonClient = deps.anonClient || createClient(supabaseUrl, anonKey, { auth: { autoRefreshToken: false, persistSession: false } });
+  const adminClient = deps.adminClient || createClient(supabaseUrl, serviceRoleKey, { auth: { autoRefreshToken: false, persistSession: false } });
 
   try {
     const { data: userData, error: userError } = await anonClient.auth.getUser(accessToken);
@@ -136,9 +144,18 @@ export default async function handler(req, res, env = process.env) {
       return;
     }
 
-    const deps = { validateWorkEmail, resolveDomainSeatPlan, hasUnlimitedDomainSeats, hashPassword, getCurrencyCode };
-    const result = await ensureCredentialProfileForAuthUser(adminClient, authUser, deps);
+    const depsProfile = { validateWorkEmail, resolveDomainSeatPlan, hasUnlimitedDomainSeats, hashPassword, getCurrencyCode };
+    const result = await ensureCredentialProfileForAuthUser(adminClient, authUser, depsProfile);
     if (result.error || !result.account) {
+      // If Supabase Auth auto-created an auth.users record during Google OAuth for a
+      // disallowed personal email or blocked signup, remove it so it isn't left in Users.
+      const existingCred = await findCredentialRow(adminClient, {
+        email: authUser.email || '',
+        uid: authUser.id || '',
+      });
+      if (!existingCred && authUser.id && adminClient?.auth?.admin?.deleteUser) {
+        await adminClient.auth.admin.deleteUser(authUser.id).catch(() => {});
+      }
       sendJson(res, 400, { error: result.error || 'Unable to provision workspace account.' });
       return;
     }

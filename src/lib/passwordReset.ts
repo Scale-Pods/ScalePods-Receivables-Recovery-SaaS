@@ -16,6 +16,28 @@ export async function requestPasswordReset(email: string): Promise<PasswordReset
   }
 
   try {
+    // Verify account exists in Credentials (and prepare legacy users for Supabase reset).
+    try {
+      const checkRes = await fetch('/api/auth-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'prepare_password_reset', email: cleanEmail }),
+      });
+      const checkPayload = await checkRes.json().catch(() => ({} as any));
+      if (!checkRes.ok) {
+        return {
+          success: false,
+          message:
+            checkPayload?.error ||
+            (checkRes.status === 404
+              ? 'No account exists with this email address.'
+              : 'Unable to send the reset link right now. Please try again.'),
+        };
+      }
+    } catch {
+      // Only fall through if API endpoint itself is unreachable in offline dev.
+    }
+
     const redirectTo =
       typeof window !== 'undefined' ? `${window.location.origin}/reset-password` : undefined;
     const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
@@ -31,7 +53,7 @@ export async function requestPasswordReset(email: string): Promise<PasswordReset
 
     return {
       success: true,
-      message: 'If an account exists with this email, a password reset link has been sent.',
+      message: `Password reset link sent to ${cleanEmail}. Please check your inbox.`,
     };
   } catch (err: any) {
     return {

@@ -7,6 +7,8 @@ import {
   completeAuthCallbackFlow,
   ensureCredentialProfileForAuthUser,
 } from '../src/lib/supabaseAuthFlow.mjs';
+import authProfileHandler from '../api/auth-profile.js';
+import authLoginHandler from '../api/auth-login.js';
 
 const BLOCKED = new Set(['gmail.com', 'yahoo.com', 'outlook.com']);
 
@@ -236,4 +238,87 @@ test('frontend bundle configuration never exposes server-side secrets', () => {
   assert.equal(/envPrefix:\s*\[[^\]]*'SUPABASE_'/.test(viteCfg), false);
   assert.equal(/import\.meta\.env\.SUPABASE_SERVICE_ROLE_KEY/.test(sbClient), false);
   assert.equal(/import\.meta\.env\.VITE_GOOGLE_CLIENT_SECRET/.test(emailClient), false);
+});
+
+function createServerMockRes() {
+  let raw = '';
+  const headers = new Map();
+  return {
+    statusCode: 200,
+    setHeader(k, v) { headers.set(String(k).toLowerCase(), v); },
+    end(chunk) { if (chunk) raw += String(chunk); },
+    json() { return raw ? JSON.parse(raw) : null; },
+  };
+}
+
+test('auth-profile deletes rejected personal-email user from Supabase auth.users', async () => {
+  const deletedUsers = [];
+  const sb = createMockSupabase({
+    credentials: [],
+    authUser: { id: 'personal-uuid-1', email: 'someone@gmail.com' },
+  });
+  const adminClient = {
+    ...sb,
+    auth: {
+      admin: {
+        async deleteUser(id) {
+          deletedUsers.push(id);
+          return { data: {}, error: null };
+        },
+      },
+    },
+  };
+  const anonClient = {
+    auth: {
+      async getUser() {
+        return { data: { user: { id: 'personal-uuid-1', email: 'someone@gmail.com', user_metadata: {} } }, error: null };
+      },
+    },
+  };
+
+  const res = createServerMockRes();
+  await authProfileHandler(
+    { method: 'POST', body: { access_token: 'tok' } },
+    res,
+    {},
+    { adminClient, anonClient }
+  );
+
+  assert.equal(res.statusCode, 400);
+  assert.match(String(res.json().error), /work email/i);
+  assert.deepEqual(deletedUsers, ['personal-uuid-1']);
+});
+
+test('auth-login prepare_password_reset returns 404 when email has no account and 200 when present', async () => {
+  const sb = createMockSupabase({
+    credentials: [{ id: 1, Email: 'owner@acmecorp.com', Tier: 'free' }],
+  });
+  const adminClient = {
+    ...sb,
+    auth: {
+      admin: {
+        async listUsers() { return { data: { users: [{ id: 'u1', email: 'owner@acmecorp.com' }] }, error: null }; },
+      },
+    },
+  };
+
+  const missingRes = createServerMockRes();
+  await authLoginHandler(
+    { method: 'POST', body: { action: 'prepare_password_reset', email: 'stranger@gmail.com' } },
+    missingRes,
+    {},
+    { adminClient, anonClient: {} }
+  );
+  assert.equal(missingRes.statusCode, 404);
+  assert.match(String(missingRes.json().error), /no account exists/i);
+
+  const okRes = createServerMockRes();
+  await authLoginHandler(
+    { method: 'POST', body: { action: 'prepare_password_reset', email: 'owner@acmecorp.com' } },
+    okRes,
+    {},
+    { adminClient, anonClient: {} }
+  );
+  assert.equal(okRes.statusCode, 200);
+  assert.equal(okRes.json().exists, true);
 });

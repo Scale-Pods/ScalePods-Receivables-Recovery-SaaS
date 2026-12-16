@@ -45,8 +45,14 @@ export const GoogleAuthCallbackHandler: React.FC<GoogleAuthCallbackHandlerProps>
       if (!isMounted) return;
 
       if (result.error || !result.account) {
+        const raw = result.error || 'Unable to sign in with Google.';
+        const isPkceVerifierMissing = raw.toLowerCase().includes('pkce code verifier not found');
         setStatus('error');
-        setMessage(result.error || 'Unable to sign in with Google.');
+        setMessage(
+          isPkceVerifierMissing
+            ? 'Sign-in could not be completed because the browser session that started Google sign-in was not found. Please start Google sign-in again from this same page (don’t open the callback link in a different browser/device, and make sure the Supabase redirect URL matches this site’s URL).'
+            : raw
+        );
         return;
       }
 

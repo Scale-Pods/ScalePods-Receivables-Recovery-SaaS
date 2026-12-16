@@ -31,7 +31,8 @@ import { nextPlanExpiry } from './lib/planExpiry';
 /**
  * Reads the cached session synchronously so the first render (and the initial
  * route guard) already knows whether the visitor is signed in. Returns null for
- * a missing, empty or malformed session.
+ * a missing, empty or malformed session. A cached account is only a UI hint;
+ * the Supabase session is verified before the dashboard is shown.
  */
 function readStoredUser(): UserAccount | null {
   try {
@@ -49,6 +50,23 @@ function readStoredUser(): UserAccount | null {
     } catch {}
     return null;
   }
+}
+
+function clearCachedSession() {
+  try {
+    localStorage.removeItem(STORAGE_KEY_USER);
+  } catch {}
+}
+
+function clearProtectedRoute() {
+  if (isDashboardPath(window.location.pathname)) {
+    window.history.replaceState({}, '', '/');
+  }
+}
+
+function isAuthHandlingPath() {
+  const path = window.location.pathname.toLowerCase();
+  return path.startsWith('/auth/') || path === '/reset-password';
 }
 
 export function App() {
@@ -87,6 +105,7 @@ export function App() {
   // Auth state (hydrated synchronously from the cached session so protected
   // routes can be guarded on the very first render).
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(() => readStoredUser());
+  const [isAuthHydrating, setIsAuthHydrating] = useState(isSupabaseConfigured);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'signup' | 'signin' | 'forgot'>('signup');
 
@@ -95,6 +114,23 @@ export function App() {
   useEffect(() => {
     currentUserRef.current = currentUser;
   }, [currentUser]);
+
+  const forceSignedOut = useCallback(() => {
+    clearCachedSession();
+    setCurrentUser(null);
+    setIsPurchaseModalOpen(false);
+    setActiveView('landing');
+    clearProtectedRoute();
+  }, []);
+
+  const redirectToLogin = useCallback(() => {
+    forceSignedOut();
+    setAuthModalMode('signin');
+    setIsAuthModalOpen(true);
+    if (window.location.pathname !== '/') {
+      window.history.replaceState({}, '', '/');
+    }
+  }, [forceSignedOut]);
 
   // Tier Purchase state
   const [isPurchaseModalOpen, setIsPurchaseModalOpen] = useState(false);
@@ -132,7 +168,7 @@ export function App() {
       const mergeRemote = (account: UserAccount): UserAccount => ({
         ...account,
         ...(remote.tier && account.planTier !== remote.tier ? { planTier: remote.tier } : {}),
-        ...(remote.uid && (!account.customer_uid || !account.uid)
+        ...(remote.uid && (account.customer_uid !== remote.uid || account.uid !== remote.uid)
           ? { customer_uid: remote.uid, uid: remote.uid }
           : {}),
         ...(remote.name && account.name !== remote.name ? { name: remote.name } : {}),
@@ -167,10 +203,57 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const stored = readStoredUser();
-    if (stored) setCurrentUser(stored);
-    void syncUserFromSupabase();
-  }, [syncUserFromSupabase]);
+    let cancelled = false;
+
+    const hydrateSession = async () => {
+      try {
+        if (isSupabaseConfigured && supabase) {
+          const { data, error } = await supabase.auth.getUser();
+          if (cancelled) return;
+
+          // Auth callback/reset pages own their own session flow; don't clear
+          // them while a PKCE code exchange or OTP verification is in flight.
+          if (isAuthHandlingPath()) return;
+
+          if (error || !data?.user) {
+            forceSignedOut();
+            return;
+          }
+
+          const { account, error: resolveError } = await resolveAuthenticatedAccount(data.user);
+          if (cancelled) return;
+
+          if (!account) {
+            // Valid Supabase session but profile lookup failed (e.g. RLS/schema mismatch).
+            // Keep cached account rather than logging the user out unexpectedly.
+            console.warn('Account profile resolution failed during hydration:', resolveError);
+            const cached = readStoredUser();
+            if (cached) {
+              setCurrentUser(cached);
+            } else {
+              forceSignedOut();
+            }
+            return;
+          }
+
+          setCurrentUser(account);
+        } else {
+          // Local dev mode (no Supabase env) still uses the cached local account.
+          const stored = readStoredUser();
+          if (stored) setCurrentUser(stored);
+        }
+
+        void syncUserFromSupabase();
+      } finally {
+        if (!cancelled) setIsAuthHydrating(false);
+      }
+    };
+
+    void hydrateSession();
+    return () => {
+      cancelled = true;
+    };
+  }, [forceSignedOut, syncUserFromSupabase]);
 
   useEffect(() => {
     if (!isSupabaseConfigured) return;
@@ -199,42 +282,30 @@ export function App() {
     const { data: subscription } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'PASSWORD_RECOVERY') return;
       if (event === 'SIGNED_OUT') {
-        try {
-          localStorage.removeItem(STORAGE_KEY_USER);
-        } catch {}
-        setCurrentUser(null);
-        setActiveView((prev) => (prev === 'dashboard' ? 'landing' : prev));
-        if (isDashboardPath(window.location.pathname)) {
-          window.history.pushState({}, '', '/');
-        }
+        forceSignedOut();
         return;
       }
       if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') && session?.user) {
-        const path = window.location.pathname.toLowerCase();
-        if (path.startsWith('/reset-password') || path.startsWith('/auth/google/callback') || path === '/auth/callback') {
-          return;
-        }
-        void resolveAuthenticatedAccount(session.user).then(({ account }) => {
-          if (account) setCurrentUser(account);
+        if (isAuthHandlingPath()) return;
+        void resolveAuthenticatedAccount(session.user).then(({ account, error }) => {
+          if (account) {
+            setCurrentUser(account);
+            return;
+          }
+          // Don't nuke an active session on transient/RLS profile-resolution failures.
+          // Keep the cached/local account if we have one.
+          console.warn('Account profile resolution failed after auth event:', error);
+          const cached = readStoredUser();
+          if (cached) {
+            setCurrentUser((prev) => prev || cached);
+          }
         });
       }
     });
     return () => {
       subscription?.subscription?.unsubscribe();
     };
-  }, []);
-
-  // Protected pages must never render without a signed-in account. Send the
-  // visitor back to the landing page, scrub the protected URL and open sign-in.
-  const redirectToLogin = useCallback(() => {
-    setActiveView('landing');
-    setIsPurchaseModalOpen(false);
-    setAuthModalMode('signin');
-    setIsAuthModalOpen(true);
-    if (window.location.pathname !== '/') {
-      window.history.replaceState({}, '', '/');
-    }
-  }, []);
+  }, [forceSignedOut]);
 
   // Synchronize route with URL (supports /upgrade, dashboard page routes, and /)
   useEffect(() => {
@@ -242,11 +313,28 @@ export function App() {
       const path = window.location.pathname.toLowerCase();
       const hash = window.location.hash.toLowerCase();
 
+      const params = new URLSearchParams(window.location.search);
+      const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+      const hasSupabaseAuthCallback =
+        params.has('code') ||
+        params.has('token_hash') ||
+        hashParams.has('access_token') ||
+        hashParams.has('refresh_token') ||
+        hashParams.has('error_description');
+
       // Check Gmail mailbox OAuth (/auth/callback/google) BEFORE general /auth/callback.
       if (path.startsWith('/auth/callback/google')) {
         setActiveView('oauth-callback');
         setIsPurchaseModalOpen(false);
-      } else if (path.startsWith('/auth/google/callback') || path === '/auth/callback') {
+      } else if (
+        path.startsWith('/auth/google/callback') ||
+        path === '/auth/callback' ||
+        (hasSupabaseAuthCallback &&
+          path !== '/reset-password' &&
+          !path.startsWith('/auth/callback/google') &&
+          !path.startsWith('/portal') &&
+          !path.startsWith('/pay'))
+      ) {
         setActiveView('google-auth-callback');
         setIsPurchaseModalOpen(false);
       } else if (path === '/auth') {
@@ -272,6 +360,9 @@ export function App() {
         // If user session exists, show behind dashboard, else behind landing
         setActiveView(currentUserRef.current ? 'dashboard' : 'landing');
       } else if (isDashboardPath(path)) {
+        // Wait for Supabase session verification before deciding this is an
+        // unauthenticated visit to a protected route.
+        if (isAuthHydrating) return;
         if (!currentUserRef.current) {
           redirectToLogin();
         } else {
@@ -287,16 +378,16 @@ export function App() {
     syncRouteFromUrl();
     window.addEventListener('popstate', syncRouteFromUrl);
     return () => window.removeEventListener('popstate', syncRouteFromUrl);
-  }, [redirectToLogin]);
+  }, [isAuthHydrating, redirectToLogin]);
 
   // Safety net: if the session disappears while a protected view is active
   // (sign-out, expired/changed password, storage cleared in another tab), never
   // keep rendering the dashboard.
   useEffect(() => {
-    if (activeView === 'dashboard' && !currentUser) {
+    if (activeView === 'dashboard' && !currentUser && !isAuthHydrating) {
       redirectToLogin();
     }
-  }, [activeView, currentUser, redirectToLogin]);
+  }, [activeView, currentUser, isAuthHydrating, redirectToLogin]);
 
   // Auth Handlers
   const handleOpenAuth = (mode: 'signup' | 'signin' | 'forgot' = 'signup') => {
@@ -306,11 +397,9 @@ export function App() {
 
   const handleSignOut = async () => {
     await signOutUser();
-    setCurrentUser(null);
-    setActiveView('landing');
-    if (window.location.pathname !== '/') {
-      window.history.pushState({}, '', '/');
-    }
+    forceSignedOut();
+    setAuthModalMode('signin');
+    setIsAuthModalOpen(true);
   };
 
   // On Login/Signup Success: save user and automatically switch directly to the Dashboard!

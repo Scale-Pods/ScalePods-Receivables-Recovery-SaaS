@@ -104,7 +104,7 @@ export function buildAccountFromCredentialRow(row, fallback = {}) {
     rawRole === 'developer' ? 'developer' : rawRole === 'owner' ? 'owner' : 'client';
   const customerUid = (row.customer_uid ?? row.uid)
     ? String(row.customer_uid ?? row.uid)
-    : fallback.authUid || String(row.id);
+    : (row.id != null ? String(row.id) : fallback.authUid || '');
   const email = row.Email || row.email || fallbackEmail;
   const domain = row.domain || String(email).split('@')[1] || '';
 
@@ -308,7 +308,12 @@ export async function completeAuthCallbackFlow(supabase, urlString, deps) {
   if (code) {
     const { error } = await supabase.auth.exchangeCodeForSession(code);
     if (error) {
-      return { account: null, error: error.message || 'Unable to complete sign-in.' };
+      // detectSessionInUrl may have already exchanged this PKCE code.
+      const existing = await supabase.auth.getSession().catch(() => null);
+      const sessionUser = existing?.data?.session?.user;
+      if (!sessionUser) {
+        return { account: null, error: error.message || 'Unable to complete sign-in.' };
+      }
     }
   } else if (tokenHash && type) {
     const { error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type });

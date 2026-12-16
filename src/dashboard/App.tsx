@@ -216,7 +216,7 @@ export function DashboardView({
     async function initDb() {
       setIsDbLoading(true);
       try {
-        const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+        const userId = currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user';
         const userEmail = currentUser?.email;
         const res = await loadDashboardData(userId, planTier, userEmail, accountCurrency);
         if (isMounted) {
@@ -340,7 +340,7 @@ export function DashboardView({
     return () => {
       isMounted = false;
     };
-  }, [currentUser?.customer_uid, currentUser?.id, currentUser?.email, planTier]);
+  }, [currentUser?.customer_uid, currentUser?.uid, currentUser?.id, currentUser?.email, planTier]);
 
   // Modals & Drawer states
   const [selectedInvoiceForTimeline, setSelectedInvoiceForTimeline] = useState<Invoice | null>(null);
@@ -521,7 +521,7 @@ export function DashboardView({
       : Math.max(0, Math.round((previousAmount - paidNow + Number.EPSILON) * 100) / 100);
     const cumulativePaid = Math.round((previousPaid + paidNow + Number.EPSILON) * 100) / 100;
     const nextPromisedDate = confirmation.promisedDate?.trim() || undefined;
-    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+    const userId = currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user';
     const userEmail = currentUser?.email;
     const settledAt = new Date().toISOString();
     const bankReference = invoice.proofFile?.bankReference || `UTR-${Date.now().toString().slice(-8)}`;
@@ -879,7 +879,7 @@ export function DashboardView({
       if (selectedInvoiceForTimeline?.id === invoice.id) {
         setSelectedInvoiceForTimeline(updatedInv);
       }
-      const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+      const userId = currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user';
       saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
       addToast('info', 'Outreach Resumed', `Active dunning resumed for ${invoice.customerCompany}.`);
     } else {
@@ -917,7 +917,7 @@ export function DashboardView({
     if (selectedInvoiceForTimeline?.id === invoice.id) {
       setSelectedInvoiceForTimeline(updatedInv);
     }
-    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+    const userId = currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user';
     saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
     setSelectedInvoiceForPause(null);
     addToast('warning', `Outreach Paused (${duration})`, `${invoice.customerCompany}: ${reason} (until ${pauseUntil})`);
@@ -953,7 +953,7 @@ export function DashboardView({
         return inv;
       })
     );
-    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+    const userId = currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user';
     saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
     addToast('success', 'Nudge Dispatched', `Urgent notice sent to ${invoice.customerName}.`);
   };
@@ -995,7 +995,7 @@ export function DashboardView({
         return inv;
       })
     );
-    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+    const userId = currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user';
     saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
     setSelectedInvoiceForBucket(null);
     addToast('info', 'Bucket Reassigned', `Invoice #${invoice.invoiceNumber} moved to ${newBucket.toUpperCase()}.`);
@@ -1034,7 +1034,7 @@ export function DashboardView({
     const remainingFocus = focusItems.filter((item) => item.invoiceId !== invoice.invoiceNumber);
     setFocusItems(remainingFocus);
 
-    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+    const userId = currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user';
     saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
     syncFocusItemsInDb(userId, remainingFocus, planTier, currentUser?.email);
 
@@ -1070,7 +1070,7 @@ export function DashboardView({
     const remainingFocus = focusItems.filter((item) => item.invoiceId !== invoice.invoiceNumber);
     setFocusItems(remainingFocus);
 
-    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+    const userId = currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user';
     saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
     syncFocusItemsInDb(userId, remainingFocus, planTier, currentUser?.email);
 
@@ -1135,7 +1135,7 @@ export function DashboardView({
               ...inv.timeline,
             ],
           };
-          const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+          const userId = currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user';
           saveInvoiceInDb(userId, invUpdated, planTier, currentUser?.email);
           return invUpdated;
         }
@@ -1143,7 +1143,7 @@ export function DashboardView({
       })
     );
 
-    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+    const userId = currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user';
     if (updatedCust) {
       saveCustomerInDb(userId, updatedCust, planTier, currentUser?.email);
     }
@@ -1173,7 +1173,7 @@ export function DashboardView({
       return;
     }
 
-    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+    const userId = currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user';
     const userEmail = currentUser?.email;
     setResolvingDuplicateId(item.id);
 
@@ -1272,7 +1272,7 @@ export function DashboardView({
         return updatedInv;
       })
     );
-    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+    const userId = currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user';
     saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
     addToast(
       'success',
@@ -1331,7 +1331,7 @@ export function DashboardView({
             return updatedInv;
           })
         );
-        const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+        const userId = currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user';
         saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
       }
       setFocusItems((prev) => prev.filter((f) => f.id !== item.id));
@@ -1363,7 +1363,7 @@ export function DashboardView({
             return updatedInv;
           })
         );
-        const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+        const userId = currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user';
         saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
       }
       setFocusItems((prev) => prev.filter((f) => f.id !== item.id));
@@ -1395,7 +1395,7 @@ export function DashboardView({
             return updatedInv;
           })
         );
-        const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+        const userId = currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user';
         saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
       }
       setFocusItems((prev) => prev.filter((f) => f.id !== item.id));
@@ -1432,7 +1432,7 @@ export function DashboardView({
             return updatedInv;
           })
         );
-        const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+        const userId = currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user';
         saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
         setFocusItems((prev) => prev.filter((f) => f.id !== item.id));
         addToast('success', 'Dispute Resolved', 'QA sign-off sent to Apex Cloud. Outreach resumed.');
@@ -1487,7 +1487,7 @@ export function DashboardView({
             return updatedInv;
           })
         );
-        const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+        const userId = currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user';
         saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
       }
       setFocusItems((prev) => prev.filter((f) => f.id !== item.id));
@@ -1515,7 +1515,7 @@ export function DashboardView({
             return updatedInv;
           })
         );
-        const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+        const userId = currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user';
         saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
       }
       setFocusItems((prev) => prev.filter((f) => f.id !== item.id));
@@ -1550,7 +1550,7 @@ export function DashboardView({
       return;
     }
 
-    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+    const userId = currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user';
     const invoiceId = `inv-${Date.now()}`;
     const invNumber = (newInv.invoiceNumber || `INV-${Date.now().toString().slice(-4)}`).trim();
     const cleanGstin = newInv.gstin?.trim() || undefined;
@@ -1879,7 +1879,7 @@ export function DashboardView({
     const nextInvoices = [fullInvoice, ...invoices];
     setInvoices(nextInvoices);
     setCustomers(recoveryRowsToCustomers(nextInvoices));
-    const userId = currentUser?.customer_uid || currentUser?.id || 'local_user';
+    const userId = currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user';
     syncInvoicesInLocalCache(userId, nextInvoices, planTier, currentUser?.email);
 
     const hasMoreInBatch = Boolean(meta?.hasMoreInBatch);
@@ -2062,7 +2062,7 @@ export function DashboardView({
     setFocusItems(nextFocusItems);
     setCustomers(nextCustomers);
 
-    const userId = updatedAccount.customer_uid || updatedAccount.id || 'local_user';
+    const userId = updatedAccount.customer_uid || updatedAccount.uid || updatedAccount.id || 'local_user';
     const userEmail = updatedAccount.email;
 
     await Promise.all([
@@ -2379,7 +2379,7 @@ export function DashboardView({
           quota={quota}
           invoices={invoices}
           onUpdateChannelOptOut={handleUpdateChannelOptOut}
-          customerUid={currentUser?.customer_uid || currentUser?.id || 'local_user'}
+          customerUid={currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user'}
           onToast={addToast}
           onOpenUpgrade={onOpenUpgrade}
           onSelectTier={(_tier) => {
@@ -2395,7 +2395,7 @@ export function DashboardView({
       {/* Outreach Channel Setup Modal (AI, Call, Email, WhatsApp) */}
       {isChannelSetupOpen && (
         <ChannelSetupModal
-          customerUid={currentUser?.customer_uid || currentUser?.id || 'local_user'}
+          customerUid={currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user'}
           customerEmail={currentUser?.email || ''}
           onToast={addToast}
           onClose={() => setIsChannelSetupOpen(false)}

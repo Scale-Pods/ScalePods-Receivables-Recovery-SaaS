@@ -64,7 +64,11 @@ export async function prepareRecoverySession(): Promise<{ ready: boolean; error?
     if (code) {
       const { error } = await supabase.auth.exchangeCodeForSession(code);
       if (error) {
-        return { ready: false, error: error.message || 'Recovery link is invalid or has expired.' };
+        // detectSessionInUrl may have already exchanged this PKCE code.
+        const existing = await supabase.auth.getSession().catch(() => null);
+        if (!existing?.data?.session?.user) {
+          return { ready: false, error: error.message || 'Recovery link is invalid or has expired.' };
+        }
       }
     } else if (tokenHash && type === 'recovery') {
       const { error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type: 'recovery' });

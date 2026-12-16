@@ -319,9 +319,73 @@ export async function resendVerificationEmail(email: string): Promise<{ error: s
   return { error: error?.message || null };
 }
 
+async function signInViaServerBridge(params: {
+  email: string;
+  password: string;
+}): Promise<{
+  account: UserAccount | null;
+  error: string | null;
+  emailNotConfirmed?: boolean;
+  handled: boolean;
+}> {
+  try {
+    const res = await fetch('/api/auth-login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: params.email, password: params.password }),
+    });
+
+    const payload = await res.json().catch(() => ({} as any));
+    if (!res.ok) {
+      return {
+        account: null,
+        error: payload?.error || 'Invalid email or password.',
+        emailNotConfirmed: Boolean(payload?.emailNotConfirmed),
+        handled: true,
+      };
+    }
+
+    if (!payload?.access_token || !payload?.refresh_token || !supabase) {
+      return { account: null, error: 'Unable to establish a sign-in session.', handled: true };
+    }
+
+    const { data, error } = await supabase.auth.setSession({
+      access_token: payload.access_token,
+      refresh_token: payload.refresh_token,
+    });
+    if (error || !data?.user) {
+      return { account: null, error: error?.message || 'Unable to establish a sign-in session.', handled: true };
+    }
+
+    // Prefer server-resolved account (service role) to avoid client-side RLS issues.
+    if (payload?.account && typeof payload.account === 'object' && payload.account.email) {
+      const account = payload.account as UserAccount;
+      try {
+        localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(account));
+      } catch {}
+      return { account, error: null, handled: true };
+    }
+
+    const resolved = await ensureCredentialProfileForAuthUser(supabase, data.user, authFlowDeps);
+    if (resolved.error || !resolved.account) {
+      await supabase.auth.signOut().catch(() => {});
+      return { account: null, error: resolved.error || 'Unable to load your workspace account.', handled: true };
+    }
+
+    try {
+      localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(resolved.account));
+    } catch {}
+    return { account: resolved.account, error: null, handled: true };
+  } catch {
+    // Endpoint unavailable (e.g. plain Vite dev without API proxy) - let caller fall through.
+    return { account: null, error: null, handled: false };
+  }
+}
+
 /**
  * SIGN IN USER via Supabase Auth:
  * Authenticates via supabase.auth.signInWithPassword and resolves the linked Credentials row.
+ * Falls back to a server-side legacy bridge for pre-migration Credentials accounts.
  */
 export async function signInUser(params: {
   email: string;
@@ -337,29 +401,58 @@ export async function signInUser(params: {
         password,
       });
 
-      if (error || !data?.user) {
-        const msg = String(error?.message || '');
-        const unconfirmed = msg.toLowerCase().includes('email not confirmed');
+      if (!error && data?.user) {
+        const resolved = await ensureCredentialProfileForAuthUser(supabase, data.user, authFlowDeps);
+        if (resolved.error || !resolved.account) {
+          // Profile resolution can fail due to client-side RLS; try server bridge.
+          const bridged = await signInViaServerBridge({ email: normalizedEmail, password });
+          if (bridged.handled && bridged.account) {
+            return { account: bridged.account, error: null, emailNotConfirmed: bridged.emailNotConfirmed };
+          }
+          await supabase.auth.signOut().catch(() => {});
+          return { account: null, error: bridged.error || resolved.error || 'Unable to load your workspace account.' };
+        }
+
+        try {
+          localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(resolved.account));
+        } catch {}
+        return { account: resolved.account, error: null };
+      }
+
+      const msg = String(error?.message || '');
+      const unconfirmed = msg.toLowerCase().includes('email not confirmed');
+      if (unconfirmed) {
         return {
           account: null,
-          emailNotConfirmed: unconfirmed,
-          error: unconfirmed
-            ? 'Please confirm your email address first (check your inbox or resend the link below).'
-            : msg || 'Invalid email or password.',
+          emailNotConfirmed: true,
+          error: 'Please confirm your email address first (check your inbox or resend the link below).',
         };
       }
 
-      const resolved = await ensureCredentialProfileForAuthUser(supabase, data.user, authFlowDeps);
-      if (resolved.error || !resolved.account) {
-        await supabase.auth.signOut().catch(() => {});
-        return { account: null, error: resolved.error || 'Unable to load your workspace account.' };
+      // Legacy bridge: handles Credentials-only accounts that predate Supabase Auth.
+      const bridged = await signInViaServerBridge({ email: normalizedEmail, password });
+      if (bridged.handled) {
+        return {
+          account: bridged.account,
+          error: bridged.error,
+          emailNotConfirmed: bridged.emailNotConfirmed,
+        };
       }
 
-      try {
-        localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(resolved.account));
-      } catch {}
-      return { account: resolved.account, error: null };
+      return {
+        account: null,
+        error: msg || 'Invalid email or password.',
+      };
     } catch (err: any) {
+      // Network/auth client error - try the server bridge once before giving up.
+      const bridged = await signInViaServerBridge({ email: normalizedEmail, password });
+      if (bridged.handled) {
+        return {
+          account: bridged.account,
+          error: bridged.error,
+          emailNotConfirmed: bridged.emailNotConfirmed,
+        };
+      }
       return { account: null, error: err?.message || 'Failed to authenticate with Supabase Auth.' };
     }
   }

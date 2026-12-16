@@ -2,14 +2,14 @@
  * Per-account DialNexa key + voice for the Voice Calls channel.
  *
  * GET    /api/call-credentials?uid=...&email=...
- *        Returns whether a key is saved, a masked key hint, the saved voice and
- *        the selected DialNexa agent id.
- * POST   /api/call-credentials  { uid, email, apiKey?, phoneNumber, voice, agentId? }
+ *        Returns whether a key is saved, a masked key hint, the saved voice,
+ *        the selected DialNexa agent id, and the custom call prompts.
+ * POST   /api/call-credentials  { uid, email, apiKey?, phoneNumber, voice, agentId?, reminderPrompt?, followupPrompt? }
  *        Finalizes the channel: encrypts the key (or keeps the saved one) into
  *        Credentials.call_key, stores Credentials.call_voice and
- *        Credentials."Call_AgentId", and updates the calling number. Only a new
- *        setup is forwarded to the n8n call webhook; later voice/number/agent
- *        updates are saved without re-notifying it.
+ *        Credentials."Call_AgentId", and updates the calling number/prompts. Only
+ *        a new setup is forwarded to the n8n call webhook; later updates are saved
+ *        without re-notifying it.
  * DELETE /api/call-credentials  { uid, email, keyOnly? }
  *        Clears Credentials.call_key and Credentials."Call_AgentId". With
  *        `keyOnly: true` the saved voice is kept; otherwise it is cleared too.
@@ -130,6 +130,14 @@ export default async function handler(req, res, env = process.env) {
       payload.callAgentId ??
       payload.agent_id ??
       payload.call_agent_id;
+    const reminderPrompt =
+      payload.reminderPrompt ??
+      payload.reminder_prompt ??
+      payload.callReminderPrompt;
+    const followupPrompt =
+      payload.followupPrompt ??
+      payload.followup_prompt ??
+      payload.callFollowupPrompt;
 
     if (!uid && !email) {
       sendJson(res, 400, { success: false, error: 'uid or email is required.' });
@@ -155,6 +163,8 @@ export default async function handler(req, res, env = process.env) {
         phoneNumber,
         voice,
         agentId,
+        reminderPrompt,
+        followupPrompt,
       });
       sendJson(res, 200, result);
     } catch (error) {

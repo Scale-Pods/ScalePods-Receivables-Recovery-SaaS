@@ -37,6 +37,8 @@ create table if not exists public."Credentials" (
   call_key text,
   call_voice jsonb,
   "Call_AgentId" text,
+  call_reminder_prompt text,
+  call_followup_prompt text,
   password_changed_at timestamptz
 );
 
@@ -62,15 +64,23 @@ comment on column public."Credentials".ai_key is
 -- with AES-256-GCM by the server (AI_CREDENTIALS_SECRET). call_voice stores the
 -- finalized voice ({ id, name, provider, gender, accent, previewUrl }).
 -- "Call_AgentId" stores the DialNexa agent whose voice is updated on finalize.
+-- call_reminder_prompt / call_followup_prompt store the customizable call scripts
+-- used for reminder and follow-up voice calls.
 alter table public."Credentials" add column if not exists call_key text;
 alter table public."Credentials" add column if not exists call_voice jsonb;
 alter table public."Credentials" add column if not exists "Call_AgentId" text;
+alter table public."Credentials" add column if not exists call_reminder_prompt text;
+alter table public."Credentials" add column if not exists call_followup_prompt text;
 comment on column public."Credentials".call_key is
   'AES-256-GCM encrypted DialNexa API key (enc:v1:iv:tag:ciphertext). Never expose to the browser.';
 comment on column public."Credentials".call_voice is
   'Finalized DialNexa voice for the Voice Calls channel, as JSON. Never contains the API key.';
 comment on column public."Credentials"."Call_AgentId" is
   'DialNexa agent selected for the Voice Calls channel. Its draft voice is updated on finalize.';
+comment on column public."Credentials".call_reminder_prompt is
+  'Custom prompt/script used for reminder voice calls. Null means use the system default.';
+comment on column public."Credentials".call_followup_prompt is
+  'Custom prompt/script used for follow-up voice calls. Null means use the system default.';
 
 -- ==============================================================================
 -- 2. Domain Seat Quota & Subdomain Abuse Prevention Trigger
@@ -508,3 +518,47 @@ create policy "Allow public read of exchange_rates"
   on public.exchange_rates for select
   to anon, authenticated
   using (true);
+
+-- ==============================================================================
+-- 6. RLS policies for Credentials (required for browser/anon-key access)
+-- ==============================================================================
+-- The app reads/writes public."Credentials" from the browser using the Supabase
+-- anon key. If RLS is enabled without policies, all client access is blocked
+-- (error: "new row violates row-level security policy for table \"Credentials\"").
+--
+-- NOTE: SELECT is currently allowed for anon+authenticated because the signup flow
+-- performs pre-auth domain-seat/email checks and the app does client-side lookups.
+-- For stronger security, move Credentials reads/writes behind a server endpoint
+-- (service role) and tighten these policies to own-row only.
+alter table public."Credentials" enable row level security;
+
+drop policy if exists "Credentials read" on public."Credentials";
+create policy "Credentials read"
+  on public."Credentials"
+  for select
+  to anon, authenticated
+  using (true);
+
+drop policy if exists "Credentials insert own row" on public."Credentials";
+create policy "Credentials insert own row"
+  on public."Credentials"
+  for insert
+  to authenticated
+  with check (
+    uid = auth.uid()
+    or lower("Email") = lower(coalesce(auth.jwt() ->> 'email', ''))
+  );
+
+drop policy if exists "Credentials update own row" on public."Credentials";
+create policy "Credentials update own row"
+  on public."Credentials"
+  for update
+  to authenticated
+  using (
+    uid = auth.uid()
+    or lower("Email") = lower(coalesce(auth.jwt() ->> 'email', ''))
+  )
+  with check (
+    uid = auth.uid()
+    or lower("Email") = lower(coalesce(auth.jwt() ->> 'email', ''))
+  );

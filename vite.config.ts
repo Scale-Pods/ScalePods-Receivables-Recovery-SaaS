@@ -12,6 +12,7 @@ import dialnexaAgentsHandler from './api/dialnexa-agents.js'
 import chatImageHandler from './api/chat-image.js'
 import customerPortalHandler from './api/customer-portal.js'
 import exchangeRatesHandler from './api/exchange-rates.js'
+import authLoginHandler from './api/auth-login.js'
 
 function googleTokenExchangePlugin(env: Record<string, string>): Plugin {
   return {
@@ -264,6 +265,22 @@ function exchangeRatesPlugin(env: Record<string, string>): Plugin {
   }
 }
 
+function authLoginPlugin(env: Record<string, string>): Plugin {
+  return {
+    name: 'auth-login-dev-middleware',
+    configureServer(server) {
+      server.middlewares.use('/api/auth-login', async (req, res) => {
+        await authLoginHandler(req, res, env)
+      })
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use('/api/auth-login', async (req, res) => {
+        await authLoginHandler(req, res, env)
+      })
+    },
+  }
+}
+
 function invoiceWorkflowPlugin(env: Record<string, string>): Plugin {
   const routes: Record<string, ReturnType<typeof createInvoiceWorkflowHandler>> = {
     '/api/invoice-extract': createInvoiceWorkflowHandler('extract'),
@@ -301,7 +318,7 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
 
   return {
-    plugins: [react(), googleTokenExchangePlugin(env), planLimitsPlugin(env), aiChatPlugin(env), aiCredentialsPlugin(env), callCredentialsPlugin(env), dialnexaVoicesPlugin(env), dialnexaPhoneNumbersPlugin(env), dialnexaAgentsPlugin(env), chatImagePlugin(), exchangeRatesPlugin(env), invoiceWorkflowPlugin(env)],
+    plugins: [react(), googleTokenExchangePlugin(env), planLimitsPlugin(env), aiChatPlugin(env), aiCredentialsPlugin(env), callCredentialsPlugin(env), dialnexaVoicesPlugin(env), dialnexaPhoneNumbersPlugin(env), dialnexaAgentsPlugin(env), chatImagePlugin(), exchangeRatesPlugin(env), authLoginPlugin(env), invoiceWorkflowPlugin(env)],
     resolve: {
       alias: [
         // Keep generated/copied UI primitives at the requested root-level /components/ui path.

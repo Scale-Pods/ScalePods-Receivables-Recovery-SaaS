@@ -1,11 +1,18 @@
 "use client";
 
 import * as React from "react";
-import { motion, useInView } from "motion/react";
-import { ArrowUp, MessageCircleDashed, Plus, RefreshCw } from "lucide-react";
+import { AnimatePresence, motion, useInView } from "motion/react";
+import {
+  ArrowUp,
+  MessageCircleDashed,
+  Plus,
+  RefreshCw,
+  Sparkles,
+} from "lucide-react";
 
 import { cn } from "@/lib/utils";
 
+import MorphOrb from "@/components/ui/ai-thiking-orb-and-input";
 import { useTypewriter } from "@/components/ui/ai-chat-card-utils/use-typewriter";
 
 export interface AIChatCardProps {
@@ -28,6 +35,12 @@ export interface AIChatCardProps {
   statusIndicator?: React.ReactNode;
   /** Extra header control, e.g. an expand/collapse button. */
   headerAction?: React.ReactNode;
+  /** Show the Sparkles launcher that slides the MorphOrb composer down. */
+  showAiAction?: boolean;
+  /** Called by MorphOrb with the submitted question; resolves to the answer. */
+  aiSubmit?: (message: string) => Promise<string> | string;
+  /** Increment to clear the composer without remounting the card. */
+  resetKey?: number;
   /** Optional body content (e.g. a chat transcript). Replaces the empty state. */
   children?: React.ReactNode;
   className?: string;
@@ -55,6 +68,9 @@ export function AIChatCard({
   showAttach = true,
   statusIndicator,
   headerAction,
+  showAiAction = false,
+  aiSubmit,
+  resetKey,
   children,
   className,
 }: AIChatCardProps) {
@@ -65,6 +81,15 @@ export function AIChatCard({
   const [userActive, setUserActive] = React.useState(false);
   const [userMessage, setUserMessage] = React.useState("");
   const [spins, setSpins] = React.useState(0);
+  const [aiOpen, setAiOpen] = React.useState(false);
+  const lastResetKey = React.useRef(resetKey);
+
+  React.useEffect(() => {
+    if (lastResetKey.current === resetKey) return;
+    lastResetKey.current = resetKey;
+    setUserActive(false);
+    setUserMessage("");
+  }, [resetKey]);
 
   const { text: typedMessage } = useTypewriter(prompts, {
     typeMs: 48,
@@ -234,24 +259,68 @@ export function AIChatCard({
                 <Plus className="h-4 w-4" />
               </motion.button>
             ) : null}
-            <motion.button
-              type="button"
-              onClick={() => onSend?.(message)}
-              whileHover={{
-                scale: 1.08,
-                transition: { type: "spring", bounce: 0.5, duration: 0.4 },
-              }}
-              whileTap={{
-                scale: 0.88,
-                transition: { type: "spring", bounce: 0.5, duration: 0.4 },
-              }}
-              aria-label="Send message"
-              className="group flex h-[30px] w-[30px] items-center justify-center rounded-[18px] bg-black text-white dark:bg-white dark:text-neutral-950"
-            >
-              <ArrowUp className="h-4 w-4 transition-transform duration-200 group-hover:-translate-y-px" />
-            </motion.button>
+            <div className="flex items-center gap-1.5">
+              {showAiAction ? (
+                <motion.button
+                  type="button"
+                  onClick={() => setAiOpen((value) => !value)}
+                  whileHover={{ rotate: 12, scale: 1.06 }}
+                  whileTap={{ scale: 0.9 }}
+                  aria-label={aiOpen ? "Hide AI prompt" : "Open AI prompt"}
+                  aria-expanded={aiOpen}
+                  className={cn(
+                    "flex h-[30px] w-[30px] items-center justify-center rounded-[18px] border border-border bg-white transition-colors dark:bg-neutral-950",
+                    aiOpen
+                      ? "border-violet-300 text-violet-600 dark:border-violet-500/40 dark:text-violet-300"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <Sparkles className="h-4 w-4" />
+                </motion.button>
+              ) : null}
+              <motion.button
+                type="button"
+                onClick={() => onSend?.(message)}
+                whileHover={{
+                  scale: 1.08,
+                  transition: { type: "spring", bounce: 0.5, duration: 0.4 },
+                }}
+                whileTap={{
+                  scale: 0.88,
+                  transition: { type: "spring", bounce: 0.5, duration: 0.4 },
+                }}
+                aria-label="Send message"
+                className="group flex h-[30px] w-[30px] items-center justify-center rounded-[18px] bg-black text-white dark:bg-white dark:text-neutral-950"
+              >
+                <ArrowUp className="h-4 w-4 transition-transform duration-200 group-hover:-translate-y-px" />
+              </motion.button>
+            </div>
           </div>
         </div>
+
+        {/* MorphOrb slides out of the composer when the Sparkles button is pressed. */}
+        <AnimatePresence initial={false}>
+          {showAiAction && aiOpen ? (
+            <motion.div
+              key="morph-orb-panel"
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: "auto", opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+              className="overflow-hidden"
+            >
+              <div className="px-5 pb-5 pt-1">
+                <div className="overflow-hidden rounded-[18px] border border-border shadow-inner">
+                  <MorphOrb
+                    onSubmit={aiSubmit}
+                    minThinkMs={900}
+                    speed={1.15}
+                  />
+                </div>
+              </div>
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
       </div>
     </div>
   );

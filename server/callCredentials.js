@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Per-account DialNexa call credentials.
  *
  * The call channel needs the DialNexa API key, the outbound number, the voice
@@ -65,7 +65,25 @@ function schemaErrorMessage(message, fallback) {
   ) {
     return 'The Credentials."Call_AgentId" column is missing. Run the supabase_schema.sql migration, then retry.';
   }
+  if (
+    /call_reminder_prompt|call_followup_prompt/i.test(raw) &&
+    /(does not exist|schema cache|Could not find|column)/i.test(raw)
+  ) {
+    return 'The call prompt columns are missing. Run the supabase_schema.sql migration, then retry.';
+  }
   return raw;
+}
+
+const MAX_CALL_PROMPT_LENGTH = 4000;
+
+function normalizeCallPrompt(value) {
+  if (value === undefined || value === null) return undefined;
+  const prompt = String(value).trim();
+  if (!prompt) return '';
+  if (prompt.length > MAX_CALL_PROMPT_LENGTH) {
+    throw new Error(`Call prompts must be ${MAX_CALL_PROMPT_LENGTH} characters or fewer.`);
+  }
+  return prompt;
 }
 
 /** Validate and normalize the voice chosen during setup. */
@@ -119,6 +137,8 @@ export function buildCallWebhookPayload(row, { uid, email }, apiKey, voice, phon
       row?.callAgentId,
       row?.agent_id
     ),
+    reminderPrompt: text(row?.call_reminderprompt, row?.call_reminder_prompt),
+    followupPrompt: text(row?.call_followupprompt, row?.call_followup_prompt),
     voiceId: selectedVoice?.id || '',
     voiceName: selectedVoice?.name || '',
     voiceProvider: selectedVoice?.provider || '',
@@ -177,6 +197,8 @@ export async function describeCallCredentials(env, { uid, email } = {}) {
       phoneNumber: '',
       phoneNumbers: [],
       agentId: '',
+      reminderPrompt: '',
+      followupPrompt: '',
     };
   }
 
@@ -190,6 +212,8 @@ export async function describeCallCredentials(env, { uid, email } = {}) {
       row?.callAgentId,
       row?.agent_id
     );
+    const reminderPrompt = text(row?.call_reminderprompt, row?.call_reminder_prompt);
+    const followupPrompt = text(row?.call_followupprompt, row?.call_followup_prompt);
     const storedKey = String(row?.call_key || '').trim();
     if (!row || !storedKey) {
       return {
@@ -200,6 +224,8 @@ export async function describeCallCredentials(env, { uid, email } = {}) {
         phoneNumber,
         phoneNumbers,
         agentId,
+        reminderPrompt,
+        followupPrompt,
       };
     }
 
@@ -217,6 +243,8 @@ export async function describeCallCredentials(env, { uid, email } = {}) {
         phoneNumber,
         phoneNumbers,
         agentId,
+        reminderPrompt,
+        followupPrompt,
       };
     }
 
@@ -229,6 +257,8 @@ export async function describeCallCredentials(env, { uid, email } = {}) {
       phoneNumber,
       phoneNumbers,
       agentId,
+      reminderPrompt,
+      followupPrompt,
     };
   } catch {
     return {
@@ -239,6 +269,8 @@ export async function describeCallCredentials(env, { uid, email } = {}) {
       phoneNumber: '',
       phoneNumbers: [],
       agentId: '',
+      reminderPrompt: '',
+      followupPrompt: '',
     };
   }
 }
@@ -256,7 +288,7 @@ export async function describeCallCredentials(env, { uid, email } = {}) {
  */
 export async function saveCallCredentials(
   env,
-  { uid, email, apiKey, voice, phoneNumber, agentId } = {}
+  { uid, email, apiKey, voice, phoneNumber, agentId, reminderPrompt, followupPrompt } = {}
 ) {
   const selectedVoice = normalizeCallVoice(voice);
   const submittedKey = String(apiKey || '').trim();
@@ -265,6 +297,10 @@ export async function saveCallCredentials(
   // it (the UI sends the current selection, including an empty one).
   const hasAgentSelection = agentId !== undefined;
   const selectedAgentId = hasAgentSelection ? String(agentId ?? '').trim() : '';
+  const hasReminderPrompt = reminderPrompt !== undefined;
+  const hasFollowupPrompt = followupPrompt !== undefined;
+  const normalizedReminderPrompt = hasReminderPrompt ? normalizeCallPrompt(reminderPrompt) : undefined;
+  const normalizedFollowupPrompt = hasFollowupPrompt ? normalizeCallPrompt(followupPrompt) : undefined;
 
   if (!selectedNumber) {
     throw new Error('Choose a calling number before finalizing Voice Calls.');
@@ -330,6 +366,8 @@ export async function saveCallCredentials(
       call_voice: selectedVoice,
       ...(preferredNumbers ? { 'Call_PhNo': preferredNumbers } : {}),
       ...(hasAgentSelection ? { 'Call_AgentId': selectedAgentId || null } : {}),
+      ...(hasReminderPrompt ? { call_reminderprompt: normalizedReminderPrompt || null } : {}),
+      ...(hasFollowupPrompt ? { call_followupprompt: normalizedFollowupPrompt || null } : {}),
     })
     .eq('id', row.id)
     .select('*')
@@ -343,6 +381,8 @@ export async function saveCallCredentials(
     call_voice: selectedVoice,
     'Call_PhNo': preferredNumbers,
     ...(hasAgentSelection ? { 'Call_AgentId': selectedAgentId || null } : {}),
+    ...(hasReminderPrompt ? { call_reminderprompt: normalizedReminderPrompt || null } : {}),
+    ...(hasFollowupPrompt ? { call_followupprompt: normalizedFollowupPrompt || null } : {}),
   };
 
   let webhook = { sent: false, error: '' };
@@ -365,6 +405,12 @@ export async function saveCallCredentials(
     agentId: hasAgentSelection
       ? selectedAgentId
       : text(savedRow?.['Call_AgentId'], savedRow?.call_agent_id, savedRow?.callAgentId),
+    reminderPrompt: hasReminderPrompt
+      ? (normalizedReminderPrompt || '')
+      : text(savedRow?.call_reminderprompt, savedRow?.call_reminder_prompt),
+    followupPrompt: hasFollowupPrompt
+      ? (normalizedFollowupPrompt || '')
+      : text(savedRow?.call_followupprompt, savedRow?.call_followup_prompt),
     webhookSent: webhook.sent,
     webhookSkipped: !notifyWebhook,
     webhookError: webhook.error,
@@ -396,3 +442,4 @@ export async function clearCallCredentials(env, { uid, email } = {}, { keyOnly =
   if (error) throw new Error(schemaErrorMessage(error.message, 'Could not clear the call credentials.'));
   return { success: true, cleared: true, keyOnly };
 }
+

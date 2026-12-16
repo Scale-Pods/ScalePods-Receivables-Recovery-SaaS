@@ -1,0 +1,299 @@
+import { createClient } from '@supabase/supabase-js';
+import crypto from 'node:crypto';
+
+function setCorsHeaders(res) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Accept, Content-Type');
+}
+
+function sendJson(res, status, payload) {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(JSON.stringify(payload));
+}
+
+function timingSafeEqual(a, b) {
+  const aBuf = Buffer.from(String(a));
+  const bBuf = Buffer.from(String(b));
+  if (aBuf.length !== bBuf.length) return false;
+  return crypto.timingSafeEqual(aBuf, bBuf);
+}
+
+function fromHex(hex) {
+  const matches = String(hex || '').match(/.{1,2}/g);
+  if (!matches) return Buffer.alloc(0);
+  return Buffer.from(matches.map((byte) => parseInt(byte, 16)));
+}
+
+async function verifyPassword(plainText, storedValue) {
+  if (!storedValue || !plainText) return false;
+
+  if (String(storedValue).startsWith('pbkdf2:')) {
+    const parts = String(storedValue).split(':');
+    if (parts.length !== 4) return false;
+
+    const iterations = parseInt(parts[1], 10);
+    const saltHex = parts[2];
+    const expectedHashHex = parts[3];
+    if (!Number.isFinite(iterations) || !saltHex || !expectedHashHex) return false;
+
+    const derived = await new Promise((resolve, reject) => {
+      crypto.pbkdf2(
+        String(plainText),
+        fromHex(saltHex),
+        iterations,
+        32,
+        'sha256',
+        (err, key) => (err ? reject(err) : resolve(key))
+      );
+    });
+
+    return timingSafeEqual(derived.toString('hex'), expectedHashHex);
+  }
+
+  // Legacy plain-text fallback (matches client verifier).
+  return timingSafeEqual(String(plainText), String(storedValue));
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+      if (body.length > 100_000) {
+        reject(new Error('Request body too large.'));
+        req.destroy();
+      }
+    });
+    req.on('end', () => resolve(body));
+    req.on('error', reject);
+  });
+}
+
+async function findAuthUserByEmail(adminClient, email) {
+  let page = 1;
+  const perPage = 200;
+  for (let i = 0; i < 10; i += 1) {
+    const { data, error } = await adminClient.auth.admin.listUsers({ page, perPage });
+    if (error) throw error;
+    const users = data?.users || [];
+    const match = users.find((user) => String(user.email || '').toLowerCase() === email);
+    if (match) return match;
+    if (users.length < perPage) return null;
+    page += 1;
+  }
+  return null;
+}
+
+async function ensureAuthUser(adminClient, email, password) {
+  const { data: created, error: createError } = await adminClient.auth.admin.createUser({
+    email,
+    password,
+    email_confirm: true,
+  });
+
+  if (!createError) return { user: created?.user || null, error: null };
+
+  const message = String(createError.message || '').toLowerCase();
+  const alreadyExists =
+    message.includes('already') ||
+    message.includes('exists') ||
+    message.includes('registered');
+
+  if (!alreadyExists) return { user: null, error: createError };
+
+  const existing = await findAuthUserByEmail(adminClient, email);
+  if (!existing) return { user: null, error: createError };
+
+  const { data: updated, error: updateError } = await adminClient.auth.admin.updateUserById(
+    existing.id,
+    { password, email_confirm: true }
+  );
+
+  if (updateError) return { user: null, error: updateError };
+  return { user: updated?.user || existing, error: null };
+}
+
+function buildAccountFromRow(row, email, authUid) {
+  const rawRole = row.Role ?? row.role ? String(row.Role ?? row.role).trim().toLowerCase() : null;
+  const assignedRole = rawRole === 'developer' ? 'developer' : rawRole === 'owner' ? 'owner' : 'client';
+  const customerUid = (row.customer_uid ?? row.uid)
+    ? String(row.customer_uid ?? row.uid)
+    : (row.id != null ? String(row.id) : authUid || '');
+  const resolvedEmail = row.Email || row.email || email;
+  return {
+    id: String(row.id),
+    customer_uid: customerUid,
+    uid: customerUid,
+    email: resolvedEmail,
+    connected_email: row.connected_email || undefined,
+    name: row.Name || row.name || resolvedEmail.split('@')[0],
+    companyName: row.companyName || row.company_name || 'My Enterprise',
+    companyLogo: row.companyLogo || row.company_logo || undefined,
+    planTier: String(row.Tier ?? row.tier ?? 'free').toLowerCase(),
+    billingCycle: row.billingCycle || 'monthly',
+    currency: String(row.currency ?? row.Currency ?? 'INR'),
+    role: assignedRole,
+    isOwner: assignedRole === 'owner',
+    domain: row.domain || String(resolvedEmail).split('@')[1] || '',
+    createdAt: row.created_at || new Date().toISOString(),
+    authenticatedAt: new Date().toISOString(),
+  };
+}
+
+async function findCredentialRow(adminClient, email, uid) {
+  const lookups = [];
+  if (email) {
+    lookups.push(
+      { column: 'Email', operator: 'ilike', value: email },
+      { column: 'email', operator: 'ilike', value: email }
+    );
+  }
+  if (uid) {
+    lookups.push(
+      { column: 'uid', operator: 'eq', value: uid },
+      { column: 'customer_uid', operator: 'eq', value: uid }
+    );
+  }
+
+  for (const lookup of lookups) {
+    let query = adminClient.from('Credentials').select('*');
+    query = lookup.operator === 'ilike'
+      ? query.ilike(lookup.column, String(lookup.value))
+      : query.eq(lookup.column, lookup.value);
+    const { data, error } = await query.maybeSingle();
+    if (!error && data) return data;
+  }
+  return null;
+}
+
+export default async function handler(req, res, env = process.env) {
+  setCorsHeaders(res);
+
+  if (req.method === 'OPTIONS') {
+    res.statusCode = 204;
+    res.end();
+    return;
+  }
+
+  if (req.method !== 'POST') {
+    sendJson(res, 405, { error: 'Method not allowed. Use POST.' });
+    return;
+  }
+
+  let payload;
+  try {
+    payload = JSON.parse((await readBody(req)) || '{}');
+  } catch {
+    sendJson(res, 400, { error: 'Invalid JSON body.' });
+    return;
+  }
+
+  const email = String(payload.email || '').trim().toLowerCase();
+  const password = String(payload.password || '');
+  if (!email || !password) {
+    sendJson(res, 400, { error: 'Email and password are required.' });
+    return;
+  }
+
+  const supabaseUrl = env.SUPABASE_URL || env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
+  const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const anonKey = env.SUPABASE_ANON_KEY || env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY;
+
+  if (!supabaseUrl || !serviceRoleKey || !anonKey) {
+    sendJson(res, 500, { error: 'Server auth configuration is missing.' });
+    return;
+  }
+
+  const adminClient = createClient(supabaseUrl, serviceRoleKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+  const anonClient = createClient(supabaseUrl, anonKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+
+  try {
+    // Fast path: normal Supabase Auth users.
+    const direct = await anonClient.auth.signInWithPassword({ email, password });
+    if (!direct.error && direct.data?.session) {
+      const row = await findCredentialRow(adminClient, email, direct.data?.user?.id || '');
+      sendJson(res, 200, {
+        access_token: direct.data.session.access_token,
+        refresh_token: direct.data.session.refresh_token,
+        expires_in: direct.data.session.expires_in,
+        token_type: direct.data.session.token_type,
+        migrated: false,
+        account: row ? buildAccountFromRow(row, email, direct.data?.user?.id || '') : null,
+      });
+      return;
+    }
+
+    const directMsg = String(direct.error?.message || '').toLowerCase();
+    if (directMsg.includes('email not confirmed')) {
+      sendJson(res, 403, {
+        error: 'Please confirm your email address first (check your inbox or resend the link below).',
+        emailNotConfirmed: true,
+      });
+      return;
+    }
+
+    // Legacy fallback: verify against Credentials table password hash, then bridge
+    // the account into Supabase Auth so the client gets a real session.
+    let credentialRow = null;
+    const lookups = [
+      { column: 'Email', operator: 'ilike', value: email },
+      { column: 'email', operator: 'ilike', value: email },
+    ];
+    for (const lookup of lookups) {
+      const query = adminClient.from('Credentials').select('*');
+      const { data, error } = lookup.operator === 'ilike'
+        ? await query.ilike(lookup.column, lookup.value).maybeSingle()
+        : await query.eq(lookup.column, lookup.value).maybeSingle();
+      if (!error && data) {
+        credentialRow = data;
+        break;
+      }
+    }
+
+    if (!credentialRow) {
+      sendJson(res, 401, { error: 'Invalid email or password.' });
+      return;
+    }
+
+    const storedPassword = credentialRow.Password ?? credentialRow.password ?? '';
+    const passwordMatches = await verifyPassword(password, storedPassword);
+    if (!passwordMatches) {
+      sendJson(res, 401, { error: 'Invalid email or password.' });
+      return;
+    }
+
+    const ensured = await ensureAuthUser(adminClient, email, password);
+    if (ensured.error) {
+      console.error('Auth bridge ensure user failed:', ensured.error);
+      sendJson(res, 401, { error: 'Invalid email or password.' });
+      return;
+    }
+
+    const bridged = await anonClient.auth.signInWithPassword({ email, password });
+    if (bridged.error || !bridged.data?.session) {
+      console.error('Auth bridge sign-in failed:', bridged.error);
+      sendJson(res, 401, { error: bridged.error?.message || 'Unable to sign in.' });
+      return;
+    }
+
+    const row = await findCredentialRow(adminClient, email, bridged.data?.user?.id || '');
+    sendJson(res, 200, {
+      access_token: bridged.data.session.access_token,
+      refresh_token: bridged.data.session.refresh_token,
+      expires_in: bridged.data.session.expires_in,
+      token_type: bridged.data.session.token_type,
+      migrated: true,
+      account: row ? buildAccountFromRow(row, email, bridged.data?.user?.id || '') : null,
+    });
+  } catch (error) {
+    console.error('auth-login error:', error);
+    sendJson(res, 500, { error: 'Unable to sign in right now. Please try again.' });
+  }
+}

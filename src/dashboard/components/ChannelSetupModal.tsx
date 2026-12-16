@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { AnimatePresence, motion } from 'motion/react';
 import { notifyAiCredentialsUpdated } from '../../lib/aiCredentials';
 import { validateEmailFormat, validatePhoneNumber } from '../../lib/contactValidation.mjs';
 import { formatCallPhoneNumber } from '../../lib/callPhoneNumber.mjs';
@@ -33,6 +34,7 @@ import {
   Cpu,
 } from 'lucide-react';
 import { WhatsAppLogo } from '../../components/WhatsAppLogo';
+import { MorphOrbInput } from '@/components/ui/ai-thiking-orb-and-input';
 
 type ChannelId = 'ai' | 'call' | 'email' | 'whatsapp';
 
@@ -702,6 +704,16 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const voiceAudioRef = useRef<HTMLAudioElement | null>(null);
   const [isSavingAi, setIsSavingAi] = useState(false);
   const [isSavingCall, setIsSavingCall] = useState(false);
+  const [callReminderPrompt, setCallReminderPrompt] = useState('');
+  const [callFollowupPrompt, setCallFollowupPrompt] = useState('');
+  const [savedCallReminderPrompt, setSavedCallReminderPrompt] = useState('');
+  const [savedCallFollowupPrompt, setSavedCallFollowupPrompt] = useState('');
+  const [defaultReminderPrompt, setDefaultReminderPrompt] = useState('');
+  const [defaultFollowupPrompt, setDefaultFollowupPrompt] = useState('');
+  const [aiPromptTarget, setAiPromptTarget] = useState<'reminder' | 'followup' | null>(null);
+  const [aiCapsuleOpen, setAiCapsuleOpen] = useState(false);
+  const [aiPromptGenerating, setAiPromptGenerating] = useState(false);
+  const [aiPromptError, setAiPromptError] = useState('');
   const [callPhoneNumbers, setCallPhoneNumbers] = useState<string[]>([]);
   const [callPhoneNumber, setCallPhoneNumber] = useState<string>(
     () => String(setup.values.call?.phoneNumber || '')
@@ -942,6 +954,15 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
           setCallAgentVersion('');
           setCallAgentVoiceId('');
         }
+        const loadedReminderPrompt = typeof data.reminderPrompt === 'string' ? data.reminderPrompt : '';
+        const loadedFollowupPrompt = typeof data.followupPrompt === 'string' ? data.followupPrompt : '';
+        setSavedCallReminderPrompt(loadedReminderPrompt);
+        setSavedCallFollowupPrompt(loadedFollowupPrompt);
+        // Prefill with saved value; if none, keep default (loaded from Miscellaneous).
+        if (loadedReminderPrompt.trim()) setCallReminderPrompt(loadedReminderPrompt);
+        else setCallReminderPrompt((prev) => prev || '');
+        if (loadedFollowupPrompt.trim()) setCallFollowupPrompt(loadedFollowupPrompt);
+        else setCallFollowupPrompt((prev) => prev || '');
         const withSavedAgent = (previousCall: Record<string, string>) =>
           replaceAgent
             ? {
@@ -1846,6 +1867,89 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     });
   };
 
+  useEffect(() => {
+    let cancelled = false;
+    const params = new URLSearchParams();
+    if (customerUid && customerUid !== 'local_user') params.set('uid', customerUid);
+    if (customerEmail) params.set('email', customerEmail);
+    fetch(`/api/call-prompts?${params.toString()}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.success) return;
+        const defReminder = String(data.defaults?.reminder || '');
+        const defFollowup = String(data.defaults?.followup || '');
+        setDefaultReminderPrompt(defReminder);
+        setDefaultFollowupPrompt(defFollowup);
+        // If no saved/custom prompt exists yet, prefill with default from Miscellaneous.
+        setCallReminderPrompt((prev) => (prev.trim() ? prev : defReminder));
+        setCallFollowupPrompt((prev) => (prev.trim() ? prev : defFollowup));
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [customerUid, customerEmail]);
+
+  /**
+   * MorphOrb input handler. The instruction is the user's requested change;
+   * the returned text is the rewritten prompt shown in the review textarea.
+   */
+  const handleAiCustomizePrompt = async (
+    which: 'reminder' | 'followup',
+    instruction: string
+  ): Promise<string> => {
+    const change = String(instruction || '').trim();
+    if (!change) {
+      const message = 'Please describe what you want to change.';
+      setAiPromptError(message);
+      return message;
+    }
+
+    const currentPrompt = which === 'reminder' ? callReminderPrompt : callFollowupPrompt;
+    if (!currentPrompt.trim()) {
+      const message = 'No prompt to customize yet.';
+      setAiPromptError(message);
+      return message;
+    }
+
+    setAiPromptError('');
+    setAiCapsuleOpen(false);
+    setAiPromptGenerating(true);
+    try {
+      const res = await fetch('/api/call-prompts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'customize',
+          uid: customerUid,
+          email: customerEmail,
+          which,
+          currentPrompt,
+          instruction: change,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success || !data?.prompt) {
+        throw new Error(data?.error || 'Could not customize the prompt.');
+      }
+
+      const updated = String(data.prompt).slice(0, 4000);
+      if (which === 'reminder') setCallReminderPrompt(updated);
+      else setCallFollowupPrompt(updated);
+
+      onToast?.(
+        'success',
+        'Prompt updated',
+        'Review the AI-customized prompt, then click Save & connect.'
+      );
+      return updated;
+    } catch (err: any) {
+      const message = err?.message || 'Could not customize the prompt.';
+      setAiPromptError(message);
+      return `Could not customize the prompt: ${message}`;
+    } finally {
+      setAiPromptGenerating(false);
+    }
+  };
+
   const handleSave = async () => {
     const missing = requiredFields.filter((field) => !isFieldSatisfied(field));
     if (missing.length > 0) {
@@ -2055,13 +2159,17 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
 
       const savedNumber = String(setup.values.call?.phoneNumber || '').trim();
       const selectedAgent = String(callAgentId || '').trim();
+      const promptsUnchanged =
+        callReminderPrompt === savedCallReminderPrompt &&
+        callFollowupPrompt === savedCallFollowupPrompt;
       const unchanged =
         !apiKey &&
         Boolean(callKeyHint) &&
         Boolean(savedCallVoice) &&
         savedCallVoice?.id === callVoice.id &&
         savedNumber === phoneNumber &&
-        savedCallAgentId === selectedAgent;
+        savedCallAgentId === selectedAgent &&
+        promptsUnchanged;
 
       if (unchanged && isConnected) {
         normalizedValues.apiKey = '';
@@ -2099,6 +2207,8 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
               phoneNumber,
               voice: callVoice,
               agentId: callAgentId,
+              reminderPrompt: callReminderPrompt,
+              followupPrompt: callFollowupPrompt,
             }),
           });
           const raw = await response.text().catch(() => '');
@@ -2108,6 +2218,8 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
             keyHint?: string;
             voice?: DialnexaVoice;
             agentId?: string;
+            reminderPrompt?: string;
+            followupPrompt?: string;
             webhookSent?: boolean;
             webhookSkipped?: boolean;
             webhookError?: string;
@@ -2127,6 +2239,14 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
           normalizedValues.apiKey = '';
           setCallKeyHint(data.keyHint || callKeyHint);
           setSavedCallAgentId(String(data.agentId || callAgentId || '').trim());
+          const savedReminder =
+            typeof data.reminderPrompt === 'string' ? data.reminderPrompt : callReminderPrompt;
+          const savedFollowup =
+            typeof data.followupPrompt === 'string' ? data.followupPrompt : callFollowupPrompt;
+          setCallReminderPrompt(savedReminder);
+          setCallFollowupPrompt(savedFollowup);
+          setSavedCallReminderPrompt(savedReminder);
+          setSavedCallFollowupPrompt(savedFollowup);
           const finalizedVoice = normalizeVoicePayload(data.voice) || callVoice;
           setCallVoice(finalizedVoice);
           setSavedCallVoice(finalizedVoice);
@@ -3293,6 +3413,149 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                         : 'Enter your DialNexa API key above to load your agents.'}
                   </p>
                 )}
+              </div>
+            )}
+
+            {activeChannel.id === 'call' && (
+              <div className="mt-4 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3.5 dark:border-indigo-900/50 dark:bg-indigo-950/20">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <span className="flex items-center gap-1.5 text-[11px] font-bold text-zinc-800 dark:text-zinc-200">
+                      <Sparkles className="h-3.5 w-3.5 text-indigo-500" />
+                      Call prompts
+                    </span>
+                    <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
+                      Default prompts are loaded from Miscellaneous. Customize with AI (uses your connected AI key) then Save.
+                    </p>
+                  </div>
+                  <span className="shrink-0 rounded-full border border-zinc-200 bg-white px-2 py-0.5 text-[9px] font-semibold text-zinc-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400">
+                    AI editable
+                  </span>
+                </div>
+
+                <div className="mt-3 space-y-3">
+                  {([
+                    { key: 'reminder' as const, label: 'Reminder prompt', value: callReminderPrompt, set: setCallReminderPrompt, def: defaultReminderPrompt, hint: 'Used when placing reminder calls for overdue invoices.' },
+                    { key: 'followup' as const, label: 'Follow-up prompt', value: callFollowupPrompt, set: setCallFollowupPrompt, def: defaultFollowupPrompt, hint: 'Used when placing follow-up calls after a previous reminder.' },
+                  ]).map((item) => (
+                    <div key={item.key}>
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <label htmlFor={`call-${item.key}-prompt`} className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-300">
+                          {item.label}
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              item.set((item.def || '').slice(0, 4000));
+                              setAiPromptTarget(null);
+                              setAiCapsuleOpen(false);
+                              setAiPromptGenerating(false);
+                              setAiPromptError('');
+                            }}
+                            className="cursor-pointer text-[9px] font-semibold text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                            title="Reset to default prompt from Miscellaneous"
+                          >
+                            Use default
+                          </button>
+                          <button
+                            type="button"
+                            disabled={aiPromptGenerating}
+                            onClick={() => {
+                              if (aiPromptTarget === item.key && aiCapsuleOpen) {
+                                setAiCapsuleOpen(false);
+                                setAiPromptTarget(null);
+                                setAiPromptError('');
+                                return;
+                              }
+                              setAiPromptTarget(item.key);
+                              setAiCapsuleOpen(true);
+                              setAiPromptError('');
+                            }}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-indigo-200 bg-white px-1.5 py-0.5 text-[9px] font-semibold text-indigo-600 hover:bg-indigo-50 disabled:opacity-60 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
+                            title="Uses your connected AI model/key"
+                          >
+                            <Sparkles className="h-3 w-3" />
+                            {aiPromptTarget === item.key && aiCapsuleOpen ? 'Close AI' : 'AI customize'}
+                          </button>
+                          <span className="text-[9px] text-zinc-400 dark:text-zinc-500">{item.value.length}/4000</span>
+                        </div>
+                      </div>
+
+                      <div className="relative">
+                        <textarea
+                          id={`call-${item.key}-prompt`}
+                          value={item.value}
+                          onChange={(e) => item.set(e.target.value.slice(0, 4000))}
+                          rows={4}
+                          placeholder="Default prompt will load from Miscellaneous..."
+                          className="w-full resize-y rounded-lg border border-zinc-200 bg-white px-3 py-2 text-[11px] leading-relaxed text-zinc-900 outline-none transition-colors placeholder:text-zinc-400 hover:border-indigo-300 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 dark:border-zinc-800 dark:bg-zinc-900 dark:text-white dark:placeholder:text-zinc-500 dark:hover:border-indigo-500/50"
+                        />
+                        <AnimatePresence>
+                          {aiPromptTarget === item.key && aiPromptGenerating && (
+                            <motion.div
+                              key={`generating-${item.key}`}
+                              initial={{ opacity: 0 }}
+                              animate={{ opacity: 1 }}
+                              exit={{ opacity: 0 }}
+                              transition={{ duration: 0.18 }}
+                              className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 rounded-lg border border-indigo-300 bg-white/85 text-center backdrop-blur-sm dark:border-indigo-500/40 dark:bg-zinc-900/85"
+                            >
+                              <motion.span
+                                animate={{ rotate: 360 }}
+                                transition={{ duration: 1.1, repeat: Infinity, ease: 'linear' }}
+                                className="flex"
+                              >
+                                <Sparkles className="h-4 w-4 text-indigo-500" />
+                              </motion.span>
+                              <span className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
+                                Generating updated prompt…
+                              </span>
+                              <span className="flex items-center gap-1">
+                                {[0, 1, 2].map((dot) => (
+                                  <motion.span
+                                    key={dot}
+                                    className="h-1 w-1 rounded-full bg-indigo-500"
+                                    animate={{ opacity: [0.25, 1, 0.25] }}
+                                    transition={{ duration: 0.9, repeat: Infinity, delay: dot * 0.15 }}
+                                  />
+                                ))}
+                              </span>
+                            </motion.div>
+                          )}
+                        </AnimatePresence>
+                      </div>
+
+                      <AnimatePresence initial={false}>
+                        {aiPromptTarget === item.key && aiCapsuleOpen && !aiPromptGenerating && (
+                          <motion.div
+                            key={`ai-capsule-${item.key}`}
+                            initial={{ opacity: 0, height: 0, y: -8 }}
+                            animate={{ opacity: 1, height: 'auto', y: 0 }}
+                            exit={{ opacity: 0, height: 0, y: -8 }}
+                            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                            className="overflow-hidden"
+                          >
+                            <div className="pt-1.5">
+                              <MorphOrbInput
+                                placeholder={`Describe the change to ${item.label.toLowerCase()}...`}
+                                onSubmit={(instruction) =>
+                                  handleAiCustomizePrompt(item.key, instruction)
+                                }
+                              />
+                            </div>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                      {aiPromptError && aiPromptTarget === item.key && (
+                        <p className="mt-1 text-[10px] text-rose-600 dark:text-rose-400">
+                          {aiPromptError}
+                        </p>
+                      )}
+                      <p className="mt-1 text-[10px] text-zinc-500 dark:text-zinc-400">{item.hint}</p>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 

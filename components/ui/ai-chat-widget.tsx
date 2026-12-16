@@ -286,9 +286,9 @@ export function AIChatWidget({ uid }: { uid?: string }) {
         ? "Saved on this device"
         : "Virtual Assistant";
 
-  const handleSend = async (message: string) => {
+  const handleSend = async (message: string): Promise<string> => {
     const trimmed = message.trim();
-    if (!trimmed || isSending) return;
+    if (!trimmed || isSending) return "";
 
     clearRequest();
     setError(null);
@@ -312,7 +312,7 @@ export function AIChatWidget({ uid }: { uid?: string }) {
 
     try {
       const reply = await sendChatMessage(trimmed, history, controller.signal, activeUid);
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) return "";
       if (!reply) {
         throw new Error("The assistant didn't return a readable reply. Please try again.");
       }
@@ -320,6 +320,7 @@ export function AIChatWidget({ uid }: { uid?: string }) {
         ...current,
         { id: nextId.current++, role: "assistant", content: reply },
       ]);
+      return reply;
     } catch (caught) {
       if (controller.signal.aborted) {
         setError("That took too long. Please try sending your message again.");
@@ -330,6 +331,7 @@ export function AIChatWidget({ uid }: { uid?: string }) {
             : "Something went wrong. Please try again.",
         );
       }
+      return "I couldn't complete that request. Please try again.";
     } finally {
       if (requestRef.current === controller) {
         if (timeoutRef.current) clearTimeout(timeoutRef.current);
@@ -373,7 +375,7 @@ export function AIChatWidget({ uid }: { uid?: string }) {
               )}
             >
               <AIChatCard
-                key={composerKey}
+                resetKey={composerKey}
                 className={cn(
                   "ai-chat-widget-card overflow-hidden shadow-2xl ring-1 ring-black/5 dark:ring-white/10",
                   expanded
@@ -407,6 +409,8 @@ export function AIChatWidget({ uid }: { uid?: string }) {
                 prompts={SUGGESTED_PROMPTS}
                 placeholder="Ask about invoices, recovery, or your plan…"
                 showAttach={false}
+                showAiAction
+                aiSubmit={handleSend}
                 onSend={(message) => void handleSend(message)}
                 onReset={handleReset}
               >

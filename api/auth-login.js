@@ -195,7 +195,7 @@ export default async function handler(req, res, env = process.env, deps = {}) {
   const email = String(payload.email || '').trim().toLowerCase();
   const password = String(payload.password || '');
   const accessToken = String(payload.access_token || '').trim();
-  if (action === 'prepare_password_reset' || action === 'check_reset_email') {
+  if (action === 'prepare_password_reset' || action === 'check_reset_email' || action === 'check_signin_email') {
     if (!email) {
       sendJson(res, 400, { error: 'Enter the email address for your account.' });
       return;
@@ -229,6 +229,21 @@ export default async function handler(req, res, env = process.env, deps = {}) {
     createClient(supabaseUrl, anonKey, {
       auth: { autoRefreshToken: false, persistSession: false },
     });
+
+  if (action === 'check_signin_email') {
+    // Used when a sign-in fails with generic "invalid credentials" so the UI can
+    // distinguish a brand-new email (offer account completion) from a wrong
+    // password on an existing account (show the normal error).
+    try {
+      const credentialRow = await findCredentialRow(adminClient, email, '');
+      const authUser = await findAuthUserByEmail(adminClient, email).catch(() => null);
+      sendJson(res, 200, { exists: Boolean(credentialRow || authUser) });
+    } catch (error) {
+      console.error('check_signin_email error:', error);
+      sendJson(res, 500, { error: 'Unable to check account right now.' });
+    }
+    return;
+  }
 
   if (action === 'finalize_password_reset') {
     // Called after supabase.auth.updateUser({ password }) succeeds. Writes a

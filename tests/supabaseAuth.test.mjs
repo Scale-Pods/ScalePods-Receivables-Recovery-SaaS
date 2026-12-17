@@ -424,6 +424,42 @@ test('auth-login check_reset_email rejects unconfirmed and unknown auth users', 
   assert.equal(okRes.json().exists, true);
 });
 
+test('auth-login check_signin_email reports whether an email already has an account', async () => {
+  const sb = createMockSupabase({
+    credentials: [{ id: 1, Email: 'owner@acmecorp.com', Tier: 'free' }],
+  });
+  const adminClient = {
+    ...sb,
+    auth: {
+      admin: {
+        async listUsers() {
+          return { data: { users: [{ id: 'u1', email: 'owner@acmecorp.com' }] }, error: null };
+        },
+      },
+    },
+  };
+
+  const existingRes = createServerMockRes();
+  await authLoginHandler(
+    { method: 'POST', body: { action: 'check_signin_email', email: 'owner@acmecorp.com' } },
+    existingRes,
+    {},
+    { adminClient, anonClient: {} }
+  );
+  assert.equal(existingRes.statusCode, 200);
+  assert.equal(existingRes.json().exists, true);
+
+  const newRes = createServerMockRes();
+  await authLoginHandler(
+    { method: 'POST', body: { action: 'check_signin_email', email: 'new@acmecorp.com' } },
+    newRes,
+    {},
+    { adminClient, anonClient: {} }
+  );
+  assert.equal(newRes.statusCode, 200);
+  assert.equal(newRes.json().exists, false);
+});
+
 test('auth-login finalize_password_reset stamps password_changed_at via service role', async () => {
   const sb = createMockSupabase({
     credentials: [{ id: 1, Email: 'owner@acmecorp.com', Tier: 'free' }],

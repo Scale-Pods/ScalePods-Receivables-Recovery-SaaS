@@ -55,7 +55,28 @@ export async function requestPasswordReset(email: string): Promise<PasswordReset
     });
 
     if (error) {
-      const message = String(error.message || '').toLowerCase();
+      const code = String((error as any)?.code || '');
+      const status = Number((error as any)?.status || 0);
+      const rawMessage = String(error.message || '');
+      const message = rawMessage.toLowerCase();
+
+      // Supabase rate-limits recovery emails per address. Surface this clearly
+      // instead of silently failing (the browser console stays clean because
+      // supabase-js returns this as a result, not a thrown error).
+      console.warn('[PasswordReset] resetPasswordForEmail failed:', { code, status, message: rawMessage });
+
+      if (
+        code === 'over_email_send_rate_limit' ||
+        status === 429 ||
+        message.includes('rate limit') ||
+        message.includes('only request this after')
+      ) {
+        const seconds = Number(message.match(/after\s+(\d+)\s+second/i)?.[1] || 60);
+        return {
+          success: false,
+          message: `Too many reset requests. Please wait about ${seconds} seconds, then try again. Also check your spam folder.`,
+        };
+      }
       if (message.includes('not found') || message.includes('no user')) {
         return {
           success: false,
@@ -64,7 +85,7 @@ export async function requestPasswordReset(email: string): Promise<PasswordReset
       }
       return {
         success: false,
-        message: error.message || 'Unable to send the reset link right now. Please try again.',
+        message: rawMessage || 'Unable to send the reset link right now. Please try again.',
       };
     }
 

@@ -21,6 +21,7 @@ import {
   signInUser,
   startGoogleSignIn,
   resendVerificationEmail,
+  checkAccountExists,
 } from '../lib/supabase';
 import { requestPasswordReset } from '../lib/passwordReset';
 import { validateWorkEmail, hasUnlimitedDomainSeats } from '../lib/workEmailValidator';
@@ -75,6 +76,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [isResendingVerification, setIsResendingVerification] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isGoogleStarting, setIsGoogleStarting] = useState(false);
+  // Supabase rate-limits reset emails per address; block repeat clicks so users
+  // don't keep hitting `over_email_send_rate_limit`.
+  const [resetCooldown, setResetCooldown] = useState(0);
 
   // Live Work Email Validation feedback (for sign up mode)
   const workEmailFeedback = React.useMemo(() => {
@@ -95,7 +99,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setErrorMsg('');
     setSuccessMsg('');
     setPendingVerificationEmail('');
+    setResetCooldown(0);
   }, [initialMode, isOpen]);
+
+  // Countdown after a reset email is sent.
+  React.useEffect(() => {
+    if (resetCooldown <= 0) return;
+    const timer = window.setTimeout(() => setResetCooldown((n) => Math.max(0, n - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [resetCooldown]);
 
   if (!isOpen) return null;
 
@@ -131,6 +143,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setSuccessMsg('');
     setPendingVerificationEmail('');
 
+    if (resetCooldown > 0) {
+      setErrorMsg(`Please wait ${resetCooldown} seconds before requesting another reset link.`);
+      return;
+    }
+
     if (!email.trim()) {
       setErrorMsg('Enter the email address for your account.');
       return;
@@ -152,6 +169,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
 
     setSuccessMsg(result.message);
+    setResetCooldown(60);
   };
 
   const handleResendVerification = async () => {
@@ -288,7 +306,31 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       if (error || !account) {
         if (emailNotConfirmed) {
           setPendingVerificationEmail(email.trim().toLowerCase());
+          setErrorMsg(error || 'Please confirm your email address first.');
+          return;
         }
+
+        // A brand-new user typing credentials into "Log In" should not hit a
+        // dead end: if the email has no account, move them into account creation
+        // with email/password prefilled and ask for the remaining signup fields.
+        const msg = String(error || '').toLowerCase();
+        const looksUnknown =
+          msg.includes('invalid email or password') ||
+          msg.includes('invalid login credentials') ||
+          msg.includes('no account found') ||
+          msg.includes('no account exists');
+        if (looksUnknown) {
+          const exists = await checkAccountExists(email.trim().toLowerCase());
+          if (exists === false) {
+            setMode('signup');
+            setErrorMsg('');
+            setSuccessMsg(
+              `No account found for ${email.trim().toLowerCase()}. Add your details below to create one.`
+            );
+            return;
+          }
+        }
+
         setErrorMsg(error || 'Invalid email or password.');
         return;
       }
@@ -629,7 +671,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           {/* Submit Button */}
           <button
             type="submit"
-            disabled={isSubmitting}
+            disabled={isSubmitting || (mode === 'forgot' && resetCooldown > 0)}
             className="w-full py-3 rounded-xl font-bold text-sm text-white bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-600 hover:opacity-95 shadow-lg shadow-purple-600/30 transition-all cursor-pointer flex items-center justify-center gap-2 mt-2 disabled:opacity-60"
           >
             {isSubmitting ? (
@@ -646,7 +688,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             ) : (
               <span>
                 {mode === 'forgot'
-                  ? 'Send Reset Link'
+                  ? resetCooldown > 0
+                    ? `Resend available in ${resetCooldown}s`
+                    : 'Send Reset Link'
                   : mode === 'signup'
                   ? 'Create Account'
                   : 'Log In'}

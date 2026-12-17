@@ -230,6 +230,28 @@ export async function resolveAuthenticatedAccount(
 }
 
 /**
+ * Checks whether an email already has an account (Credentials row or auth user).
+ * Returns null when the server check is unavailable, so callers can avoid
+ * offering account creation on a false negative.
+ */
+export async function checkAccountExists(email: string): Promise<boolean | null> {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) return null;
+  try {
+    const res = await fetch('/api/auth-login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'check_signin_email', email: cleanEmail }),
+    });
+    if (!res.ok) return null;
+    const payload = await res.json().catch(() => ({} as any));
+    return typeof payload?.exists === 'boolean' ? payload.exists : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * SIGN UP USER via Supabase Auth:
  * Validates corporate work email & domain seat quota, registers via supabase.auth.signUp,
  * and provisions the Credentials row either immediately or upon email confirmation.

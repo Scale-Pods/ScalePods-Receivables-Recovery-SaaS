@@ -38,8 +38,12 @@ create table if not exists public."Credentials" (
   call_key text,
   call_voice jsonb,
   "Call_AgentId" text,
-  call_reminder_prompt text,
-  call_followup_prompt text,
+  call_reminderprompt text,
+  call_followupprompt text,
+  call_agent_reminder text,
+  call_agent_followup text,
+  mail_refreshtoken text,
+  ck text,
   password_changed_at timestamptz
 );
 

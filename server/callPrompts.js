@@ -103,7 +103,6 @@ Rewrite the script with ONLY that change applied. Return the full updated script
     apiKey: creds.apiKey,
     prompt: `${system}\n\n${prompt}`,
     maxTokens: 1200,
-    temperature: 0.4,
   });
 
   const cleaned = String(text || '').trim();

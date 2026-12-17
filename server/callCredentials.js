@@ -66,15 +66,15 @@ function schemaErrorMessage(message, fallback) {
     return 'The Credentials."Call_AgentId" column is missing. Run the supabase_schema.sql migration, then retry.';
   }
   if (
-    /call_reminder_prompt|call_followup_prompt/i.test(raw) &&
+    /call_reminderprompt|call_followupprompt|call_reminder_prompt|call_followup_prompt/i.test(raw) &&
     /(does not exist|schema cache|Could not find|column)/i.test(raw)
   ) {
-    return 'The call prompt columns are missing. Run the supabase_schema.sql migration, then retry.';
+    return 'The call prompt columns are missing. Run the supabase_schema.sql migration (call_reminderprompt/call_followupprompt), then retry.';
   }
   return raw;
 }
 
-const MAX_CALL_PROMPT_LENGTH = 4000;
+const MAX_CALL_PROMPT_LENGTH = 12000;
 
 function normalizeCallPrompt(value) {
   if (value === undefined || value === null) return undefined;
@@ -150,13 +150,61 @@ export function buildCallWebhookPayload(row, { uid, email }, apiKey, voice, phon
 }
 
 /**
- * The n8n workflow is provisioned only once, for a new call setup. A saved key
- * plus a finalized voice means the channel already exists; voice, number and
- * agent updates then go to DialNexa and the Credentials row, not the webhook.
- * A changed key counts as a new setup because the workflow must learn it.
+ * Always notify the n8n workflow on finalize so the latest call config
+ * (key/number/voice/prompts/agent) is passed through.
  */
-export function shouldNotifyCallWebhook({ hasStoredKey, hasStoredVoice, keyChanged } = {}) {
-  return !hasStoredKey || !hasStoredVoice || Boolean(keyChanged);
+export function shouldNotifyCallWebhook() {
+  return true;
+}
+
+function pickWebhookMessage(parsed, raw) {
+  const candidates = [];
+  const push = (v) => {
+    if (typeof v === 'string' && v.trim()) candidates.push(v.trim());
+  };
+  const read = (obj) => {
+    if (!obj || typeof obj !== 'object') return;
+    push(obj.message);
+    push(obj.msg);
+    push(obj.status);
+    push(obj.result);
+    push(obj.output);
+    push(obj.text);
+    if (obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)) {
+      push(obj.data.message);
+      push(obj.data.status);
+      push(obj.data.result);
+    }
+  };
+  if (Array.isArray(parsed)) {
+    for (const item of parsed) read(item);
+  } else {
+    read(parsed);
+  }
+  if (!candidates.length && typeof raw === 'string' && raw.trim()) {
+    return raw.trim().slice(0, 500);
+  }
+  return candidates[0] || '';
+}
+
+function isAgentCreatedMessage(value) {
+  const msg = String(value || '').toLowerCase();
+  if (!msg) return false;
+  return (
+    (msg.includes('successfully') && msg.includes('created') && msg.includes('agent')) ||
+    (msg.includes('agent') && msg.includes('created') && msg.includes('success'))
+  );
+}
+
+function hasAgentCreatedFlag(parsed) {
+  const items = Array.isArray(parsed) ? parsed : [parsed];
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    if (item.agentCreated === true || item.agent_created === true) return true;
+    if (item.success === true && typeof item.agentId === 'string' && item.agentId.trim()) return true;
+    if (item.success === true && typeof item.agent_id === 'string' && item.agent_id.trim()) return true;
+  }
+  return false;
 }
 
 async function sendCallWebhook(env, payload) {
@@ -171,12 +219,24 @@ async function sendCallWebhook(env, payload) {
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
-    if (!response.ok) {
-      return { sent: false, error: `Webhook responded with ${response.status}.` };
+    const raw = await response.text().catch(() => '');
+    let parsed = null;
+    try {
+      parsed = raw ? JSON.parse(raw) : null;
+    } catch {
+      parsed = null;
     }
-    return { sent: true, error: '' };
+
+    if (!response.ok) {
+      return { sent: false, error: `Webhook responded with ${response.status}.`, agentCreated: false, message: '' };
+    }
+
+    const message = pickWebhookMessage(parsed, raw);
+    const agentCreated =
+      isAgentCreatedMessage(message) || isAgentCreatedMessage(raw) || hasAgentCreatedFlag(parsed);
+    return { sent: true, error: '', agentCreated, message };
   } catch (error) {
-    return { sent: false, error: error?.message || 'Could not reach the call webhook.' };
+    return { sent: false, error: error?.message || 'Could not reach the call webhook.', agentCreated: false, message: '' };
   } finally {
     clearTimeout(timer);
   }
@@ -385,7 +445,7 @@ export async function saveCallCredentials(
     ...(hasFollowupPrompt ? { call_followupprompt: normalizedFollowupPrompt || null } : {}),
   };
 
-  let webhook = { sent: false, error: '' };
+  let webhook = { sent: false, error: '', agentCreated: false, message: '' };
   if (notifyWebhook) {
     webhook = await sendCallWebhook(
       env,
@@ -414,6 +474,8 @@ export async function saveCallCredentials(
     webhookSent: webhook.sent,
     webhookSkipped: !notifyWebhook,
     webhookError: webhook.error,
+    agentCreated: Boolean(webhook.agentCreated),
+    webhookMessage: String(webhook.message || ''),
   };
 }
 

@@ -61,6 +61,7 @@ export interface OutreachDelivery {
   sentDate: string;
   sent: boolean;
   contentHtml: string;
+  recordingUrl?: string;
 }
 
 export interface OutreachFlowStep {

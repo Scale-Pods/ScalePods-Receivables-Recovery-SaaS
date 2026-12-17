@@ -5,12 +5,11 @@
  * auditioning never persists anything: the key and the chosen voice are only
  * written at finalize time (see callCredentials.js).
  *
- * Demo voices come from the speech-to-speech catalogue at `/v1/voices/s2s`.
- * If that endpoint is unavailable or empty for a workspace, the text-to-speech
- * `/v1/voices` catalogue is tried as a fallback. Some responses include a
- * `recording` sample URL, so it is passed through as `previewUrl` when present.
- * When no sample exists the UI falls back to an approximate browser speech
- * preview.
+ * Only standard TTS voices are loaded (`/v1/voices`) because the n8n call-agent
+ * flow uses standard agents; speech-to-speech voices are incompatible there.
+ * Some responses include a `recording` sample URL, so it is passed through as
+ * `previewUrl` when present. When no sample exists the UI falls back to an
+ * approximate browser speech preview.
  */
 
 import {
@@ -20,8 +19,9 @@ import {
 } from './aiCredentials.js';
 
 export const DIALNEXA_API_BASE = 'https://api.dialnexa.com';
-export const DIALNEXA_VOICES_PATH = '/v1/voices/s2s';
-export const DIALNEXA_VOICES_FALLBACK_PATH = '/v1/voices?page=1&limit=50';
+// Standard TTS voices only. Speech-to-speech voices are incompatible with the
+// standard n8n "Creates Agent" flow and must not be selectable.
+export const DIALNEXA_VOICES_PATH = '/v1/voices?page=1&limit=50';
 
 function text(...values) {
   for (const value of values) {
@@ -163,7 +163,7 @@ async function requestDialnexaVoices(base, path, key) {
   return payload;
 }
 
-/** Fetch the workspace's speech-to-speech demo voices, with a TTS fallback. */
+/** Fetch compatible standard (TTS) voices for the standard call agent flow. */
 export async function fetchDialnexaVoices(apiKey, { env = process.env } = {}) {
   const key = text(apiKey);
   if (!key) {
@@ -171,33 +171,15 @@ export async function fetchDialnexaVoices(apiKey, { env = process.env } = {}) {
   }
 
   const base = text(env?.DIALNEXA_API_BASE) || DIALNEXA_API_BASE;
-  let firstError = null;
-
-  for (const path of [DIALNEXA_VOICES_PATH, DIALNEXA_VOICES_FALLBACK_PATH]) {
-    try {
-      const payload = await requestDialnexaVoices(base, path, key);
-      const voices = normalizeDialnexaVoiceList(payload);
-      const isFallback = path === DIALNEXA_VOICES_FALLBACK_PATH;
-
-      // Prefer the s2s catalogue, but keep looking when it is empty so older
-      // workspaces still get their text-to-speech voices.
-      if (voices.length || isFallback) {
-        return {
-          voices,
-          count: voices.length,
-          page: 1,
-          limit: 50,
-          source: isFallback ? 'tts' : 's2s',
-        };
-      }
-    } catch (error) {
-      // An invalid key is not fixed by the fallback endpoint.
-      if (error?.status === 401 || error?.status === 403) throw error;
-      firstError = firstError || error;
-    }
-  }
-
-  throw firstError || fail('DialNexa did not return any voices.', 502);
+  const payload = await requestDialnexaVoices(base, DIALNEXA_VOICES_PATH, key);
+  const voices = normalizeDialnexaVoiceList(payload);
+  return {
+    voices,
+    count: voices.length,
+    page: 1,
+    limit: 50,
+    source: 'tts',
+  };
 }
 
 /** Decrypt and return the account's saved DialNexa API key, or '' if none. */

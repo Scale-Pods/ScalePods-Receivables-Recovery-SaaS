@@ -1522,11 +1522,54 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   // Manual Form States
   const accountCurrency = getCurrencyCode(currentUser?.currency, 'INR');
   const accountCurrencySymbol = getCurrencySymbol(accountCurrency, '₹');
+  const PHONE_COUNTRY_CODES = [
+    { code: '+91', label: 'India (+91)' },
+    { code: '+1', label: 'US/Canada (+1)' },
+    { code: '+44', label: 'UK (+44)' },
+    { code: '+61', label: 'Australia (+61)' },
+    { code: '+65', label: 'Singapore (+65)' },
+    { code: '+971', label: 'UAE (+971)' },
+    { code: '+966', label: 'Saudi Arabia (+966)' },
+    { code: '+974', label: 'Qatar (+974)' },
+    { code: '+973', label: 'Bahrain (+973)' },
+    { code: '+968', label: 'Oman (+968)' },
+    { code: '+81', label: 'Japan (+81)' },
+    { code: '+49', label: 'Germany (+49)' },
+    { code: '+33', label: 'France (+33)' },
+    { code: '+31', label: 'Netherlands (+31)' },
+    { code: '+234', label: 'Nigeria (+234)' },
+    { code: '+254', label: 'Kenya (+254)' },
+    { code: '+27', label: 'South Africa (+27)' },
+  ] as const;
+  const splitPhoneCountryCode = (value: string | null | undefined) => {
+    const raw = String(value || '').trim();
+    if (!raw) return { dialCode: '+91', national: '' };
+    const compact = raw.replace(/[\s()-]/g, '');
+    if (compact.startsWith('+')) {
+      const match = [...PHONE_COUNTRY_CODES]
+        .map((c) => c.code)
+        .sort((a, b) => b.length - a.length)
+        .find((code) => compact.startsWith(code));
+      if (match) return { dialCode: match, national: compact.slice(match.length) };
+      const m = compact.match(/^(\+\d{1,4})(.*)$/);
+      if (m) return { dialCode: m[1], national: (m[2] || '').replace(/\D/g, '') };
+    }
+    return { dialCode: '+91', national: compact.replace(/\D/g, '') };
+  };
+  const composeIntlPhone = (dialCode: string, national: string) => {
+    const digits = String(national || '').replace(/\D/g, '');
+    if (!digits) return '';
+    const code = String(dialCode || '+91').trim() || '+91';
+    return `${code.startsWith('+') ? code : `+${code.replace(/\D/g, '')}`}${digits}`;
+  };
+
   const [manualInvoiceNo, setManualInvoiceNo] = useState('');
   const [manualGstin, setManualGstin] = useState('');
   const [manualCompany, setManualCompany] = useState('');
   const [manualEmail, setManualEmail] = useState('');
-  const [manualPhone, setManualPhone] = useState('');
+  const [manualPhoneCountryCode, setManualPhoneCountryCode] = useState('+91');
+  const [manualPhoneNational, setManualPhoneNational] = useState('');
+  const manualPhone = composeIntlPhone(manualPhoneCountryCode, manualPhoneNational);
   const [manualAmount, setManualAmount] = useState<number>(50000);
   const [manualCurrency, setManualCurrency] = useState(() => accountCurrency);
   const [isManualCurrencyValid, setIsManualCurrencyValid] = useState(true);
@@ -1692,7 +1735,8 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       setManualGstin('');
       setManualCompany('');
       setManualEmail('');
-      setManualPhone('');
+      setManualPhoneCountryCode('+91');
+      setManualPhoneNational('');
       setManualAmount(50000);
       setManualCurrency(accountCurrency);
       setManualSequenceOverride(null);
@@ -2387,18 +2431,68 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                           : null,
                         inputRef: emailFieldRef,
                       })}
-                      {renderExtractField({
-                        label: 'Phone',
-                        value: scannedResult.customerPhone,
-                        placeholder: 'Add phone number with country code',
-                        onChange: (e) => setScannedResult({ ...scannedResult, customerPhone: e.target.value || null }),
-                        type: 'tel',
-                        missing: !scannedResult.customerPhone?.trim(),
-                        invalidText: scannedResult.customerPhone?.trim()
+                      {(() => {
+                        const phoneRaw = String(scannedResult.customerPhone || '');
+                        const parsedPhone = splitPhoneCountryCode(phoneRaw);
+                        const phoneInvalid = scannedResult.customerPhone?.trim()
                           ? validatePhoneNumber(scannedResult.customerPhone).error || null
-                          : null,
-                        inputRef: phoneFieldRef,
-                      })}
+                          : null;
+                        const phoneMissing = !scannedResult.customerPhone?.trim();
+                        return (
+                          <div className={`intake-field ${phoneMissing ? 'is-empty is-missing' : ''} ${phoneInvalid ? 'is-conflict' : ''}`}>
+                            <span className="intake-field-label">
+                              Phone
+                              {phoneInvalid && <span className="intake-invalid-badge">Invalid</span>}
+                              {phoneMissing && <span className="intake-missing-badge">Required</span>}
+                            </span>
+                            <div className="intake-field-control" style={{ gap: 6 }}>
+                              <select
+                                aria-label="Country code"
+                                value={parsedPhone.dialCode}
+                                onChange={(e) => {
+                                  const next = composeIntlPhone(e.target.value, parsedPhone.national);
+                                  setScannedResult({ ...scannedResult, customerPhone: next || null });
+                                }}
+                                style={{ width: 110, minWidth: 110, background: 'transparent', border: 0, outline: 'none', fontSize: 11, cursor: 'pointer' }}
+                                className="text-zinc-900 dark:text-white"
+                              >
+                                {PHONE_COUNTRY_CODES.map((c) => (
+                                  <option key={`${c.code}-${c.label}`} value={c.code} className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white">
+                                    {c.label}
+                                  </option>
+                                ))}
+                                {!PHONE_COUNTRY_CODES.some((c) => c.code === parsedPhone.dialCode) && parsedPhone.dialCode && (
+                                  <option value={parsedPhone.dialCode} className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white">
+                                    {parsedPhone.dialCode}
+                                  </option>
+                                )}
+                              </select>
+                              <input
+                                ref={phoneFieldRef}
+                                type="tel"
+                                value={parsedPhone.national}
+                                placeholder="1234567890"
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  if (raw.trim().startsWith('+')) {
+                                    const parsed = splitPhoneCountryCode(raw);
+                                    setScannedResult({ ...scannedResult, customerPhone: composeIntlPhone(parsed.dialCode, parsed.national) || null });
+                                    return;
+                                  }
+                                  const national = raw.replace(/[^\d\s-]/g, '');
+                                  setScannedResult({ ...scannedResult, customerPhone: composeIntlPhone(parsedPhone.dialCode, national) || null });
+                                }}
+                              />
+                            </div>
+                            {phoneInvalid && <span className="intake-field-error">{phoneInvalid}</span>}
+                            {!phoneInvalid && phoneRaw.trim() && (
+                              <span className="intake-field-error" style={{ color: 'inherit', opacity: 0.7 }}>
+                                Saved as {composeIntlPhone(parsedPhone.dialCode, parsedPhone.national)}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                       <div className="intake-field">
                         <span className="intake-field-label">
                           {scannedResult.originalCurrencyCode ? 'Billed Currency' : 'Invoice Currency'}
@@ -3309,26 +3403,58 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                   <span>WhatsApp / Phone</span>
                   {manualPhoneError && <span className="intake-invalid-badge">Invalid</span>}
                 </label>
-                <input
-                  ref={manualPhoneFieldRef}
-                  type="tel"
-                  placeholder="Phone with country code (e.g. +1 415 555 0100)"
-                  value={manualPhone}
-                  onChange={(e) => {
-                    setManualPhone(e.target.value);
-                    if (manualError) setManualError(null);
-                  }}
-                  className={`w-full px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-900 border text-zinc-900 dark:text-white placeholder-zinc-400 dark:placeholder-zinc-600 focus:outline-none ${
-                    manualPhoneError
-                      ? 'border-rose-400 dark:border-rose-500/70 focus:border-rose-500'
-                      : 'border-zinc-200 dark:border-zinc-800 focus:border-zinc-400 dark:focus:border-zinc-600'
-                  }`}
-                />
+                <div className={`flex rounded-lg border bg-zinc-50 dark:bg-zinc-900 overflow-hidden ${
+                  manualPhoneError
+                    ? 'border-rose-400 dark:border-rose-500/70'
+                    : 'border-zinc-200 dark:border-zinc-800 focus-within:border-zinc-400 dark:focus-within:border-zinc-600'
+                }`}>
+                  <select
+                    aria-label="Country code"
+                    value={manualPhoneCountryCode}
+                    onChange={(e) => {
+                      setManualPhoneCountryCode(e.target.value);
+                      if (manualError) setManualError(null);
+                    }}
+                    className="px-2 py-2 bg-transparent text-zinc-900 dark:text-white text-xs font-mono outline-none border-r border-zinc-200 dark:border-zinc-800 cursor-pointer max-w-[132px]"
+                  >
+                    {PHONE_COUNTRY_CODES.map((c) => (
+                      <option key={`${c.code}-${c.label}`} value={c.code} className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white">
+                        {c.label}
+                      </option>
+                    ))}
+                    {!PHONE_COUNTRY_CODES.some((c) => c.code === manualPhoneCountryCode) && manualPhoneCountryCode && (
+                      <option value={manualPhoneCountryCode} className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white">
+                        {manualPhoneCountryCode}
+                      </option>
+                    )}
+                  </select>
+                  <input
+                    ref={manualPhoneFieldRef}
+                    type="tel"
+                    placeholder="1234567890"
+                    value={manualPhoneNational}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (raw.trim().startsWith('+')) {
+                        const parsed = splitPhoneCountryCode(raw);
+                        setManualPhoneCountryCode(parsed.dialCode);
+                        setManualPhoneNational(parsed.national);
+                      } else {
+                        setManualPhoneNational(raw.replace(/[^\d\s-]/g, ''));
+                      }
+                      if (manualError) setManualError(null);
+                    }}
+                    className="w-full px-3 py-2 bg-transparent text-zinc-900 dark:text-white placeholder-zinc-400 dark:placeholder-zinc-600 focus:outline-none font-mono"
+                  />
+                </div>
                 {manualPhoneError && (
                   <p className="mt-1 text-[10px] font-medium text-rose-600 dark:text-rose-400">
                     {manualPhoneError}
                   </p>
                 )}
+                <p className="mt-1 text-[10px] text-zinc-500 dark:text-zinc-400">
+                  Saved as {manualPhone || `${manualPhoneCountryCode}...`}
+                </p>
               </div>
 
               <div>

@@ -29,6 +29,8 @@ test('call webhook payload carries the user details, plaintext key, number, and 
       tier: 'growth',
       Call_PhNo: '+919876543210,+919812345678',
       Call_AgentId: 'agent_GHGW0gfjSrKeDz',
+      call_reminderprompt: 'Reminder script from Credentials',
+      call_followupprompt: 'Followup script from Credentials',
     },
     { uid: '42', email: 'owner@example.com' },
     'dn_live_key_1234',
@@ -51,6 +53,8 @@ test('call webhook payload carries the user details, plaintext key, number, and 
   assert.equal(payload.callingNumber, '+919812345678');
   assert.deepEqual(payload.phoneNumbers, ['+919876543210']);
   assert.equal(payload.agentId, 'agent_GHGW0gfjSrKeDz');
+  assert.equal(payload.reminderPrompt, 'Reminder script from Credentials');
+  assert.equal(payload.followupPrompt, 'Followup script from Credentials');
   assert.equal(payload.voiceId, 'voice_a81fccdc55954d');
   assert.equal(payload.voiceName, 'Meera');
   assert.equal(payload.voiceProvider, 'cartesia');
@@ -58,6 +62,18 @@ test('call webhook payload carries the user details, plaintext key, number, and 
   assert.equal(payload.voiceAccent, 'indian');
   assert.deepEqual(payload.voice, FINAL_VOICE);
   assert.ok(payload.savedAt);
+});
+
+test('call webhook payload reads underscore prompt column names too', () => {
+  const payload = buildCallWebhookPayload(
+    { id: 9, call_reminder_prompt: 'Legacy reminder', call_followup_prompt: 'Legacy followup' },
+    { uid: '9', email: 'a@b.com' },
+    'key',
+    FINAL_VOICE,
+    '+91000'
+  );
+  assert.equal(payload.reminderPrompt, 'Legacy reminder');
+  assert.equal(payload.followupPrompt, 'Legacy followup');
 });
 
 test('call webhook payload falls back to the request identity and stays flat', () => {
@@ -124,7 +140,7 @@ test('the default webhook is the configured n8n endpoint', () => {
   );
 });
 
-test('the n8n webhook runs only for a new setup or a changed key', () => {
+test('the n8n webhook runs on finalize so configs are always passed through', () => {
   assert.equal(
     shouldNotifyCallWebhook({ hasStoredKey: false, hasStoredVoice: false }),
     true
@@ -143,6 +159,6 @@ test('the n8n webhook runs only for a new setup or a changed key', () => {
   );
   assert.equal(
     shouldNotifyCallWebhook({ hasStoredKey: true, hasStoredVoice: true }),
-    false
+    true
   );
 });

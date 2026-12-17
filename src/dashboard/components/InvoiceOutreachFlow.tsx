@@ -6,6 +6,7 @@ import {
   Clock3,
   Eye,
   GitBranch,
+  Headphones,
   Mail,
   PauseCircle,
   Phone,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 
 import type { ChannelType, Invoice, OutreachDelivery, OutreachFlow, OutreachFlowStep } from '../types/dashboard';
+import { parseCallReport } from '../../lib/outreachFields.mjs';
 import { formatRecoveryStepBadge } from '../../lib/recoverySchedule';
 import WhatsAppLogo from '../../components/WhatsAppLogo';
 
@@ -262,7 +264,11 @@ export const InvoiceOutreachFlow: React.FC<InvoiceOutreachFlowProps> = ({ flow, 
             </div>
 
             <div className="max-h-[70vh] space-y-4 overflow-y-auto px-4 py-3">
-              {contentDeliveries.length ? contentDeliveries.map((delivery) => (
+              {contentDeliveries.length ? contentDeliveries.map((delivery) => {
+                const callReport =
+                  delivery.channel === 'voice' ? parseCallReport(delivery.contentHtml) : null;
+                const recordingUrl = callReport?.recordingUrl || delivery.recordingUrl || '';
+                return (
                 <div key={`${delivery.channel}-${delivery.index}`}>
                   <div className="mb-1.5 flex flex-wrap items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                     <span>{getChannelLabel(delivery.channel)} #{delivery.index}</span>
@@ -273,14 +279,79 @@ export const InvoiceOutreachFlow: React.FC<InvoiceOutreachFlowProps> = ({ flow, 
                       </span>
                     )}
                   </div>
-                  <iframe
-                    title={`${getChannelLabel(delivery.channel)} ${delivery.index} sent content`}
-                    sandbox=""
-                    srcDoc={wrapSentHtml(delivery.contentHtml)}
-                    className="h-[55vh] min-h-[280px] w-full rounded-lg border border-zinc-200 bg-white dark:border-zinc-700"
-                  />
+                  {callReport ? (
+                    <div className="space-y-3 rounded-xl border border-indigo-200/70 bg-gradient-to-b from-indigo-50/60 to-white p-3.5 shadow-sm dark:border-indigo-900/50 dark:from-indigo-950/20 dark:to-zinc-900/40">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-tr from-purple-600 to-indigo-600 px-2 py-1 text-[10px] font-bold text-white shadow-sm shadow-indigo-500/30">
+                          <Phone className="h-3 w-3" /> AI Call Report
+                        </span>
+                        {callReport.status && (
+                          <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300">
+                            {callReport.status}
+                          </span>
+                        )}
+                      </div>
+                      {callReport.summary && (
+                        <div className="rounded-lg border border-indigo-100 bg-white/80 p-2.5 dark:border-indigo-900/40 dark:bg-zinc-950/30">
+                          <div className="mb-1 flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-[0.12em] text-indigo-500 dark:text-indigo-300">
+                            <Eye className="h-3 w-3" /> Summary
+                          </div>
+                          <p className="whitespace-pre-wrap text-[11px] leading-relaxed text-zinc-700 dark:text-zinc-300">
+                            {callReport.summary}
+                          </p>
+                        </div>
+                      )}
+                      {recordingUrl && (
+                        <div className="rounded-lg border border-indigo-100 bg-white p-2.5 shadow-xs dark:border-indigo-900/40 dark:bg-zinc-900">
+                          <div className="mb-1.5 flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-[0.12em] text-indigo-500 dark:text-indigo-300">
+                            <Headphones className="h-3.5 w-3.5" /> Call recording
+                          </div>
+                          <audio controls preload="none" src={recordingUrl} className="w-full" />
+                        </div>
+                      )}
+                      {callReport.transcript.length > 0 && (
+                        <div>
+                          <div className="mb-2 flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-[0.12em] text-indigo-500 dark:text-indigo-300">
+                            <GitBranch className="h-3 w-3" /> Conversation
+                          </div>
+                          <div className="max-h-72 space-y-2.5 overflow-y-auto rounded-xl border border-indigo-100 bg-white/70 p-3 dark:border-indigo-900/40 dark:bg-zinc-950/30">
+                            {callReport.transcript.map((line, i) => {
+                              const isAgent = /agent|sia|assistant/i.test(line.speaker);
+                              return (
+                                <div key={`${line.time}-${i}`} className={`flex ${isAgent ? 'justify-start' : 'justify-end'}`}>
+                                  <div
+                                    className={`max-w-[80%] rounded-xl px-2.5 py-1.5 text-[11px] leading-relaxed shadow-xs ${
+                                      isAgent
+                                        ? 'rounded-tl-sm border border-indigo-100 bg-indigo-50 text-zinc-800 dark:border-indigo-900/50 dark:bg-indigo-950/30 dark:text-zinc-100'
+                                        : 'rounded-tr-sm border border-emerald-100 bg-emerald-50 text-zinc-800 dark:border-emerald-900/50 dark:bg-emerald-950/25 dark:text-zinc-100'
+                                    }`}
+                                  >
+                                    <div className="mb-0.5 flex items-center gap-1.5">
+                                      <span className={`truncate text-[9px] font-bold uppercase tracking-wide ${isAgent ? 'text-indigo-500 dark:text-indigo-300' : 'text-emerald-600 dark:text-emerald-300'}`}>
+                                        {isAgent ? 'AI Agent' : 'Customer'}
+                                      </span>
+                                      <span className="font-mono text-[9px] text-zinc-400 dark:text-zinc-500">{line.time}</span>
+                                    </div>
+                                    <p className="whitespace-pre-wrap">{line.text}</p>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <iframe
+                      title={`${getChannelLabel(delivery.channel)} ${delivery.index} sent content`}
+                      sandbox=""
+                      srcDoc={wrapSentHtml(delivery.contentHtml)}
+                      className="h-[55vh] min-h-[280px] w-full rounded-lg border border-zinc-200 bg-white dark:border-zinc-700"
+                    />
+                  )}
                 </div>
-              )) : (
+                );
+              }) : (
                 <p className="py-8 text-center text-xs text-zinc-500 dark:text-zinc-400">
                   No saved content is available for this outreach day.
                 </p>

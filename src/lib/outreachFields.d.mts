@@ -13,6 +13,21 @@ export interface OutreachDeliveryFields {
   sentDate: string;
   sent: boolean;
   contentHtml: string;
+  recordingUrl: string;
+}
+
+export interface CallReportLine {
+  time: string;
+  speaker: string;
+  text: string;
+}
+
+export interface CallReport {
+  status: string;
+  summary: string;
+  recordingUrl: string;
+  promisedDate: string;
+  transcript: CallReportLine[];
 }
 
 export const CHANNEL_PREFIXES: Readonly<Record<OutreachChannel, string>>;
@@ -24,3 +39,5 @@ export function collectStepDeliveries(
   channels: readonly OutreachChannel[],
   counts: Record<OutreachChannel, number>
 ): OutreachDeliveryFields[];
+
+export function parseCallReport(content: unknown): CallReport | null;

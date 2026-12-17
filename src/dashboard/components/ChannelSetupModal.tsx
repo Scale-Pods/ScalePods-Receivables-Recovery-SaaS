@@ -694,6 +694,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const [activeId, setActiveId] = useState<ChannelId>('ai');
   const [aiKeyHint, setAiKeyHint] = useState('');
   const [callKeyHint, setCallKeyHint] = useState('');
+  const [callKeyValidated, setCallKeyValidated] = useState(false);
   const [callVoice, setCallVoice] = useState<DialnexaVoice | null>(null);
   const [savedCallVoice, setSavedCallVoice] = useState<DialnexaVoice | null>(null);
   const [callVoices, setCallVoices] = useState<DialnexaVoice[]>([]);
@@ -714,6 +715,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const [aiCapsuleOpen, setAiCapsuleOpen] = useState(false);
   const [aiPromptGenerating, setAiPromptGenerating] = useState(false);
   const [aiPromptError, setAiPromptError] = useState('');
+  const [aiPromptFlash, setAiPromptFlash] = useState<'reminder' | 'followup' | null>(null);
   const [callPhoneNumbers, setCallPhoneNumbers] = useState<string[]>([]);
   const [callPhoneNumber, setCallPhoneNumber] = useState<string>(
     () => String(setup.values.call?.phoneNumber || '')
@@ -808,11 +810,28 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   useEffect(() => {
     let cancelled = false;
     const loadAiModels = async () => {
+      // Prefer server API (service role) so model catalog loads even when
+      // Miscellaneous RLS blocks anon reads.
+      try {
+        const res = await fetch('/api/ai-models');
+        if (res.ok) {
+          const payload = await res.json().catch(() => ({} as any));
+          const models = payload?.models;
+          if (!cancelled && models && typeof models === 'object' && Object.keys(models).length > 0) {
+            setAiModelMap(models as AiModelMap);
+            return;
+          }
+        }
+      } catch {
+        // fall back to direct Supabase read below
+      }
+
       if (!supabase) return;
       const { data, error } = await supabase
         .from('Miscellaneous')
         .select('"AI Models"')
-        .eq('id', 1)
+        .order('id', { ascending: true })
+        .limit(1)
         .maybeSingle();
       if (cancelled || error || !data) return;
       const parsed = parseAiModelRows((data as Record<string, unknown>)['AI Models']);
@@ -830,6 +849,8 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const isSaving = isSavingAi || isSavingCall;
   const enteredCallKey = String(setup.values.call?.apiKey || '').trim();
   const hasCallKey = Boolean(enteredCallKey || callKeyHint);
+  const callKeyReady = Boolean(callKeyHint) || callKeyValidated;
+  const isFirstTimeCallSetup = !callKeyHint && !savedCallVoice;
   const selectedCallNumber = callPhoneNumber || callPhoneNumbers[0] || '';
 
   const handleEmailIntegrationChange = (integration: EmailIntegration | null) => {
@@ -1428,7 +1449,8 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     const apiKey = apiKeyOverride.trim();
     if (!apiKey && !callKeyHint) {
       setOwnedNumbersChecked(false);
-      return;
+      setCallKeyValidated(false);
+      return false;
     }
 
     setIsCheckingOwnedNumbers(true);
@@ -1480,33 +1502,42 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       }
       setPhoneKycRequired(false);
       setOwnedNumbersChecked(true);
+      setCallKeyValidated(true);
 
       if (!silent) {
         if (numbers.length) {
           onToast?.(
             'success',
-            'DialNexa number found',
+            'DialNexa key validated',
             `${numbers[0]} is already on your workspace and ready for calls.`
           );
         } else {
           onToast?.(
-            'info',
-            'No phone number yet',
-            'Your DialNexa workspace has no outbound number. Buy one below to start calls.'
+            'success',
+            'DialNexa key validated',
+            'Key works. Your workspace has no outbound number yet — buy one below to continue.'
           );
         }
       }
+      return true;
     } catch (error) {
       const message =
         error instanceof Error ? error.message : 'Could not check DialNexa phone numbers.';
       if (/kyc|verification/i.test(message)) setPhoneKycRequired(true);
+      if (apiKey || !callKeyHint) setCallKeyValidated(false);
       if (!silent) {
-        onToast?.('warning', 'Could not check phone numbers', message);
+        onToast?.('warning', 'Key validation failed', message);
       }
+      return false;
     } finally {
       setIsCheckingOwnedNumbers(false);
     }
   };
+
+  // New key entry means the key must be validated again (first-time guided flow).
+  useEffect(() => {
+    setCallKeyValidated(false);
+  }, [enteredCallKey]);
 
   // As soon as a usable DialNexa key is present, check the workspace's own
   // numbers first. If one exists the purchase step is skipped; if not, the
@@ -1931,9 +1962,11 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
         throw new Error(data?.error || 'Could not customize the prompt.');
       }
 
-      const updated = String(data.prompt).slice(0, 4000);
+      const updated = String(data.prompt).slice(0, 12000);
       if (which === 'reminder') setCallReminderPrompt(updated);
       else setCallFollowupPrompt(updated);
+      setAiPromptFlash(which);
+      window.setTimeout(() => setAiPromptFlash((cur) => (cur === which ? null : cur)), 1200);
 
       onToast?.(
         'success',
@@ -2223,6 +2256,8 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
             webhookSent?: boolean;
             webhookSkipped?: boolean;
             webhookError?: string;
+            agentCreated?: boolean;
+            webhookMessage?: string;
           } = {};
           try {
             data = raw ? (JSON.parse(raw) as typeof data) : {};
@@ -2261,8 +2296,18 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
           setVoicePreviewNote('');
 
           const sync = await syncAgentVoice();
+          const agentCreated =
+            data.agentCreated === true ||
+            /successfully\s+created\s+an\s+agent/i.test(String(data.webhookMessage || ''));
 
-          if (data.webhookSkipped) {
+          if (agentCreated) {
+            onToast?.(
+              'success',
+              'Agent created',
+              `Successfully created an agent. ${finalizedVoice.name} will call from ${phoneNumber}.${sync.warning ? ` ${sync.warning}` : ''}`
+            );
+            void handleLoadAgents({ silent: true });
+          } else if (data.webhookSkipped) {
             if (sync.warning) {
               onToast?.(
                 'warning',
@@ -2777,7 +2822,35 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
             </div>
             )}
 
-            {activeChannel.id === 'call' && hasCallKey && (
+            {activeChannel.id === 'call' && isFirstTimeCallSetup && hasCallKey && !callKeyReady && (
+              <div className="mt-4 rounded-xl border border-amber-200/70 bg-amber-50/40 p-3.5 dark:border-amber-900/50 dark:bg-amber-950/20">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="flex items-center gap-1.5 text-[11px] font-bold text-zinc-800 dark:text-zinc-200">
+                      <span className="flex h-4 w-4 items-center justify-center rounded-full bg-amber-500 text-[9px] font-bold text-white">1</span>
+                      Validate DialNexa key
+                    </span>
+                    <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
+                      Check that this key works before choosing a voice and prompt.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void checkOwnedNumbers(enteredCallKey, { silent: false })}
+                    disabled={isCheckingOwnedNumbers || enteredCallKey.trim().length < 16}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {isCheckingOwnedNumbers ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                    {isCheckingOwnedNumbers ? 'Validating…' : 'Validate key'}
+                  </button>
+                </div>
+                {enteredCallKey.trim().length > 0 && enteredCallKey.trim().length < 16 && (
+                  <p className="mt-2 text-[10px] text-amber-700 dark:text-amber-400">Enter the full DialNexa API key to validate it.</p>
+                )}
+              </div>
+            )}
+
+            {activeChannel.id === 'call' && hasCallKey && callKeyReady && (
               <div className="mt-4 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3.5 dark:border-indigo-900/50 dark:bg-indigo-950/20">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
@@ -2900,16 +2973,18 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
 
                 {!callPhoneNumbers.length && !isCheckingOwnedNumbers && (
                   <div className="mt-2.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[10px] leading-relaxed text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-300">
-                    {ownedNumbersChecked
-                      ? 'No number was found on your DialNexa workspace. Buy a new number below to start calls. '
-                      : 'DialNexa needs approved telephony KYC before it can release a number. '}
+                    {phoneKycRequired
+                      ? 'DialNexa needs approved telephony KYC before it can release a number. Complete KYC on DialNexa, then come back and check again. '
+                      : ownedNumbersChecked
+                        ? 'No number was found on your DialNexa workspace. Buy a new number here, or buy it on DialNexa and then refresh. '
+                        : 'If you don’t have a number yet, complete DialNexa KYC and buy a number on DialNexa, or buy one here after KYC is approved. '}
                     <a
                       href={DIALNEXA_KYC_URL}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="font-semibold underline decoration-amber-400 underline-offset-2 hover:text-amber-900 dark:hover:text-amber-200"
                     >
-                      {ownedNumbersChecked ? 'Check KYC status' : 'Complete KYC'}
+                      Open DialNexa (KYC / Telephony)
                     </a>
                   </div>
                 )}
@@ -2982,7 +3057,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
               </div>
             )}
 
-            {activeChannel.id === 'call' && hasCallKey && callPhoneNumbers.length > 0 && (
+            {activeChannel.id === 'call' && hasCallKey && callKeyReady && callPhoneNumbers.length > 0 && Boolean(selectedCallNumber) && (
               <div className="mt-4 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3.5 dark:border-indigo-900/50 dark:bg-indigo-950/20">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -3150,7 +3225,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
               </div>
             )}
 
-            {activeChannel.id === 'call' && hasCallKey && (
+            {activeChannel.id === 'call' && hasCallKey && callKeyReady && (
               <div className="mt-4 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3.5 dark:border-indigo-900/50 dark:bg-indigo-950/20">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -3159,16 +3234,16 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                       AI agents
                     </span>
                     <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
-                      Browse the agents in your DialNexa workspace. Click an agent to load its
-                      configuration.
+                      Browse agents in your DialNexa workspace. Select one to use, or create one in DialNexa.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleLoadAgents()}
-                    disabled={isLoadingAgents}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
-                  >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleLoadAgents()}
+                      disabled={isLoadingAgents}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
+                    >
                     {isLoadingAgents ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     ) : (
@@ -3180,6 +3255,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                         ? 'Reload agents'
                         : 'Load agents'}
                   </button>
+                </div>
                 </div>
 
                 {callAgents.length > 0 && (
@@ -3416,8 +3492,14 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
               </div>
             )}
 
-            {activeChannel.id === 'call' && (
-              <div className="mt-4 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3.5 dark:border-indigo-900/50 dark:bg-indigo-950/20">
+            {activeChannel.id === 'call' && (!isFirstTimeCallSetup || callKeyReady) && (
+              <motion.div
+                key="call-prompt-card"
+                initial={{ opacity: 0, y: 10, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+                className="mt-4 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3.5 dark:border-indigo-900/50 dark:bg-indigo-950/20"
+              >
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <span className="flex items-center gap-1.5 text-[11px] font-bold text-zinc-800 dark:text-zinc-200">
@@ -3447,7 +3529,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              item.set((item.def || '').slice(0, 4000));
+                              item.set((item.def || '').slice(0, 12000));
                               setAiPromptTarget(null);
                               setAiCapsuleOpen(false);
                               setAiPromptGenerating(false);
@@ -3478,32 +3560,41 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                             <Sparkles className="h-3 w-3" />
                             {aiPromptTarget === item.key && aiCapsuleOpen ? 'Close AI' : 'AI customize'}
                           </button>
-                          <span className="text-[9px] text-zinc-400 dark:text-zinc-500">{item.value.length}/4000</span>
+                          <span className="text-[9px] text-zinc-400 dark:text-zinc-500">{item.value.length}/12000</span>
                         </div>
                       </div>
 
-                      <div className="relative">
+                      <motion.div
+                        className="relative"
+                        animate={aiPromptFlash === item.key ? { scale: [1, 1.01, 1] } : { scale: 1 }}
+                        transition={{ duration: 0.35 }}
+                      >
                         <textarea
                           id={`call-${item.key}-prompt`}
                           value={item.value}
-                          onChange={(e) => item.set(e.target.value.slice(0, 4000))}
+                          onChange={(e) => item.set(e.target.value.slice(0, 12000))}
                           rows={4}
                           placeholder="Default prompt will load from Miscellaneous..."
-                          className="w-full resize-y rounded-lg border border-zinc-200 bg-white px-3 py-2 text-[11px] leading-relaxed text-zinc-900 outline-none transition-colors placeholder:text-zinc-400 hover:border-indigo-300 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 dark:border-zinc-800 dark:bg-zinc-900 dark:text-white dark:placeholder:text-zinc-500 dark:hover:border-indigo-500/50"
+                          className={`w-full resize-y rounded-lg border bg-white px-3 py-2 text-[11px] leading-relaxed text-zinc-900 outline-none transition-all placeholder:text-zinc-400 hover:border-indigo-300 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 dark:bg-zinc-900 dark:text-white dark:placeholder:text-zinc-500 dark:hover:border-indigo-500/50 ${
+                            aiPromptFlash === item.key
+                              ? 'border-emerald-400 ring-2 ring-emerald-400/30 dark:border-emerald-500 dark:ring-emerald-500/25'
+                              : 'border-zinc-200 dark:border-zinc-800'
+                          }`}
                         />
                         <AnimatePresence>
                           {aiPromptTarget === item.key && aiPromptGenerating && (
                             <motion.div
                               key={`generating-${item.key}`}
-                              initial={{ opacity: 0 }}
-                              animate={{ opacity: 1 }}
-                              exit={{ opacity: 0 }}
-                              transition={{ duration: 0.18 }}
-                              className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 rounded-lg border border-indigo-300 bg-white/85 text-center backdrop-blur-sm dark:border-indigo-500/40 dark:bg-zinc-900/85"
+                              initial={{ opacity: 0, scale: 0.98 }}
+                              animate={{ opacity: 1, scale: 1 }}
+                              exit={{ opacity: 0, scale: 0.98 }}
+                              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                              className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 rounded-lg border border-indigo-300 bg-white/90 text-center backdrop-blur-sm dark:border-indigo-500/40 dark:bg-zinc-900/90"
+                              style={{ boxShadow: '0 0 0 1px rgba(99,102,241,.18), 0 8px 24px rgba(99,102,241,.12)' }}
                             >
                               <motion.span
-                                animate={{ rotate: 360 }}
-                                transition={{ duration: 1.1, repeat: Infinity, ease: 'linear' }}
+                                animate={{ rotate: 360, scale: [1, 1.12, 1] }}
+                                transition={{ rotate: { duration: 1.1, repeat: Infinity, ease: 'linear' }, scale: { duration: 1.2, repeat: Infinity, ease: 'easeInOut' } }}
                                 className="flex"
                               >
                                 <Sparkles className="h-4 w-4 text-indigo-500" />
@@ -3516,7 +3607,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                                   <motion.span
                                     key={dot}
                                     className="h-1 w-1 rounded-full bg-indigo-500"
-                                    animate={{ opacity: [0.25, 1, 0.25] }}
+                                    animate={{ opacity: [0.25, 1, 0.25], y: [0, -2, 0] }}
                                     transition={{ duration: 0.9, repeat: Infinity, delay: dot * 0.15 }}
                                   />
                                 ))}
@@ -3524,17 +3615,16 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                             </motion.div>
                           )}
                         </AnimatePresence>
-                      </div>
+                      </motion.div>
 
                       <AnimatePresence initial={false}>
                         {aiPromptTarget === item.key && aiCapsuleOpen && !aiPromptGenerating && (
                           <motion.div
                             key={`ai-capsule-${item.key}`}
-                            initial={{ opacity: 0, height: 0, y: -8 }}
-                            animate={{ opacity: 1, height: 'auto', y: 0 }}
-                            exit={{ opacity: 0, height: 0, y: -8 }}
-                            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-                            className="overflow-hidden"
+                            initial={{ opacity: 0, y: -10, scale: 0.98 }}
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            exit={{ opacity: 0, y: -8, scale: 0.98 }}
+                            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
                           >
                             <div className="pt-1.5">
                               <MorphOrbInput
@@ -3556,7 +3646,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                     </div>
                   ))}
                 </div>
-              </div>
+              </motion.div>
             )}
 
             {/* Channel actions */}

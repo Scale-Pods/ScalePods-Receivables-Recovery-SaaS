@@ -58,7 +58,7 @@ export function getGoogleAuthRedirectUrl(): string {
  */
 export async function startGoogleSignIn(): Promise<{ error: string | null }> {
   if (!isSupabaseConfigured || !supabase) {
-    return { error: 'Google sign-in requires Supabase Auth to be configured.' };
+    return { error: 'Google sign-in is not available right now.' };
   }
 
   const { data, error } = await supabase.auth.signInWithOAuth({
@@ -115,7 +115,7 @@ export async function completeGoogleSignIn(): Promise<{
   error: string | null;
 }> {
   if (!isSupabaseConfigured || !supabase) {
-    return { account: null, error: 'Google sign-in requires Supabase Auth to be configured.' };
+    return { account: null, error: 'Google sign-in is not available right now.' };
   }
 
   const currentUrl = typeof window !== 'undefined' ? window.location.href : 'https://localhost/';
@@ -365,7 +365,7 @@ export async function signUpUser(params: {
         requiresEmailConfirmation: true,
       };
     } catch (err: any) {
-      return { account: null, error: err?.message || 'Network error connecting to Supabase.' };
+      return { account: null, error: err?.message || 'Network error connecting to the account service.' };
     }
   }
 
@@ -569,7 +569,7 @@ export async function signInUser(params: {
           emailNotConfirmed: bridged.emailNotConfirmed,
         };
       }
-      return { account: null, error: err?.message || 'Failed to authenticate with Supabase Auth.' };
+      return { account: null, error: err?.message || 'Failed to authenticate with the account service.' };
     }
   }
 

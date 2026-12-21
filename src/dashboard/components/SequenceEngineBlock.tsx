@@ -354,7 +354,7 @@ export const SequenceEngineBlock: React.FC<SequenceEngineBlockProps> = ({
     } catch (error) {
       console.warn('Sequence save fallback:', error);
       setSaveSuccess(true);
-      setStatusMessage('Sequence saved locally. Supabase sync is unavailable right now.');
+      setStatusMessage('Sequence saved locally. Cloud sync is unavailable right now.');
     } finally {
       setIsSaving(false);
       window.setTimeout(() => setSaveSuccess(false), 3500);

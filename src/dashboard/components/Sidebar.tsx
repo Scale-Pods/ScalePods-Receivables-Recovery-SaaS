@@ -16,7 +16,14 @@ import {
 } from 'lucide-react';
 import { PlanTier, BusinessEntity } from '../types/dashboard';
 import { formatPlanName } from '../../lib/planLimits';
+import type { SequenceCapabilities } from '../../lib/sequencePresets';
 import { QuotaUsage } from '../utils/quota';
+import type { ChannelTelemetryMap } from '../utils/pipelineAnalytics.mjs';
+import {
+  buildChannelUsageStats,
+  enabledChannelStats,
+  formatChannelLabels,
+} from '../utils/channelStats';
 import { ChannelSetupModal } from './ChannelSetupModal';
 
 export type ActiveTab = 
@@ -42,6 +49,8 @@ interface SidebarProps {
   onOpenPlanSettings: () => void;
   onOpenChannelSetup?: () => void;
   quota?: QuotaUsage;
+  channelTelemetry?: ChannelTelemetryMap | null;
+  channelCapabilities?: SequenceCapabilities | null;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -54,6 +63,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenPlanSettings,
   onOpenChannelSetup,
   quota,
+  channelTelemetry = null,
+  channelCapabilities = null,
 }) => {
   const [isCollapsed, setIsCollapsed] = useState(() => {
     if (typeof window !== 'undefined') {
@@ -61,6 +72,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
     return false;
   });
+
+  const activeChannelStats = React.useMemo(
+    () => enabledChannelStats(buildChannelUsageStats(channelTelemetry, planTier, channelCapabilities)),
+    [channelTelemetry, planTier, channelCapabilities]
+  );
+  const enabledChannelLabel =
+    activeChannelStats.length > 0 ? formatChannelLabels(activeChannelStats) : 'Email';
+  const totalChannelSends = activeChannelStats.reduce((total, stat) => total + stat.sent, 0);
 
   // Keep the setup modal working even if the parent has not re-rendered with
   // the onOpenChannelSetup prop yet (e.g. a stale HMR boundary).
@@ -232,7 +251,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   Configure Channels
                 </span>
                 <span className="block truncate text-[10px] font-medium text-zinc-500 dark:text-zinc-400">
-                  AI · Call · Email · WhatsApp
+                  {enabledChannelLabel}
                 </span>
               </span>
               <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-300 transition-transform group-hover:translate-x-0.5 group-hover:text-purple-500 dark:text-zinc-600" />
@@ -292,6 +311,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 )}
               </div>
             ) : null}
+
+            <div className="space-y-1 pt-1 border-t border-zinc-200/60 dark:border-zinc-800/60">
+              <div className="flex items-center justify-between text-[10px] text-zinc-500 dark:text-zinc-400">
+                <span>Channel activity</span>
+                <span className="font-mono">{totalChannelSends} sent</span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {activeChannelStats.map((stat) => (
+                  <span
+                    key={stat.key}
+                    title={`${stat.label}: ${stat.sent} sent, ${stat.delivered} delivered`}
+                    className="inline-flex items-center gap-1 rounded-md border border-zinc-200/70 dark:border-zinc-700/70 bg-zinc-50 dark:bg-zinc-800/60 px-1.5 py-0.5 text-[10px] font-mono text-zinc-600 dark:text-zinc-300"
+                  >
+                    <span className="font-medium">{stat.label}</span>
+                    <span className="text-zinc-900 dark:text-zinc-100 font-semibold">{stat.sent}</span>
+                  </span>
+                ))}
+              </div>
+            </div>
           </div>
         )}
 

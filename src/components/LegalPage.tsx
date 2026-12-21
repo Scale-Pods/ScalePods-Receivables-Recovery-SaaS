@@ -206,7 +206,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                 </p>
                 <ul className="list-disc pl-5 space-y-1.5">
                   <li>
-                    <strong>Cloud Database &amp; Hosting:</strong> Supabase PostgreSQL for application hosting and tenant-scoped relational persistence, with row-level and account-level isolation.
+                    <strong>Cloud Database &amp; Hosting:</strong> Managed PostgreSQL for application hosting and tenant-scoped relational persistence, with row-level and account-level isolation.
                   </li>
                   <li>
                     <strong>AI Extraction &amp; Scoring Providers:</strong> When you upload invoices or request AI assistance, documents and prompts are sent exclusively through the BYOK provider API key you configure (OpenAI, Anthropic, or Gemini) under your provider account terms.
@@ -221,7 +221,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                     <strong>Automation &amp; Notifications:</strong> n8n workflow endpoints used to provision calling workflows, create payment orders, send transactional emails, and sync operational data.
                   </li>
                   <li>
-                    <strong>Currency Data:</strong> Supabase exchange-rate tables, open.er-api.com, and frankfurter.dev to convert invoice currencies for reporting and forecasting.
+                    <strong>Currency Data:</strong> Cloud exchange-rate tables, open.er-api.com, and frankfurter.dev to convert invoice currencies for reporting and forecasting.
                   </li>
                   <li>
                     <strong>Legal &amp; Compliance:</strong> Government authorities, courts, or professional advisers when required by applicable law, valid legal process, or to protect our rights, users, or the public.
@@ -411,7 +411,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                   8. Third-Party Services, AI Output &amp; No Professional Advice
                 </h2>
                 <p>
-                  The Service integrates third-party providers, including Google Sign-In and Google Gmail API, WhatsApp Cloud API, DialNexa Voice AI, Razorpay, Supabase, n8n, and the BYOK AI provider you select. Their availability, terms, and data practices are outside our control, and we are not responsible for interruptions or actions of those providers. When you choose Sign in with Google or connect a Google Workspace mailbox, you authorize ScalePods to verify your Google identity (<code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">openid</code>, <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">userinfo.email</code>, <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">userinfo.profile</code>) and transmit only the outbound recovery emails configured on your workspace (<code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">gmail.send</code>) in accordance with our Privacy Policy. AI-generated extraction, risk scores, message drafts, and workflow suggestions may contain errors and do not constitute legal, financial, tax, or collection advice. You must review outputs before relying on them.
+                  The Service integrates third-party providers, including Google Sign-In and Google Gmail API, WhatsApp Cloud API, DialNexa Voice AI, Razorpay, n8n, and the BYOK AI provider you select. Their availability, terms, and data practices are outside our control, and we are not responsible for interruptions or actions of those providers. When you choose Sign in with Google or connect a Google Workspace mailbox, you authorize ScalePods to verify your Google identity (<code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">openid</code>, <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">userinfo.email</code>, <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">userinfo.profile</code>) and transmit only the outbound recovery emails configured on your workspace (<code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">gmail.send</code>) in accordance with our Privacy Policy. AI-generated extraction, risk scores, message drafts, and workflow suggestions may contain errors and do not constitute legal, financial, tax, or collection advice. You must review outputs before relying on them.
                 </p>
               </section>
 

@@ -12,7 +12,7 @@ export async function requestPasswordReset(email: string): Promise<PasswordReset
   }
 
   if (!isSupabaseConfigured || !supabase) {
-    return { success: false, message: 'Password reset requires Supabase Auth to be configured.' };
+    return { success: false, message: 'Password reset is not available right now.' };
   }
 
   try {
@@ -96,7 +96,7 @@ export async function requestPasswordReset(email: string): Promise<PasswordReset
   } catch (err: any) {
     return {
       success: false,
-      message: err?.message || 'Unable to reach Supabase Auth. Please check your connection.',
+      message: err?.message || 'Unable to reach the account service. Please check your connection.',
     };
   }
 }
@@ -107,7 +107,7 @@ export async function requestPasswordReset(email: string): Promise<PasswordReset
  */
 export async function prepareRecoverySession(): Promise<{ ready: boolean; error?: string }> {
   if (!isSupabaseConfigured || !supabase) {
-    return { ready: false, error: 'Supabase Auth is not configured.' };
+    return { ready: false, error: 'The account service is not available right now.' };
   }
 
   if (typeof window !== 'undefined') {
@@ -171,7 +171,7 @@ export async function prepareRecoverySession(): Promise<{ ready: boolean; error?
 
 export async function confirmPasswordReset(password: string): Promise<PasswordResetResponse> {
   if (!isSupabaseConfigured || !supabase) {
-    return { success: false, message: 'Supabase Auth is not configured.' };
+    return { success: false, message: 'The account service is not available right now.' };
   }
   if (!password || password.length < 8) {
     return { success: false, message: 'Password must be at least 8 characters.' };
@@ -223,7 +223,7 @@ export async function changeAccountPassword(params: {
   newPassword: string;
 }): Promise<PasswordResetResponse> {
   if (!isSupabaseConfigured || !supabase) {
-    return { success: false, message: 'Supabase Auth is not configured.' };
+    return { success: false, message: 'The account service is not available right now.' };
   }
 
   const cleanEmail = String(params.email || '').trim().toLowerCase();
@@ -272,7 +272,7 @@ export async function changeAccountPassword(params: {
   } catch (err: any) {
     return {
       success: false,
-      message: err?.message || 'Unable to reach Supabase Auth. Please check your connection.',
+      message: err?.message || 'Unable to reach the account service. Please check your connection.',
     };
   }
 }

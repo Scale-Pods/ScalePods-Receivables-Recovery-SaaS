@@ -2356,7 +2356,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                     </div>
 
                     <p className="intake-hint">
-                      Preview only — no Supabase row until approval. Pre-due reminders appear before the due date; the rest follow your saved sequence from the day after.
+                      Preview only — nothing is saved until approval. Pre-due reminders appear before the due date; the rest follow your saved sequence from the day after.
                     </p>
 
                     {scannedResult.originalCurrencyCode && scannedResult.originalAmount !== null && scannedResult.originalAmount !== undefined && (

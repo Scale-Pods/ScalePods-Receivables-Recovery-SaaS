@@ -94,7 +94,7 @@ export default async function handler(req, res, env = process.env) {
       envValue('VITE_SUPABASE_ANON_KEY', env);
 
     if (!supabaseUrl || !supabaseKey) {
-      sendJson(res, 503, { error: 'Supabase is not configured for plan pricing.' });
+      sendJson(res, 503, { error: 'Plan pricing data is temporarily unavailable.' });
       return;
     }
 

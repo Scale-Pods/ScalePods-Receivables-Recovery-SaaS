@@ -17,12 +17,16 @@ import {
   buildStageFunnelFromInvoices,
   type ChannelTelemetryMap,
 } from '../utils/pipelineAnalytics.mjs';
+import type { SequenceCapabilities } from '../../lib/sequencePresets';
+import { CHANNEL_LABELS, resolveChannelCapabilities } from '../utils/channelStats';
 
 interface StagesAndChannelsBlockProps {
   invoices: Invoice[];
   payments?: PaymentRecord[];
   channelTelemetry?: ChannelTelemetryMap | null;
   planTier: PlanTier;
+  channelCapabilities?: SequenceCapabilities | null;
+  voiceLimitReached?: boolean;
   currency?: string;
   onUpgradePrompt: () => void;
   onFilterByStage?: (stage: string) => void;
@@ -33,6 +37,8 @@ export const StagesAndChannelsBlock: React.FC<StagesAndChannelsBlockProps> = ({
   payments = [],
   channelTelemetry = null,
   planTier,
+  channelCapabilities = null,
+  voiceLimitReached = false,
   currency = 'INR',
   onUpgradePrompt,
   onFilterByStage,
@@ -40,10 +46,35 @@ export const StagesAndChannelsBlock: React.FC<StagesAndChannelsBlockProps> = ({
   const isLocked = planTier === 'free';
 
   const stages = useMemo(() => buildStageFunnelFromInvoices(invoices), [invoices]);
-  const { channels, totalYield } = useMemo(
+  const { channels } = useMemo(
     () => buildChannelAnalytics(invoices, payments, channelTelemetry),
     [invoices, payments, channelTelemetry]
   );
+
+  const capabilities = useMemo(
+    () => resolveChannelCapabilities(planTier, channelCapabilities),
+    [planTier, channelCapabilities]
+  );
+  const visibleChannels = useMemo(
+    () => channels.filter((chan) => capabilities.channels[chan.channel]),
+    [channels, capabilities]
+  );
+  const visibleYield = useMemo(
+    () => visibleChannels.reduce((total, chan) => total + chan.recoveredAmount, 0),
+    [visibleChannels]
+  );
+  const lockedChannels = useMemo(
+    () => (['whatsapp', 'voice'] as ChannelType[]).filter((channel) => !capabilities.channels[channel]),
+    [capabilities]
+  );
+  const channelGridClass =
+    visibleChannels.length >= 3
+      ? 'md:grid-cols-3'
+      : visibleChannels.length === 2
+      ? 'md:grid-cols-2'
+      : 'grid-cols-1';
+  const visibleChannelLabels =
+    visibleChannels.map((chan) => CHANNEL_LABELS[chan.channel]).join(' + ') || 'No channels';
 
   const getChannelIcon = (type: ChannelType) => {
     switch (type) {
@@ -76,7 +107,7 @@ export const StagesAndChannelsBlock: React.FC<StagesAndChannelsBlockProps> = ({
 
         <div className="flex items-center gap-2">
           <span className="px-2.5 py-1 rounded-lg text-xs font-mono font-medium border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300">
-            Basic & Above
+            {visibleChannelLabels}
           </span>
           {isLocked && (
             <button
@@ -101,7 +132,7 @@ export const StagesAndChannelsBlock: React.FC<StagesAndChannelsBlockProps> = ({
               Pipeline Stages & Channels included in Basic Plan
             </h3>
             <p className="text-xs text-zinc-300 max-w-md mb-4 leading-relaxed">
-              Track invoice progression through friendly notices to executive holds, and compare recovery rates across Email, WhatsApp, and Voice.
+              Track invoice progression through friendly notices to executive holds, and compare recovery stats across the channels included in your plan (Email on Free; WhatsApp on Basic; AI Calls on Growth).
             </p>
             <button
               onClick={onUpgradePrompt}
@@ -194,13 +225,20 @@ export const StagesAndChannelsBlock: React.FC<StagesAndChannelsBlockProps> = ({
                 Delivery rate, engagement, and direct cash yield for each outreach channel.
               </p>
             </div>
-            <span className="text-xs font-mono font-semibold text-emerald-600 dark:text-emerald-400">
-              Total Yield: {formatMoney(totalYield, currency)}
-            </span>
+            <div className="flex items-center gap-2 flex-wrap justify-end">
+              {lockedChannels.length > 0 && (
+                <span className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500">
+                  {lockedChannels.map((channel) => CHANNEL_LABELS[channel]).join(' / ')} locked by tier
+                </span>
+              )}
+              <span className="text-xs font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                Total Yield: {formatMoney(visibleYield, currency)}
+              </span>
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {channels.map((chan) => (
+          <div className={`grid grid-cols-1 ${channelGridClass} gap-4`}>
+            {visibleChannels.map((chan) => (
               <div
                 key={chan.channel}
                 className="dashboard-card flex flex-col justify-between p-4"
@@ -218,6 +256,7 @@ export const StagesAndChannelsBlock: React.FC<StagesAndChannelsBlockProps> = ({
                         </h4>
                         <span className="text-[10px] font-mono text-zinc-500">
                           {chan.activeWorkflows} active {chan.activeWorkflows === 1 ? 'workflow' : 'workflows'}
+                          {chan.channel === 'voice' && voiceLimitReached ? ' • quota reached' : ''}
                         </span>
                       </div>
                     </div>

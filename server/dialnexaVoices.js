@@ -185,7 +185,7 @@ export async function fetchDialnexaVoices(apiKey, { env = process.env } = {}) {
 /** Decrypt and return the account's saved DialNexa API key, or '' if none. */
 export async function resolveSavedCallKey(env, { uid, email } = {}) {
   const supabase = getCredentialsSupabaseClient(env);
-  if (!supabase) throw fail('Supabase is not configured on the server.', 503);
+  if (!supabase) throw fail('The cloud database is not configured on the server.', 503);
 
   const row = await findCredentialRow(supabase, { uid, email });
   const storedKey = text(row?.call_key);

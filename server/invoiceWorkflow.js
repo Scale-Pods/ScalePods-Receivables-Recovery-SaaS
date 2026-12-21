@@ -353,7 +353,7 @@ function getSupabaseClient(env) {
     envValue(env, 'VITE_SUPABASE_ANON_KEY');
 
   if (!url || !key) {
-    throw new Error('Supabase is not configured. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.');
+    throw new Error('Cloud database is not configured.');
   }
 
   return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
@@ -1411,7 +1411,7 @@ async function handleApprove(req, res, env) {
     return sendJson(res, 500, {
       success: false,
       inserted: false,
-      message: `Supabase insert failed: ${error.message}`,
+      message: `Cloud save failed: ${error.message}`,
     });
   }
 

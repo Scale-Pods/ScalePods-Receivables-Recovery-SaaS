@@ -11,6 +11,7 @@ import aiModelsHandler from './api/ai-models.js'
 import dialnexaVoicesHandler from './api/dialnexa-voices.js'
 import dialnexaPhoneNumbersHandler from './api/dialnexa-phone-numbers.js'
 import dialnexaAgentsHandler from './api/dialnexa-agents.js'
+import dialnexaTestCallHandler from './api/dialnexa-test-call.js'
 import chatImageHandler from './api/chat-image.js'
 import customerPortalHandler from './api/customer-portal.js'
 import exchangeRatesHandler from './api/exchange-rates.js'
@@ -268,6 +269,22 @@ function dialnexaAgentsPlugin(env: Record<string, string>): Plugin {
   }
 }
 
+function dialnexaTestCallPlugin(env: Record<string, string>): Plugin {
+  return {
+    name: 'dialnexa-test-call-dev-middleware',
+    configureServer(server) {
+      server.middlewares.use('/api/dialnexa-test-call', async (req, res) => {
+        await dialnexaTestCallHandler(req, res, env)
+      })
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use('/api/dialnexa-test-call', async (req, res) => {
+        await dialnexaTestCallHandler(req, res, env)
+      })
+    },
+  }
+}
+
 function chatImagePlugin(): Plugin {
   return {
     name: 'chat-image-dev-middleware',
@@ -369,7 +386,7 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
 
   return {
-    plugins: [react(), googleTokenExchangePlugin(env), planLimitsPlugin(env), aiChatPlugin(env), aiCredentialsPlugin(env), callCredentialsPlugin(env), callPromptsPlugin(env), aiModelsPlugin(env), dialnexaVoicesPlugin(env), dialnexaPhoneNumbersPlugin(env), dialnexaAgentsPlugin(env), chatImagePlugin(), exchangeRatesPlugin(env), authLoginPlugin(env), authProfilePlugin(env), invoiceWorkflowPlugin(env)],
+    plugins: [react(), googleTokenExchangePlugin(env), planLimitsPlugin(env), aiChatPlugin(env), aiCredentialsPlugin(env), callCredentialsPlugin(env), callPromptsPlugin(env), aiModelsPlugin(env), dialnexaVoicesPlugin(env), dialnexaPhoneNumbersPlugin(env), dialnexaAgentsPlugin(env), dialnexaTestCallPlugin(env), chatImagePlugin(), exchangeRatesPlugin(env), authLoginPlugin(env), authProfilePlugin(env), invoiceWorkflowPlugin(env)],
     resolve: {
       alias: [
         // Keep generated/copied UI primitives at the requested root-level /components/ui path.

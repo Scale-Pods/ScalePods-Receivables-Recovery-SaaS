@@ -8,11 +8,23 @@ import {
   CheckCircle2,
   Clock3,
   AlertCircle,
+  Mail,
+  PhoneCall,
 } from 'lucide-react';
 import { InfoHint } from '@/components/ui/info-hint';
+import WhatsAppLogo from '../../components/WhatsAppLogo';
 import { formatMoney } from '../utils/formatters';
 import { getCurrencyCode, getCurrencySymbol } from '../../lib/currency';
-import { Invoice, PaymentRecord } from '../types/dashboard';
+import { Invoice, PaymentRecord, PlanTier } from '../types/dashboard';
+import type { ChannelTelemetryMap } from '../utils/pipelineAnalytics.mjs';
+import type { SequenceCapabilities } from '../../lib/sequencePresets';
+import {
+  buildChannelUsageStats,
+  enabledChannelStats,
+  lockedChannelStats,
+  formatChannelLabels,
+  type ChannelUsageStat,
+} from '../utils/channelStats';
 import '../stats-carousel.css';
 
 interface ThreeQuestionsBarProps {
@@ -24,6 +36,9 @@ interface ThreeQuestionsBarProps {
   pendingOwnerItemsCount: number;
   invoices: Invoice[];
   payments: PaymentRecord[];
+  planTier?: PlanTier;
+  channelTelemetry?: ChannelTelemetryMap | null;
+  channelCapabilities?: SequenceCapabilities | null;
   currency?: string;
   onViewLedger: () => void;
   onViewChannels: () => void;
@@ -76,6 +91,14 @@ const neutralChip =
   'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-zinc-800/50 border border-slate-200/70 dark:border-zinc-700/60 text-zinc-600 dark:text-zinc-300';
 const amberChip =
   'px-2 py-0.5 rounded-md bg-amber-100/80 dark:bg-amber-950/60 font-semibold flex items-center gap-1 border border-amber-300/60 dark:border-amber-800/60';
+const channelChip =
+  'inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-50 dark:bg-zinc-800/50 border border-slate-200/70 dark:border-zinc-700/60 font-mono text-[10px] text-zinc-700 dark:text-zinc-200';
+
+const ChannelIcon: React.FC<{ channel: ChannelUsageStat['key'] }> = ({ channel }) => {
+  if (channel === 'email') return <Mail className="w-3 h-3" />;
+  if (channel === 'whatsapp') return <WhatsAppLogo className="w-3 h-3" />;
+  return <PhoneCall className="w-3 h-3" />;
+};
 
 const RotatingStatCard: React.FC<RotatingStatCardProps> = ({ slides, tone, cardClassName, onClick }) => {
   const [activeIndex, setActiveIndex] = useState(0);
@@ -158,6 +181,9 @@ export const ThreeQuestionsBar: React.FC<ThreeQuestionsBarProps> = ({
   pendingOwnerItemsCount,
   invoices,
   payments,
+  planTier = 'free',
+  channelTelemetry = null,
+  channelCapabilities = null,
   currency = 'INR',
   onViewLedger,
   onViewChannels,
@@ -182,6 +208,12 @@ export const ThreeQuestionsBar: React.FC<ThreeQuestionsBarProps> = ({
   const verifiedPayments = payments.filter((payment) => payment.status === 'verified').length;
   const pendingPayments = payments.filter((payment) => payment.status === 'pending').length;
 
+  const channelStats = buildChannelUsageStats(channelTelemetry, planTier, channelCapabilities);
+  const activeChannelStats = enabledChannelStats(channelStats);
+  const inactiveChannelStats = lockedChannelStats(channelStats);
+  const totalChannelSends = activeChannelStats.reduce((total, stat) => total + stat.sent, 0);
+  const enabledChannelLabels = formatChannelLabels(activeChannelStats);
+
   const currencyIcon =
     getCurrencyCode(currency) === 'INR' ? (
       <IndianRupee className="w-3.5 h-3.5" />
@@ -196,7 +228,7 @@ export const ThreeQuestionsBar: React.FC<ThreeQuestionsBarProps> = ({
       label: 'Outstanding Balance',
       value: formatMoney(totalOwed, currency),
       icon: currencyIcon,
-      infoText: "Source: all non-paid, non-Done invoices in the logged-in account's Supabase-backed ledger. Recalculated whenever the ledger changes.",
+      infoText: "Source: all non-paid, non-Done invoices in the logged-in account's connected ledger. Recalculated whenever the ledger changes.",
       footer: (
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className={neutralChip}>
@@ -263,7 +295,7 @@ export const ThreeQuestionsBar: React.FC<ThreeQuestionsBarProps> = ({
         <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400 font-mono">
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse" />
-            <span>Email • WhatsApp • Voice</span>
+            <span>{enabledChannelLabels}</span>
           </span>
           <span className="px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 font-semibold border border-zinc-200/70 dark:border-zinc-700/70">
             {touchesTodayCount} touches
@@ -282,13 +314,44 @@ export const ThreeQuestionsBar: React.FC<ThreeQuestionsBarProps> = ({
         </>
       ),
       icon: <Activity className="w-3.5 h-3.5" />,
-      infoText: "Counted from today's scheduled email, WhatsApp and voice steps across active recovery workflows.",
+      infoText: "Counted from today's scheduled steps across active recovery workflows, limited to channels included in your plan.",
       footer: (
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500 dark:text-zinc-400 font-mono">
           <span>Automated cadence across {activeWorkflowsCount} active accounts</span>
           <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 font-semibold border border-indigo-200/70 dark:border-indigo-500/20">
-            Multi-channel
+            {activeChannelStats.length > 1 ? 'Multi-channel' : enabledChannelLabels}
           </span>
+        </div>
+      ),
+    },
+    {
+      label: 'Channel Activity',
+      value: (
+        <>
+          {totalChannelSends}{' '}
+          <span className="text-base font-normal text-zinc-500 dark:text-zinc-400">
+            Sent
+          </span>
+        </>
+      ),
+      icon: <Activity className="w-3.5 h-3.5" />,
+      infoText: 'Source: live outreach telemetry. Only channels enabled by your plan or DB plan limits are counted.',
+      footer: (
+        <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500 dark:text-zinc-400 font-mono">
+          {activeChannelStats.map((stat) => (
+            <span key={stat.key} className={channelChip}>
+              <ChannelIcon channel={stat.key} />
+              {stat.label}
+              <span className="font-bold tabular-nums text-zinc-900 dark:text-zinc-100">
+                {stat.sent}
+              </span>
+            </span>
+          ))}
+          {inactiveChannelStats.length > 0 && (
+            <span className="px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400">
+              {inactiveChannelStats.map((stat) => stat.label).join(' / ')} locked
+            </span>
+          )}
         </div>
       ),
     },

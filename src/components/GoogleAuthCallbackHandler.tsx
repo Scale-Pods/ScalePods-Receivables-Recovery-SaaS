@@ -50,7 +50,7 @@ export const GoogleAuthCallbackHandler: React.FC<GoogleAuthCallbackHandlerProps>
         setStatus('error');
         setMessage(
           isPkceVerifierMissing
-            ? 'Sign-in could not be completed because the browser session that started Google sign-in was not found. Please start Google sign-in again from this same page (don’t open the callback link in a different browser/device, and make sure the Supabase redirect URL matches this site’s URL).'
+            ? 'Sign-in could not be completed because the browser session that started Google sign-in was not found. Please start Google sign-in again from this same page (don’t open the callback link in a different browser/device, and make sure the sign-in redirect URL matches this site’s URL).'
             : raw
         );
         return;

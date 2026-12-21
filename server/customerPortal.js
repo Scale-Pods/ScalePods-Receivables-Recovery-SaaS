@@ -125,7 +125,7 @@ function getSupabaseClient(env) {
   const url = envValue(env, 'SUPABASE_URL') || envValue(env, 'VITE_SUPABASE_URL');
   const key = envValue(env, 'SUPABASE_SERVICE_ROLE_KEY') || envValue(env, 'VITE_SUPABASE_ANON_KEY');
   if (!url || !key) {
-    throw new Error('Supabase configuration missing on server.');
+    throw new Error('Cloud service configuration missing on server.');
   }
   return createClient(url, key);
 }

@@ -51,25 +51,25 @@ function schemaErrorMessage(message, fallback) {
     /call_voice/i.test(raw) &&
     /(does not exist|schema cache|Could not find|column)/i.test(raw)
   ) {
-    return 'The Credentials.call_voice column is missing. Run the supabase_schema.sql migration, then retry.';
+    return 'The Credentials.call_voice column is missing. Run the database schema migration, then retry.';
   }
   if (
     /Call_PhNo/i.test(raw) &&
     /(does not exist|schema cache|Could not find|column)/i.test(raw)
   ) {
-    return 'The Credentials."Call_PhNo" column is missing. Run the supabase_schema.sql migration, then retry.';
+    return 'The Credentials."Call_PhNo" column is missing. Run the database schema migration, then retry.';
   }
   if (
     /Call_AgentId/i.test(raw) &&
     /(does not exist|schema cache|Could not find|column)/i.test(raw)
   ) {
-    return 'The Credentials."Call_AgentId" column is missing. Run the supabase_schema.sql migration, then retry.';
+    return 'The Credentials."Call_AgentId" column is missing. Run the database schema migration, then retry.';
   }
   if (
     /call_reminderprompt|call_followupprompt|call_reminder_prompt|call_followup_prompt/i.test(raw) &&
     /(does not exist|schema cache|Could not find|column)/i.test(raw)
   ) {
-    return 'The call prompt columns are missing. Run the supabase_schema.sql migration (call_reminderprompt/call_followupprompt), then retry.';
+    return 'The call prompt columns are missing. Run the database schema migration (call_reminderprompt/call_followupprompt), then retry.';
   }
   return raw;
 }
@@ -259,6 +259,7 @@ export async function describeCallCredentials(env, { uid, email } = {}) {
       agentId: '',
       reminderPrompt: '',
       followupPrompt: '',
+      companyName: '',
     };
   }
 
@@ -272,6 +273,7 @@ export async function describeCallCredentials(env, { uid, email } = {}) {
       row?.callAgentId,
       row?.agent_id
     );
+    const companyName = text(row?.companyName, row?.company_name, row?.Company, row?.company);
     const reminderPrompt = text(row?.call_reminderprompt, row?.call_reminder_prompt);
     const followupPrompt = text(row?.call_followupprompt, row?.call_followup_prompt);
     const storedKey = String(row?.call_key || '').trim();
@@ -286,6 +288,7 @@ export async function describeCallCredentials(env, { uid, email } = {}) {
         agentId,
         reminderPrompt,
         followupPrompt,
+        companyName,
       };
     }
 
@@ -305,6 +308,7 @@ export async function describeCallCredentials(env, { uid, email } = {}) {
         agentId,
         reminderPrompt,
         followupPrompt,
+        companyName,
       };
     }
 
@@ -319,6 +323,7 @@ export async function describeCallCredentials(env, { uid, email } = {}) {
       agentId,
       reminderPrompt,
       followupPrompt,
+      companyName,
     };
   } catch {
     return {
@@ -331,6 +336,7 @@ export async function describeCallCredentials(env, { uid, email } = {}) {
       agentId: '',
       reminderPrompt: '',
       followupPrompt: '',
+      companyName: '',
     };
   }
 }
@@ -367,7 +373,7 @@ export async function saveCallCredentials(
   }
 
   const supabase = getCredentialsSupabaseClient(env);
-  if (!supabase) throw new Error('Supabase is not configured on the server.');
+  if (!supabase) throw new Error('The cloud database is not configured on the server.');
 
   const row = await findCredentialRow(supabase, { uid, email });
   if (!row) {
@@ -487,7 +493,7 @@ export async function saveCallCredentials(
  */
 export async function clearCallCredentials(env, { uid, email } = {}, { keyOnly = false } = {}) {
   const supabase = getCredentialsSupabaseClient(env);
-  if (!supabase) throw new Error('Supabase is not configured on the server.');
+  if (!supabase) throw new Error('The cloud database is not configured on the server.');
 
   const row = await findCredentialRow(supabase, { uid, email });
   if (!row) return { success: true, cleared: false };

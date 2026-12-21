@@ -1,4 +1,4 @@
-import React, { useCallback, useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { 
   X, 
   Check, 
@@ -10,10 +10,10 @@ import {
   RefreshCw
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
+import VitraPricing, { type VitraBilling, type VitraPlan } from '@/components/ui/vitra-glass-pricing';
 import { UserAccount, PlanTierType } from '../types/auth';
 import { initiateRazorpayPayment } from '../lib/razorpay';
 import {
-  sendPlanPurchaseWebhook, 
   createRazorpayOrderViaWebhook, 
   sendPaymentVerificationWebhook 
 } from '../lib/webhook';
@@ -22,6 +22,50 @@ import {
   fetchPlanLimits,
   type PlanEntitlement
 } from '../lib/planLimits';
+
+function toUpgradeVitraPlan(
+  plan: PlanEntitlement,
+  currentTier: PlanTierType,
+  selectedTierId: PlanTierType
+): VitraPlan {
+  const isCurrent = currentTier === plan.id;
+  const isSelected = selectedTierId === plan.id;
+  const isFree = plan.id === 'free' || (plan.monthlyPrice === 0 && plan.annualPrice === 0 && !plan.isCustomPrice);
+  const isTest = plan.id === 'basic' && plan.monthlyPrice === 1 && plan.annualPrice === 1;
+
+  let note: string | undefined;
+  if (isFree) note = 'Free forever — No credit card';
+  else if (isTest) note = 'Test payment plan — ₹1 charge';
+  else if (plan.isCustomPrice) {
+    note = plan.priceLabel === 'Custom' ? 'Tailored volume & custom SLA' : 'Contact sales for pricing';
+  }
+
+  const ctaLabel = isCurrent
+    ? 'Current Active Plan'
+    : isSelected
+      ? 'Selected for Upgrade'
+      : `Select ${plan.name}`;
+
+  return {
+    id: plan.id,
+    name: plan.name,
+    monthly: plan.isCustomPrice ? 0 : plan.monthlyPrice,
+    yearly: plan.isCustomPrice ? 0 : plan.annualPrice,
+    features: [
+      `Volume: ${plan.invoiceQuota}`,
+      `Channels: ${plan.channels}`,
+      `AI Voice Calls: ${plan.callQuota}`,
+      `Sequences: ${plan.sequences}`,
+      `AI Engine: ${plan.aiFeatures}`,
+    ],
+    popular: Boolean(plan.isPopular),
+    badge: isCurrent ? 'Your Current Plan' : plan.badge,
+    note,
+    priceLabel: plan.isCustomPrice ? plan.priceLabel || 'Custom' : undefined,
+    ctaLabel,
+    isCurrent,
+  };
+}
 
 interface TierPurchaseModalProps {
   isOpen: boolean;
@@ -56,6 +100,7 @@ export const TierPurchaseModal: React.FC<TierPurchaseModalProps> = ({
   const [isComplete, setIsComplete] = useState(false);
   const [upgradeOrderId, setUpgradeOrderId] = useState<string | null>(null);
   const [isWebhookConfirmed, setIsWebhookConfirmed] = useState(false);
+  const checkoutRef = useRef<HTMLDivElement>(null);
 
   const loadPlans = useCallback(async () => {
     setPricingError(false);
@@ -104,6 +149,31 @@ export const TierPurchaseModal: React.FC<TierPurchaseModalProps> = ({
     setUpgradeOrderId(null);
     setIsWebhookConfirmed(false);
   }, [isOpen, plan, isAnnual, currentTier]);
+
+  const vitraPlans = useMemo(
+    () => (entitlements ?? []).map((p) => toUpgradeVitraPlan(p, currentTier, selectedTierId)),
+    [entitlements, currentTier, selectedTierId]
+  );
+
+  const handleVitraSelect = useCallback((vitraPlan: VitraPlan) => {
+    setSelectedTierId(vitraPlan.id as PlanTierType);
+    window.requestAnimationFrame(() => {
+      checkoutRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  }, []);
+
+  const handleVitraBillingChange = useCallback((billing: VitraBilling) => {
+    setBillingAnnual(billing === 'yearly');
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen || isProcessing || isComplete) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, isProcessing, isComplete, onClose]);
 
   if (!isOpen) return null;
 
@@ -201,10 +271,6 @@ export const TierPurchaseModal: React.FC<TierPurchaseModalProps> = ({
     if (plan.isCustomPrice || monthlyX12 <= 0 || plan.annualPrice <= 0) return 0;
     return Math.max(0, Math.round((1 - plan.annualPrice / monthlyX12) * 100));
   };
-  const annualDiscountPercent = entitlements.reduce(
-    (max, plan) => Math.max(max, yearlyDiscountPercent(plan)),
-    0
-  );
   const targetDiscountPercent = yearlyDiscountPercent(targetPlan);
 
   // Persist the purchased tier, land on the dashboard and reload so all
@@ -217,11 +283,6 @@ export const TierPurchaseModal: React.FC<TierPurchaseModalProps> = ({
       window.history.replaceState({ view: 'dashboard' }, '', '/dashboard');
     }
     window.location.reload();
-  };
-
-  // Select a plan card in matrix
-  const handlePlanCardClick = (tier: PlanEntitlement) => {
-    setSelectedTierId(tier.id);
   };
 
   // Execute payment & plan switch via Razorpay
@@ -343,303 +404,209 @@ export const TierPurchaseModal: React.FC<TierPurchaseModalProps> = ({
     });
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 dark:bg-black/85 backdrop-blur-sm overflow-y-auto animate-in fade-in duration-200">
-      <div 
-        className="w-full max-w-5xl rounded-2xl border border-slate-200 dark:border-purple-500/30 p-5 sm:p-7 text-zinc-900 dark:text-white shadow-2xl relative overflow-hidden bg-white dark:bg-[#0C0D18] max-h-[92vh] overflow-y-auto my-auto"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Top Gradient Line */}
-        <div className="absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-purple-500 via-indigo-500 to-purple-600" />
+  const upgradeHeader = (
+    <div className="flex flex-col gap-4">
+      <div className="flex items-start justify-between gap-4">
+        <div className="text-left space-y-1.5">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-white/20 bg-white/10 text-xs font-mono text-white/90 backdrop-blur-sm">
+            <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+            <span>
+              Active Tier: <strong className="uppercase text-white">{currentTier}</strong> • {currentUser.companyName}
+            </span>
+          </div>
+          <h2 className="text-2xl sm:text-4xl font-extrabold text-white tracking-tight">
+            Upgrade Your Recovery Plan
+          </h2>
+          <p className="text-xs sm:text-sm text-white/75 max-w-2xl">
+            Compare live tier entitlements, toggle monthly or annual billing, and complete checkout seamlessly via Razorpay.
+          </p>
+        </div>
 
-        {/* Close Button */}
         <button
-          onClick={isComplete ? handleUpgradeAcknowledged : onClose}
-          className="absolute top-4 right-4 p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-slate-100 dark:text-zinc-400 dark:hover:text-white dark:hover:bg-zinc-800/60 transition-colors cursor-pointer"
-          aria-label="Close upgrade modal"
+          type="button"
+          onClick={onClose}
+          disabled={isProcessing}
+          className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border border-white/25 bg-black/40 hover:bg-white/15 text-white/90 hover:text-white text-xs font-medium backdrop-blur-md transition-colors cursor-pointer disabled:opacity-50"
+          aria-label="Close upgrade page"
         >
-          <X className="w-5 h-5" />
+          <X className="w-4 h-4" />
+          <span className="hidden sm:inline">Close</span>
         </button>
+      </div>
+    </div>
+  );
 
-        {!isComplete ? (
-          <div>
-            {/* Header with Active Tier and Annual Switcher */}
-            <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-zinc-800/80 pb-5">
+  const upgradeCheckoutFooter = (
+    <div ref={checkoutRef} className="w-full">
+      {!isSelectedCurrent ? (
+        <form
+          onSubmit={handleConfirmSwitch}
+          className="rounded-3xl border border-white/20 bg-black/55 backdrop-blur-xl p-5 sm:p-6 space-y-4 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.85)] text-white"
+        >
+          {/* Summary Banner */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/15 pb-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-white/10 border border-white/20 text-amber-300 flex items-center justify-center shrink-0">
+                <CreditCard className="w-5 h-5" />
+              </div>
               <div>
-                <div className="flex items-center gap-2 mb-1">
-                  <div className="w-7 h-7 rounded-lg bg-gradient-to-tr from-purple-600 to-indigo-600 flex items-center justify-center">
-                    <Sparkles className="w-4 h-4 text-white" />
-                  </div>
-                  <h2 className="text-xl font-bold text-zinc-900 dark:text-white tracking-tight">
-                    Plan Tiers & Entitlements
-                  </h2>
+                <div className="text-sm font-bold text-white flex flex-wrap items-center gap-2">
+                  <span>Payment for {targetPlan.name} Tier</span>
+                  <span className="text-xs px-2.5 py-0.5 rounded-full bg-white/10 border border-white/20 text-amber-200 font-mono font-semibold">
+                    {billingAnnual
+                      ? targetDiscountPercent > 0
+                        ? `Annual Billing (-${targetDiscountPercent}%)`
+                        : 'Annual Billing'
+                      : 'Monthly Billing'}
+                  </span>
                 </div>
-                <p className="text-xs text-zinc-600 dark:text-zinc-400 font-mono">
-                  Active Tier: <span className="text-purple-600 dark:text-purple-400 font-bold uppercase">{currentTier}</span> • {currentUser.companyName}
+                <div className="text-xs text-white/70 font-mono mt-0.5">
+                  Subscriber: <strong className="text-white">{currentUser.companyName}</strong> ({currentUser.email})
+                </div>
+              </div>
+            </div>
+
+            <div className="text-left sm:text-right">
+              <div className="text-2xl font-black font-mono text-white">
+                {formattedPrice}
+                {!isCustomPrice && !isFreePlan && (
+                  <span className="text-xs font-normal text-white/70 ml-1">
+                    {billingAnnual ? '/yr' : '/mo'}
+                  </span>
+                )}
+              </div>
+              {!isCustomPrice && !isFreePlan && (
+                <div className="text-[11px] text-white/65 font-mono">
+                  {billingAnnual
+                    ? targetDiscountPercent > 0
+                      ? `₹${targetPlan.annualPrice.toLocaleString('en-IN')}/year total (Saved ₹${Math.max(0, targetPlan.monthlyPrice * 12 - targetPlan.annualPrice).toLocaleString('en-IN')})`
+                      : `₹${targetPlan.annualPrice.toLocaleString('en-IN')}/year total`
+                    : 'Billed monthly recurring'}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* If Free Tier: confirmation note */}
+          {isFreePlan && (
+            <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-400/30 text-amber-200 text-xs">
+              Switching to the <strong>Free Tier</strong> will restrict monthly recovery to {targetPlan.invoiceQuota} and email-only reminders. No payment is charged.
+            </div>
+          )}
+
+          {/* SUBMIT BUTTON: ONLY AFTER PAYMENT HANDSHAKE */}
+          <button
+            type="submit"
+            disabled={isProcessing}
+            className="w-full py-3.5 px-6 rounded-full font-bold text-sm text-[#0d0d0d] bg-[#f6f5f2] hover:bg-white shadow-lg shadow-black/40 transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60"
+          >
+            {isProcessing ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin text-[#0d0d0d]" />
+                <span>Opening Razorpay & Verifying Credentials...</span>
+              </>
+            ) : (
+              <>
+                <span>
+                  {isFreePlan
+                    ? 'Confirm Downgrade to Free Tier'
+                    : isCustomPrice
+                      ? 'Request Enterprise Contract Activation'
+                      : `Pay ${formattedPrice} via Razorpay & Switch to ${targetPlan.name}`}
+                </span>
+                <ArrowRight className="w-4 h-4" />
+              </>
+            )}
+          </button>
+        </form>
+      ) : (
+        <div className="p-4 rounded-2xl bg-black/50 backdrop-blur-xl border border-white/20 text-center text-xs text-white/80 font-mono">
+          You are currently active on the <strong className="text-white">{targetPlan.name} Tier</strong>. Select any other tier above to view payment options and upgrade.
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div
+      className="fixed inset-0 z-50 overflow-y-auto bg-[#101010] animate-in fade-in duration-200"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Upgrade Plan"
+    >
+      {!isComplete ? (
+        <VitraPricing
+          plans={vitraPlans}
+          yearly={billingAnnual}
+          selectedId={selectedTierId}
+          selectOnCardClick={true}
+          currency="₹"
+          ctaLabel="Select Plan"
+          tilt={11}
+          water={true}
+          onSelect={handleVitraSelect}
+          onBillingChange={handleVitraBillingChange}
+          header={upgradeHeader}
+          footer={upgradeCheckoutFooter}
+        />
+      ) : (
+        <div className="min-h-full flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-3xl border border-white/20 p-6 sm:p-8 text-white shadow-2xl relative overflow-hidden bg-[#0C0D18]/95 backdrop-blur-xl">
+            <div className="absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-purple-500 via-indigo-500 to-purple-600" />
+            <button
+              onClick={handleUpgradeAcknowledged}
+              className="absolute top-4 right-4 p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800/60 transition-colors cursor-pointer"
+              aria-label="Close upgrade modal"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            {/* CONFIRMATION SUCCESS VIEW */}
+            <div className="py-6 text-center space-y-4 animate-in zoom-in-95 duration-200">
+              <div className="w-16 h-16 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center mx-auto border border-emerald-500/40 shadow-[0_0_30px_rgba(16,185,129,0.3)]">
+                <Check className="w-8 h-8 stroke-[3]" />
+              </div>
+
+              <h3 className="text-2xl font-black text-white">
+                Your plan has been upgraded!
+              </h3>
+
+              <p className="text-xs text-zinc-300 max-w-md mx-auto leading-relaxed">
+                <strong className="text-white">{currentUser.companyName}</strong> is now on the <strong className="text-purple-300">{targetPlan.name} Tier</strong>.
+                Your higher limits and plan features are ready.
+              </p>
+
+              {upgradeOrderId && (
+                <p className="text-[11px] font-mono text-zinc-400">
+                  Order ID: <span className="text-zinc-200">{upgradeOrderId}</span>
+                </p>
+              )}
+
+              {isFreePlan ? (
+                <p className="text-[11px] text-zinc-400">Your workspace is now on the Free Tier.</p>
+              ) : isCustomPrice ? (
+                <p className="text-[11px] text-zinc-400">Enterprise activation has been requested.</p>
+              ) : isWebhookConfirmed ? (
+                <p className="text-[11px] text-emerald-400 font-semibold">Payment verified by ScalePods.</p>
+              ) : (
+                <p className="text-[11px] text-zinc-400">Payment received. Plan activation is being synced.</p>
+              )}
+
+              <div className="pt-3 space-y-2">
+                <button
+                  onClick={handleUpgradeAcknowledged}
+                  className="px-8 py-2.5 rounded-xl font-bold text-xs text-white bg-gradient-to-r from-purple-600 to-indigo-600 hover:opacity-95 shadow-md shadow-purple-600/30 transition-colors cursor-pointer"
+                >
+                  OK
+                </button>
+                <p className="text-[11px] text-zinc-400">
+                  Click OK to refresh and open {targetPlan.name} features in your dashboard.
                 </p>
               </div>
-
-              {/* Monthly vs Annual Toggle */}
-              <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-xs self-start sm:self-auto">
-                <button
-                  type="button"
-                  onClick={() => setBillingAnnual(false)}
-                  className={`px-3 py-1.5 rounded-lg font-medium transition-all cursor-pointer ${
-                    !billingAnnual ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white font-bold shadow-md shadow-purple-600/25' : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white'
-                  }`}
-                >
-                  Monthly
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBillingAnnual(true)}
-                  className={`px-3 py-1.5 rounded-lg font-medium transition-all cursor-pointer flex items-center gap-1.5 ${
-                    billingAnnual ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white font-bold shadow-md shadow-purple-600/25' : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white'
-                  }`}
-                >
-                  <span>Annual</span>
-                  {annualDiscountPercent > 0 && (
-                    <span className="text-[10px] text-emerald-700 dark:text-emerald-400 font-bold bg-emerald-500/15 px-1.5 py-0.5 rounded border border-emerald-500/20">
-                      -{annualDiscountPercent}% OFF
-                    </span>
-                  )}
-                </button>
-              </div>
-            </div>
-
-            {/* 4-COLUMN ENTITLEMENTS COMPARISON MATRIX (Exact Layout as Dashboard Settings) */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-              {entitlements.map((p) => {
-                const isActive = currentTier === p.id;
-                const isSelected = selectedTierId === p.id;
-                const activeAmount = billingAnnual ? p.annualPrice : p.monthlyPrice;
-                const price = p.isCustomPrice || activeAmount === 0
-                  ? (p.priceLabel || (p.isCustomPrice ? 'Custom' : '₹0'))
-                  : `₹${activeAmount.toLocaleString('en-IN')}`;
-
-                return (
-                  <div
-                    key={p.id}
-                    onClick={() => handlePlanCardClick(p)}
-                    className={`rounded-2xl border p-4 flex flex-col justify-between transition-all cursor-pointer relative ${
-                      isSelected
-                        ? 'border-purple-500 bg-purple-50/70 dark:bg-purple-600/15 shadow-md shadow-purple-500/10 ring-1 ring-purple-500/50'
-                        : isActive
-                          ? 'border-emerald-500 bg-emerald-50/60 dark:border-emerald-500/40 dark:bg-emerald-950/10'
-                          : 'border-slate-200 bg-white hover:border-purple-300 hover:bg-purple-50/20 dark:border-zinc-800 dark:bg-zinc-900/60 dark:hover:border-zinc-700 dark:hover:bg-zinc-900/90 shadow-xs'
-                    }`}
-                  >
-                    <div>
-                      {/* Name & Badge */}
-                      <div className="flex items-center justify-between mb-2">
-                        <span className="font-bold text-sm text-zinc-900 dark:text-white">{p.name}</span>
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-mono border ${
-                          p.isPopular
-                            ? 'bg-purple-500/20 text-purple-700 dark:text-purple-300 border-purple-500/40 font-bold'
-                            : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400 border-slate-200 dark:border-zinc-700'
-                        }`}>
-                          {p.badge}
-                        </span>
-                      </div>
-
-                      {/* Price Display */}
-                      <div className="mb-3">
-                        <span className="text-2xl font-bold font-mono text-zinc-900 dark:text-white">{price}</span>
-                        <span className="text-[10px] text-zinc-500 dark:text-zinc-400 ml-1 font-mono">
-                          /{p.id === 'free' ? 'forever' : billingAnnual ? 'year' : 'month'}
-                        </span>
-                      </div>
-
-                      {/* Entitlements Specs List */}
-                      <div className="space-y-2 text-[11px] text-zinc-700 dark:text-zinc-300 font-mono border-t border-slate-100 dark:border-zinc-800 pt-3">
-                        <div>
-                          <span className="text-zinc-500 block text-[10px]">Volume:</span>
-                          <strong className="text-zinc-800 dark:text-zinc-200 font-semibold">{p.invoiceQuota}</strong>
-                        </div>
-                        <div>
-                          <span className="text-zinc-500 block text-[10px]">Channels:</span>
-                          <span className="text-zinc-700 dark:text-zinc-300">{p.channels}</span>
-                        </div>
-                        <div>
-                          <span className="text-zinc-500 block text-[10px]">AI Voice Calls:</span>
-                          <span className={p.callQuota !== 'None' ? 'text-purple-600 dark:text-purple-400 font-bold' : 'text-zinc-400 dark:text-zinc-500'}>
-                            {p.callQuota}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-zinc-500 block text-[10px]">Sequences:</span>
-                          <span className="text-zinc-700 dark:text-zinc-300">{p.sequences}</span>
-                        </div>
-                        <div>
-                          <span className="text-zinc-500 block text-[10px]">AI Engine:</span>
-                          <span className="text-zinc-600 dark:text-zinc-400">{p.aiFeatures}</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Card Footer Button */}
-                    <div className="pt-4 mt-4 border-t border-slate-100 dark:border-zinc-800">
-                      {isActive ? (
-                        <div className="w-full py-2 rounded-xl text-xs font-mono font-bold text-center text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20">
-                          Active Current Plan ✓
-                        </div>
-                      ) : isSelected ? (
-                        <div className="w-full py-2 rounded-xl text-xs font-bold text-center text-white bg-gradient-to-r from-purple-600 to-indigo-600 shadow-md shadow-purple-600/30">
-                          Selected for Upgrade ✓
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handlePlanCardClick(p);
-                          }}
-                          className="w-full py-2 rounded-xl text-xs font-semibold text-center text-zinc-700 dark:text-zinc-300 bg-slate-100 dark:bg-zinc-800 hover:bg-purple-600 hover:text-white transition-colors cursor-pointer border border-slate-200/80 dark:border-transparent"
-                        >
-                          Select {p.name}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* PAYMENT & CHECKOUT STEP: ONLY THEN CAN USER SWITCH */}
-            {!isSelectedCurrent && (
-              <form onSubmit={handleConfirmSwitch} className="rounded-2xl border border-purple-200/90 dark:border-purple-500/30 bg-purple-50/50 dark:bg-purple-950/15 p-5 sm:p-6 space-y-4 shadow-xs">
-                
-                {/* Summary Banner */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-purple-200/60 dark:border-zinc-800 pb-4">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-purple-500/10 border border-purple-500/20 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0">
-                      <CreditCard className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <div className="text-sm font-bold text-zinc-900 dark:text-white flex items-center gap-2">
-                        <span>Payment for {targetPlan.name} Tier</span>
-                        <span className="text-xs px-2 py-0.5 rounded bg-purple-500/15 text-purple-700 dark:text-purple-300 font-mono font-semibold">
-                          {billingAnnual
-                            ? targetDiscountPercent > 0
-                              ? `Annual Billing (-${targetDiscountPercent}%)`
-                              : 'Annual Billing'
-                            : 'Monthly Billing'}
-                        </span>
-                      </div>
-                      <div className="text-xs text-zinc-600 dark:text-zinc-400 font-mono mt-0.5">
-                        Subscriber: <strong className="text-zinc-800 dark:text-zinc-200">{currentUser.companyName}</strong> ({currentUser.email})
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="text-left sm:text-right">
-                    <div className="text-2xl font-black font-mono text-zinc-900 dark:text-white">
-                      {formattedPrice}
-                      {!isCustomPrice && !isFreePlan && (
-                        <span className="text-xs font-normal text-zinc-500 dark:text-zinc-400 ml-1">
-                          {billingAnnual ? '/yr' : '/mo'}
-                        </span>
-                      )}
-                    </div>
-                    {!isCustomPrice && !isFreePlan && (
-                      <div className="text-[10px] text-zinc-500 dark:text-zinc-400 font-mono">
-                        {billingAnnual
-                          ? targetDiscountPercent > 0
-                            ? `₹${targetPlan.annualPrice.toLocaleString('en-IN')}/year total (Saved ₹${Math.max(0, targetPlan.monthlyPrice * 12 - targetPlan.annualPrice).toLocaleString('en-IN')})`
-                            : `₹${targetPlan.annualPrice.toLocaleString('en-IN')}/year total`
-                          : 'Billed monthly recurring'}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* If Free Tier: confirmation note */}
-                {isFreePlan && (
-                  <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-800 dark:text-amber-300 text-xs">
-                    Switching to the <strong>Free Tier</strong> will restrict monthly recovery to {targetPlan.invoiceQuota} and email-only reminders. No payment is charged.
-                  </div>
-                )}
-
-                {/* SUBMIT BUTTON: ONLY AFTER PAYMENT HANDSHAKE */}
-                <button
-                  type="submit"
-                  disabled={isProcessing}
-                  className="w-full py-3.5 rounded-xl font-bold text-sm text-white bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-600 hover:opacity-95 shadow-lg shadow-purple-600/30 transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60"
-                >
-                  {isProcessing ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin text-white" />
-                      <span>Opening Razorpay & Verifying Credentials...</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>
-                        {isFreePlan 
-                          ? 'Confirm Downgrade to Free Tier'
-                          : isCustomPrice
-                            ? 'Request Enterprise Contract Activation'
-                            : `Pay ${formattedPrice} via Razorpay & Switch to ${targetPlan.name}`}
-                      </span>
-                      <ArrowRight className="w-4 h-4" />
-                    </>
-                  )}
-                </button>
-              </form>
-            )}
-
-            {isSelectedCurrent && (
-              <div className="p-4 rounded-xl bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-center text-xs text-zinc-600 dark:text-zinc-400 font-mono">
-                You are currently active on the <strong className="text-zinc-900 dark:text-white">{targetPlan.name} Tier</strong>. Select any other tier in the matrix above to view payment options and upgrade.
-              </div>
-            )}
-          </div>
-        ) : (
-          /* CONFIRMATION SUCCESS VIEW */
-          <div className="py-8 text-center space-y-4 animate-in zoom-in-95 duration-200">
-            <div className="w-16 h-16 rounded-full bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto border border-emerald-500/40 shadow-[0_0_30px_rgba(16,185,129,0.3)]">
-              <Check className="w-8 h-8 stroke-[3]" />
-            </div>
-
-            <h3 className="text-2xl font-black text-zinc-900 dark:text-white">
-              Your plan has been upgraded!
-            </h3>
-
-            <p className="text-xs text-zinc-600 dark:text-zinc-300 max-w-md mx-auto leading-relaxed">
-              <strong className="text-zinc-900 dark:text-white">{currentUser.companyName}</strong> is now on the <strong className="text-purple-600 dark:text-purple-300">{targetPlan.name} Tier</strong>.
-              Your higher limits and plan features are ready.
-            </p>
-
-            {upgradeOrderId && (
-              <p className="text-[11px] font-mono text-zinc-500">
-                Order ID: <span className="text-zinc-700 dark:text-zinc-300">{upgradeOrderId}</span>
-              </p>
-            )}
-
-            {isFreePlan ? (
-              <p className="text-[11px] text-zinc-500">Your workspace is now on the Free Tier.</p>
-            ) : isCustomPrice ? (
-              <p className="text-[11px] text-zinc-500">Enterprise activation has been requested.</p>
-            ) : isWebhookConfirmed ? (
-              <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold">Payment verified by ScalePods.</p>
-            ) : (
-              <p className="text-[11px] text-zinc-500">Payment received. Plan activation is being synced.</p>
-            )}
-
-            <div className="pt-3 space-y-2">
-              <button
-                onClick={handleUpgradeAcknowledged}
-                className="px-8 py-2.5 rounded-xl font-bold text-xs text-white bg-gradient-to-r from-purple-600 to-indigo-600 hover:opacity-95 shadow-md shadow-purple-600/30 transition-colors cursor-pointer"
-              >
-                OK
-              </button>
-              <p className="text-[11px] text-zinc-500">
-                Click OK to refresh and open {targetPlan.name} features in your dashboard.
-              </p>
             </div>
           </div>
-        )}
-
-      </div>
+        </div>
+      )}
     </div>
   );
 };

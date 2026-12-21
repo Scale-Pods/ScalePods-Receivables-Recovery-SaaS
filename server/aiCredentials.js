@@ -333,7 +333,7 @@ export async function describeAiCredentials(env, { uid, email } = {}) {
 export async function saveAiCredentials(env, { uid, email, provider, model, apiKey } = {}) {
   const supabase = getCredentialsSupabaseClient(env);
   if (!supabase) {
-    throw new Error('Supabase is not configured on the server.');
+    throw new Error('The cloud database is not configured on the server.');
   }
 
   const cleanModel = String(model || '').trim();
@@ -410,7 +410,7 @@ export async function saveAiCredentials(env, { uid, email, provider, model, apiK
 /** Clear the account's AI key/model (AI channel disconnect). */
 export async function clearAiCredentials(env, { uid, email } = {}) {
   const supabase = getCredentialsSupabaseClient(env);
-  if (!supabase) throw new Error('Supabase is not configured on the server.');
+  if (!supabase) throw new Error('The cloud database is not configured on the server.');
 
   const row = await findCredentialRow(supabase, { uid, email });
   if (!row) return { success: true, cleared: false };

@@ -47,7 +47,7 @@ export const OAuthCallbackHandler: React.FC<OAuthCallbackHandlerProps> = ({ onCo
       // 3. Perform code exchange
       try {
         if (isMounted) {
-          setMessage('Validating credentials & saving encrypted refresh token to Supabase...');
+          setMessage('Validating credentials and saving your secure connection...');
         }
 
         const customerUid = state || 'local_user';

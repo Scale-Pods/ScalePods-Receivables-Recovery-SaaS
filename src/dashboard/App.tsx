@@ -74,7 +74,15 @@ import {
   type DuplicateResolutionDecision,
   type InvoiceApprovalResult,
 } from '../lib/invoiceWorkflow';
-import { buildQuotaMap, fetchPlanLimits, formatPlanName, type DynamicPlanQuota } from '../lib/planLimits';
+import {
+  buildQuotaMap,
+  fetchPlanLimits,
+  formatPlanName,
+  getPlanRow,
+  type DynamicPlanQuota,
+  type PlanLimitRow,
+} from '../lib/planLimits';
+import { applyVoiceQuotaToCaps, capabilitiesFromPlanRow } from '../lib/sequencePresets';
 import {
   computeDeterministicRisk,
   getRiskTierFromScore,
@@ -82,6 +90,7 @@ import {
 } from '../lib/riskScoring.mjs';
 import { getInvoiceSequenceType } from '../lib/sequenceType';
 import { TAB_ROUTES, tabFromPath } from './routes';
+import { MeshDriftShader } from '@/components/ui/mesh-drift-shader';
 
 export interface DashboardViewProps {
   currentUser?: UserAccount | null;
@@ -356,11 +365,15 @@ export function DashboardView({
 
   // Quota state (derived from recovery_plan_limits & live recovery_outreach telemetry)
   const [dynamicQuotas, setDynamicQuotas] = useState<Partial<Record<PlanTier, DynamicPlanQuota>>>({});
+  const [planRows, setPlanRows] = useState<PlanLimitRow[]>([]);
 
   useEffect(() => {
     let cancelled = false;
     fetchPlanLimits(true).then((rows) => {
-      if (!cancelled && rows.length) setDynamicQuotas(buildQuotaMap(rows));
+      if (!cancelled && rows.length) {
+        setPlanRows(rows);
+        setDynamicQuotas(buildQuotaMap(rows));
+      }
     });
     return () => {
       cancelled = true;
@@ -394,6 +407,13 @@ export function DashboardView({
       dynamicQuotas[planTier]
     );
   }, [planTier, invoices.length, voiceCallsUsed, preDueVoiceCallsUsed, dynamicQuotas]);
+
+  const channelCapabilities = React.useMemo(() => {
+    return applyVoiceQuotaToCaps(
+      capabilitiesFromPlanRow(getPlanRow(planRows, planTier), planTier),
+      quota.isVoiceLimitReached,
+    );
+  }, [planRows, planTier, quota.isVoiceLimitReached]);
 
   // Toggle dark class
   useEffect(() => {
@@ -2088,6 +2108,12 @@ export function DashboardView({
 
   return (
     <div className="flex h-screen overflow-hidden bg-[#F8F9FD] dark:bg-[#07080D] text-zinc-900 dark:text-zinc-100 transition-colors duration-150 relative">
+      {/* Animated Mesh Drift background for dark mode */}
+      <div className="absolute inset-0 z-0 pointer-events-none overflow-hidden hidden dark:block" aria-hidden="true">
+        <MeshDriftShader className="opacity-40" />
+        <div className="absolute inset-0 bg-[#07080D]/55" />
+      </div>
+
       {/* Ambient gradient mesh that shows through the light-mode glass cards */}
       <div className="absolute inset-0 pointer-events-none overflow-hidden -z-0 dark:hidden">
         <div className="absolute -top-32 left-1/3 h-[360px] w-[600px] rounded-full bg-purple-500/[0.11] blur-3xl" />
@@ -2110,10 +2136,12 @@ export function DashboardView({
         onOpenPlanSettings={() => setIsPlanSettingsOpen(true)}
         onOpenChannelSetup={() => setIsChannelSetupOpen(true)}
         quota={quota}
+        channelTelemetry={channelTelemetry}
+        channelCapabilities={channelCapabilities}
       />
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
+      <div className="relative z-10 flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
         
         {/* Minimal Uncluttered Top Navbar with Live User Capsule & Landing Page switch */}
         <TopNavbar
@@ -2149,6 +2177,9 @@ export function DashboardView({
                 pendingOwnerItemsCount={focusItems.length}
                 invoices={invoices}
                 payments={verifiedPaymentsList}
+                planTier={planTier}
+                channelTelemetry={channelTelemetry}
+                channelCapabilities={channelCapabilities}
                 currency={accountCurrency}
                 onViewLedger={() => navigateToTab('ledger')}
                 onViewChannels={() => navigateToTab('forecast')}
@@ -2281,6 +2312,8 @@ export function DashboardView({
                 payments={verifiedPaymentsList}
                 channelTelemetry={channelTelemetry}
                 planTier={planTier}
+                channelCapabilities={channelCapabilities}
+                voiceLimitReached={quota.isVoiceLimitReached}
                 currency={accountCurrency}
                 onUpgradePrompt={() => handleUpgradePrompt('basic')}
                 onFilterByStage={() => {

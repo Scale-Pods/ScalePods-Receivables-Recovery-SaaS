@@ -62,7 +62,7 @@ function schemaErrorMessage(message) {
     /Call_PhNo/i.test(raw) &&
     /(does not exist|schema cache|Could not find|column)/i.test(raw)
   ) {
-    return 'The Credentials."Call_PhNo" column is missing. Run the supabase_schema.sql migration, then retry.';
+    return 'The Credentials."Call_PhNo" column is missing. Run the database schema migration, then retry.';
   }
   return raw;
 }
@@ -506,7 +506,7 @@ export async function saveCallPhoneNumbers(
 
   const singleNumber = formatCallPhoneNumber(incoming[0], countryISO) || incoming[0];
   const supabase = getCredentialsSupabaseClient(env);
-  if (!supabase) throw new Error('Supabase is not configured on the server.');
+  if (!supabase) throw new Error('The cloud database is not configured on the server.');
 
   const row = await findCredentialRow(supabase, { uid, email });
   if (!row) {

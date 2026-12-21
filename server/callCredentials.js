@@ -297,11 +297,12 @@ export async function describeCallCredentials(env, { uid, email } = {}) {
       keyHint = maskAiKey(decryptAiKey(storedKey, env));
     } catch {
       // The stored key cannot be read (for example the encryption secret
-      // changed), so treat the channel as disconnected and ask for it again.
+      // changed). Report that a key exists so the UI can ask to reconnect it.
       return {
         configured: false,
         keyHint: '',
         hasKey: false,
+        needsReconnect: true,
         voice: null,
         phoneNumber,
         phoneNumbers,

@@ -450,8 +450,9 @@ test('past and today due dates with pre-due steps need a start-today confirmatio
   );
 });
 
-test('start-today schedule drops pre-due steps and places the first touch on today', () => {
+test('start-today schedule drops pre-due steps and places the first touch on tomorrow', () => {
   const today = '2026-12-01';
+  const tomorrow = '2026-12-02';
   const schedule = buildStartTodaySchedule(preDueSequence, today);
 
   assert.equal(schedule.preDueSkipped, 2);
@@ -461,14 +462,14 @@ test('start-today schedule drops pre-due steps and places the first touch on tod
   );
   assert.deepEqual(
     schedule.scheduledSteps.map((step) => step.scheduled_date),
-    [today, '2026-12-04']
+    [tomorrow, '2026-12-05']
   );
-  assert.equal(schedule.startDate, today);
-  assert.equal(schedule.firstStep.scheduled_date, today);
-  assert.equal(schedule.rowDates.email_1_date, today);
-  assert.equal(schedule.rowDates.wa_1_date, '2026-12-04');
+  assert.equal(schedule.startDate, tomorrow);
+  assert.equal(schedule.firstStep.scheduled_date, tomorrow);
+  assert.equal(schedule.rowDates.email_1_date, tomorrow);
+  assert.equal(schedule.rowDates.wa_1_date, '2026-12-05');
   assert.ok(
-    Object.values(schedule.rowDates).every((date) => date >= today),
+    Object.values(schedule.rowDates).every((date) => date >= tomorrow),
     'no generated outreach date may be in the past'
   );
 
@@ -488,6 +489,7 @@ test('start-today schedule rejects a sequence without post-due steps', () => {
 
 test('start-today schedule also anchors post-due-only presets when switching sequences', () => {
   const today = '2026-12-01';
+  const tomorrow = '2026-12-02';
   const moderatePreset = [
     { id: 'standard-1', day: 1, stage: 'Friendly', channels: ['email'] },
     { id: 'standard-3', day: 3, stage: 'Friendly', channels: ['whatsapp'] },
@@ -495,10 +497,10 @@ test('start-today schedule also anchors post-due-only presets when switching seq
   ];
   const schedule = buildStartTodaySchedule(moderatePreset, today);
   assert.equal(schedule.preDueSkipped, 0);
-  assert.equal(schedule.startDate, today);
+  assert.equal(schedule.startDate, tomorrow);
   assert.deepEqual(
     schedule.scheduledSteps.map((step) => step.scheduled_date),
-    [today, '2026-12-03', '2026-12-05']
+    [tomorrow, '2026-12-04', '2026-12-06']
   );
 });
 

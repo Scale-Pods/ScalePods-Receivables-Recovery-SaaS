@@ -244,6 +244,7 @@ export async function approveInvoiceDraft(
     draftToken,
     edits,
     startFromToday: options.startFromToday === true,
+    startFromTomorrow: options.startFromToday === true,
     ...(Array.isArray(options.sequence) && options.sequence.length > 0
       ? { sequence: options.sequence }
       : {}),

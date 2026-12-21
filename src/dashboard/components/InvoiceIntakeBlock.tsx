@@ -370,7 +370,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   );
   const allowPreDueVoice = !quota?.isVoiceLimitReached && !quota?.isPreDueVoiceLimitReached;
 
-  // Real File Upload States & Ref — one queue powers both single and bulk intake.
+  // Real File Upload States & Ref â€” one queue powers both single and bulk intake.
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [batch, setBatch] = useState<BatchItem[]>([]);
   const batchRef = useRef<BatchItem[]>([]);
@@ -444,7 +444,12 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
 
     const riskScore = clampRiskScore(det.risk_score + candidate.riskServerAdjustment);
     const riskTier = getRiskTierFromScore(riskScore);
-    const recommendedSequence = recommendSequenceForRiskScore(riskScore);
+    const rawRecommended = recommendSequenceForRiskScore(riskScore);
+    const recommendedSequence = caps.types[rawRecommended]
+      ? rawRecommended
+      : caps.types.standard
+        ? 'standard'
+        : 'light';
     const riskReason =
       riskScore === det.risk_score
         ? det.risk_reason
@@ -478,9 +483,32 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
         prev.gstin !== updated.gstin ||
         prev.customerEmail !== updated.customerEmail ||
         prev.customerPhone !== updated.customerPhone;
+      const nextPreview = riskInputsChanged ? recomputePreviewRisk(updated) : updated;
+      // Keep the selection following the recommendation unless the user customized it.
+      if (
+        riskInputsChanged &&
+        !nextPreview.isSequenceCustomized &&
+        nextPreview.selectedSequenceType === prev.recommendedSequence &&
+        nextPreview.selectedSequenceType !== nextPreview.recommendedSequence
+      ) {
+        const nextRec = nextPreview.recommendedSequence;
+        const recSteps = filterStepsForCaps(
+          SEQUENCE_PRESETS.find((preset) => preset.id === nextRec)?.steps || SEQUENCE_PRESETS[0].steps,
+          caps
+        );
+        return {
+          ...item,
+          preview: {
+            ...nextPreview,
+            selectedSequenceType: nextRec,
+            customSteps: limitChannelCounts(recSteps.filter((step) => caps.channels[step.channel])),
+            preDueWeeks: 0,
+          },
+        };
+      }
       return {
         ...item,
-        preview: riskInputsChanged ? recomputePreviewRisk(updated) : updated,
+        preview: nextPreview,
       };
     });
     commitBatch(next);
@@ -551,7 +579,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     extractionGateRef.current = null;
   };
 
-  // Due-date calendar (UI only — still writes to scannedResult.dueDate)
+  // Due-date calendar (UI only â€” still writes to scannedResult.dueDate)
   const dueDatePickerRef = useRef<HTMLDivElement>(null);
   const dueDateTriggerRef = useRef<HTMLButtonElement>(null);
   const dueDateCalendarRef = useRef<HTMLDivElement>(null);
@@ -740,7 +768,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     }
 
     if (rejectedReasons.length) {
-      setUploadError(`Cannot upload ${rejectedReasons.join(' · ')}`);
+      setUploadError(`Cannot upload ${rejectedReasons.join(' Â· ')}`);
     } else {
       setUploadError(null);
     }
@@ -877,7 +905,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       customerEmail: preview.customerEmail || '',
       customerPhone: preview.customerPhone || '',
       amount: preview.amount ?? 0,
-      currency: getCurrencySymbol(preview.currency, '₹'),
+      currency: getCurrencySymbol(preview.currency, 'â‚¹'),
       ...(preview.originalAmount !== undefined && preview.originalAmount !== null
         ? {
             originalAmount: Number(preview.originalAmount),
@@ -1054,7 +1082,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
           : 'early';
 
     const accountCurrency = getCurrencyCode(currentUser?.currency, 'INR');
-    const accountCurrencySymbol = getCurrencySymbol(accountCurrency, '₹');
+    const accountCurrencySymbol = getCurrencySymbol(accountCurrency, 'â‚¹');
 
     const clientDetRisk = computeDeterministicRisk({
       due_date: extracted.due_date,
@@ -1107,19 +1135,17 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
         ? 'standard'
         : 'light';
 
-    const selectedSequenceType: SequenceType = finalizedSequenceType || initialRecommendedType;
-    const initialSourceSteps =
-      finalizedSequence.length > 0
-        ? stepsFromSequence(finalizedSequence)
-        : filterStepsForCaps(
-            SEQUENCE_PRESETS.find((preset) => preset.id === initialRecommendedType)?.steps ||
-              SEQUENCE_PRESETS[0].steps,
-            caps
-          );
+    // Preselect the risk-score recommendation by default (user can still switch).
+    const selectedSequenceType: SequenceType = initialRecommendedType;
+    const initialSourceSteps = filterStepsForCaps(
+      SEQUENCE_PRESETS.find((preset) => preset.id === initialRecommendedType)?.steps ||
+        SEQUENCE_PRESETS[0].steps,
+      caps
+    );
     const customSteps = limitChannelCounts(
       initialSourceSteps.filter((step) => caps.channels[step.channel])
     );
-    const preDueWeeks = finalizedSequence.length > 0 ? preDueWeeksFromSequence(finalizedSequence) : 0;
+    const preDueWeeks = 0;
 
     return {
       invoiceNumber: extracted.bill_no,
@@ -1156,7 +1182,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
       customSteps,
       preDueWeeks,
       isSequenceCustomized: false,
-      isCustomizingSequence: selectedSequenceType === 'custom' && caps.custom,
+      isCustomizingSequence: false,
       isDuplicate: Boolean(result.duplicate),
       confidenceScore: 96,
       isAiExtracted: true,
@@ -1169,7 +1195,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   };
 
   // Extract every selected file into its own review card. Nothing is approved
-  // here — each invoice stays editable until the user approves it.
+  // here â€” each invoice stays editable until the user approves it.
   const handleProcessUpload = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
 
@@ -1287,11 +1313,11 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
     if (failureCount > 0) {
       setUploadError(
         failureCount === 1
-          ? `Extraction failed — ${failureDetails[0]}`
-          : `${failureCount} files failed extraction: ${failureDetails.slice(0, 2).join(' · ')}${failureCount > 2 ? ` (+${failureCount - 2} more)` : ''}`
+          ? `Extraction failed â€” ${failureDetails[0]}`
+          : `${failureCount} files failed extraction: ${failureDetails.slice(0, 2).join(' Â· ')}${failureCount > 2 ? ` (+${failureCount - 2} more)` : ''}`
       );
     } else if (duplicateCount) {
-      setUploadError(`${duplicateCount} invoice(s) look like duplicates — review them before approving.`);
+      setUploadError(`${duplicateCount} invoice(s) look like duplicates â€” review them before approving.`);
     }
 
     await stopExtractionAnimation();
@@ -1521,7 +1547,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
 
   // Manual Form States
   const accountCurrency = getCurrencyCode(currentUser?.currency, 'INR');
-  const accountCurrencySymbol = getCurrencySymbol(accountCurrency, '₹');
+  const accountCurrencySymbol = getCurrencySymbol(accountCurrency, 'â‚¹');
   const PHONE_COUNTRY_CODES = [
     { code: '+91', label: 'India (+91)' },
     { code: '+1', label: 'US/Canada (+1)' },
@@ -1810,12 +1836,12 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
             </div>
             <div className="min-w-0">
               <div className="text-xs font-semibold text-zinc-900 dark:text-white truncate">
-                {batch.length > 1 ? `${batch.length} invoices · ${uploadedFileName}` : (uploadedFileName || 'Uploaded invoice')}
+                {batch.length > 1 ? `${batch.length} invoices Â· ${uploadedFileName}` : (uploadedFileName || 'Uploaded invoice')}
               </div>
               <div className="text-[10px] text-zinc-500 dark:text-zinc-400 font-mono truncate">
-                {uploadedFileSize} • {isScanning
+                {uploadedFileSize} â€¢ {isScanning
                   ? pendingCount > 0
-                    ? `AI extraction · ${readyCount}/${batch.length} ready`
+                    ? `AI extraction Â· ${readyCount}/${batch.length} ready`
                     : 'AI extraction in progress'
                   : activeItem?.status === 'error'
                     ? 'Extraction failed'
@@ -1910,7 +1936,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
 
   const auditStageLabel = (stage: AuditStage) => {
     switch (stage) {
-      case 'uploading': return 'Upload received · reading file';
+      case 'uploading': return 'Upload received Â· reading file';
       case 'parsing': return 'Parsing invoice fields';
       case 'parsed': return 'Invoice parsed';
       case 'updating': return 'Adding invoice & generating dates';
@@ -1927,10 +1953,10 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
         <span className={`intake-audit-dot ${isComplete ? 'is-complete' : ''}`} />
         <div className="min-w-0">
           <div className="intake-audit-title">
-            AUDIT · {auditActivity.invoiceLabel}
+            AUDIT Â· {auditActivity.invoiceLabel}
           </div>
           <div className="intake-audit-detail">
-            {auditActivity.fileName} · {auditStageLabel(auditActivity.stage)}
+            {auditActivity.fileName} Â· {auditStageLabel(auditActivity.stage)}
           </div>
         </div>
       </div>
@@ -1945,7 +1971,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
           <span className="intake-title-icon"><FileText className="w-4 h-4" /></span>
           <div className="min-w-0">
             <h2 className="text-sm font-bold text-zinc-900 dark:text-white tracking-tight leading-none">Invoice Intake</h2>
-            <p className="text-[10px] text-zinc-500 dark:text-zinc-400 mt-1 font-mono uppercase tracking-wider">Extract · Verify · Approve</p>
+            <p className="text-[10px] text-zinc-500 dark:text-zinc-400 mt-1 font-mono uppercase tracking-wider">Extract Â· Verify Â· Approve</p>
           </div>
         </div>
 
@@ -1966,14 +1992,14 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
             )}
             <span className="font-semibold text-zinc-700 dark:text-zinc-200">Quota</span>
             <span className="font-mono tabular-nums font-bold text-zinc-900 dark:text-white">
-              {quota.invoicesUsed}/{quota.isCustom ? '∞' : quota.invoiceLimit}
+              {quota.invoicesUsed}/{quota.isCustom ? 'âˆž' : quota.invoiceLimit}
             </span>
             <span className="text-zinc-500 dark:text-zinc-400 hidden xl:inline">
               {quota.isCustom
                 ? 'Unlimited'
                 : quota.isInvoiceLimitReached
                 ? 'Limit reached'
-                : `${quota.invoicePercent}% · ${quota.invoicesRemaining} left`}
+                : `${quota.invoicePercent}% Â· ${quota.invoicesRemaining} left`}
             </span>
 
             {quota.isInvoiceLimitReached && onUpgradePrompt && (
@@ -1988,7 +2014,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
           </div>
         )}
 
-        {/* Mode switcher — handlers and labels preserved */}
+        {/* Mode switcher â€” handlers and labels preserved */}
         <div className="intake-mode-switch">
           <button
             onClick={() => setActiveTab('smart_upload')}
@@ -2097,7 +2123,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
 
                     <p className="mt-3 flex items-center justify-center gap-1.5 text-[10px] text-zinc-400 dark:text-zinc-500">
                       <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-                      Encrypted with AES-256 · only used for this account
+                      Encrypted with AES-256 Â· only used for this account
                     </p>
                   </div>
                 </div>
@@ -2149,7 +2175,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                         Drop invoice files or <span className="underline font-bold text-purple-600 dark:text-purple-400">browse files</span>
                       </div>
                       <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
-                        Select one or many files · PDF, PNG, JPG, JPEG, WEBP, CSV and TXT · Large files are compressed in your browser
+                        Select one or many files Â· PDF, PNG, JPG, JPEG, WEBP, CSV and TXT Â· Large files are compressed in your browser
                       </div>
                     </div>
                   ) : (
@@ -2163,7 +2189,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                             {batch.length === 1 ? uploadedFileName : `${batch.length} invoices selected`}
                           </div>
                           <div className="text-[10px] text-zinc-500 dark:text-zinc-400 font-mono">
-                            {batch.length === 1 ? uploadedFileSize : batchSizeLabel} • Ready for extraction
+                            {batch.length === 1 ? uploadedFileSize : batchSizeLabel} â€¢ Ready for extraction
                           </div>
                         </div>
                       </div>
@@ -2225,7 +2251,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                     </div>
                     {isScanning && readyCount > 0 ? (
                       <span className="intake-output-badge">
-                        {readyCount}/{batch.length} ready · extracting {pendingCount}
+                        {readyCount}/{batch.length} ready Â· extracting {pendingCount}
                       </span>
                     ) : auditActivity ? (
                       renderAuditActivity()
@@ -2241,8 +2267,8 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                       <div className="duplicate-alert-content">
                         <div className="duplicate-alert-title">
                           {scannedResult.gstin?.trim()
-                            ? 'Duplicate Invoice Detected — Fix Invoice # or GSTIN, or approve to review in Approvals'
-                            : 'Duplicate Invoice # Detected — Update Invoice #, or approve to review in Approvals'}
+                            ? 'Duplicate Invoice Detected â€” Fix Invoice # or GSTIN, or approve to review in Approvals'
+                            : 'Duplicate Invoice # Detected â€” Update Invoice #, or approve to review in Approvals'}
                         </div>
                         {uploadError && <div className="duplicate-detail">{uploadError}</div>}
                       </div>
@@ -2349,14 +2375,14 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                         }>
                           {scannedResult.isAiExtracted
                             ? 'Invoice Details Ready'
-                            : 'Extracted Preview — Not Saved Yet'}
+                            : 'Extracted Preview â€” Not Saved Yet'}
                         </span>
                       </div>
                       <span className="text-[10px] font-mono font-bold text-zinc-500">EDITABLE</span>
                     </div>
 
                     <p className="intake-hint">
-                      Preview only — nothing is saved until approval. Pre-due reminders appear before the due date; the rest follow your saved sequence from the day after.
+                      Preview only â€” nothing is saved until approval. Pre-due reminders appear before the due date; the rest follow your saved sequence from the day after.
                     </p>
 
                     {scannedResult.originalCurrencyCode && scannedResult.originalAmount !== null && scannedResult.originalAmount !== undefined && (
@@ -2367,7 +2393,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                             {scannedResult.originalCurrency || scannedResult.originalCurrencyCode}
                             {Number(scannedResult.originalAmount).toLocaleString('en-US', { maximumFractionDigits: 2 })} ({scannedResult.originalCurrencyCode})
                           </strong>{' '}
-                          →{' '}
+                          â†’{' '}
                           <strong>
                             {scannedResult.currency}
                             {Number(scannedResult.amount ?? 0).toLocaleString('en-US', { maximumFractionDigits: 2 })} ({scannedResult.currencyCode})
@@ -2584,7 +2610,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                         onChange: (e) => setScannedResult({ ...scannedResult, amount: e.target.value ? Number(e.target.value) : null }),
                         type: 'number',
                         mono: true,
-                        prefix: getCurrencySymbol(scannedResult.currency, '₹'),
+                        prefix: getCurrencySymbol(scannedResult.currency, 'â‚¹'),
                       })}
                       <div
                         ref={dueDatePickerRef}
@@ -2745,7 +2771,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                                     ? 'text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/25'
                                     : 'text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-500/10 border-rose-200 dark:border-rose-500/25'
                               }`}>
-                                {scannedResult.riskScore}/100 · {scannedResult.riskTier === 'reliable' ? 'Reliable' : scannedResult.riskTier === 'watch' ? 'Watch' : 'High Risk'}
+                                {scannedResult.riskScore}/100 Â· {scannedResult.riskTier === 'reliable' ? 'Reliable' : scannedResult.riskTier === 'watch' ? 'Watch' : 'High Risk'}
                               </span>
                             </div>
                           </div>
@@ -2781,7 +2807,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                             <div>
                               <span className="intake-field-label">Recovery Sequence</span>
                               <p className="text-[10px] text-zinc-500 dark:text-zinc-400 mt-0.5">
-                                Choose Light, Moderate, Extreme, or your finalized sequence — customize steps for this upload anytime.
+                                Choose Light, Moderate, Extreme, or your finalized sequence â€” customize steps for this upload anytime.
                               </p>
                             </div>
                             <button
@@ -2833,7 +2859,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                                   </div>
 
                                   <div className="text-[10px] font-mono text-zinc-500 dark:text-zinc-400">
-                                    {presetCount} touches · 30d
+                                    {presetCount} touches Â· 30d
                                   </div>
 
                                   <div className="flex flex-wrap gap-1 mt-0.5">
@@ -2893,7 +2919,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                                   </div>
 
                                   <div className="text-[10px] font-mono text-zinc-500 dark:text-zinc-400">
-                                    {activeCount} touches · {scannedResult.isSequenceCustomized ? 'Modified' : hasFinalizedCustom ? 'Saved in Studio' : 'Edit steps'}
+                                    {activeCount} touches Â· {scannedResult.isSequenceCustomized ? 'Modified' : hasFinalizedCustom ? 'Saved in Studio' : 'Edit steps'}
                                   </div>
 
                                   <div className="flex flex-wrap gap-1 mt-0.5">
@@ -3017,7 +3043,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                                   </div>
                                 ) : (
                                   <p className="text-[10px] text-center text-zinc-500 dark:text-zinc-400 py-2">
-                                    No post-due steps yet — click &ldquo;Add step&rdquo; above.
+                                    No post-due steps yet â€” click &ldquo;Add step&rdquo; above.
                                   </p>
                                 )}
                               </div>
@@ -3094,11 +3120,11 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                             <span>Channel-wise Recovery Schedule</span>
                           </div>
                           <div className="intake-schedule-meta">
-                            Due {formatDueDate(scannedResult?.dueDate ?? null)} · First touch{' '}
+                            Due {formatDueDate(scannedResult?.dueDate ?? null)} Â· First touch{' '}
                             {recoverySchedule?.firstStep
                               ? formatScheduleDate(recoverySchedule.firstStep.scheduled_date)
-                              : '—'}{' '}
-                            · {recoverySchedule?.steps.length || 0} steps
+                              : 'â€”'}{' '}
+                            Â· {recoverySchedule?.steps.length || 0} steps
                           </div>
                         </div>
                         <span className="intake-schedule-source">
@@ -3108,7 +3134,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                               ? 'Finalized custom'
                               : `${SEQUENCE_PRESET_SHORT_LABELS[scannedResult?.selectedSequenceType || 'light']}${
                                   scannedResult?.finalizedSequenceType === scannedResult?.selectedSequenceType
-                                    ? ' · Finalized'
+                                    ? ' Â· Finalized'
                                     : ''
                                 }`}
                         </span>
@@ -3117,7 +3143,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                       {scannedResult?.startFromToday === true && dueIsTodayOrPast(scannedResult?.dueDate) ? (
                         <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-purple-300/60 bg-purple-50/70 px-2.5 py-1.5 dark:border-purple-500/30 dark:bg-purple-500/10">
                           <span className="text-[10px] font-semibold text-purple-800 dark:text-purple-200">
-                            Starting from today · applies to any sequence
+                            Starting from tomorrow — applies to any sequence
                           </span>
                           <button
                             type="button"
@@ -3136,8 +3162,8 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                                 Due date is today or already past
                               </p>
                               <p className="mt-0.5 text-[10px] leading-relaxed text-amber-700 dark:text-amber-300/80">
-                                This sequence includes pre-due reminders that would fall in the past.
-                                Start from today to skip them and make the first post-due touch today.
+                                This sequence would schedule one or more touches in the past.
+                                Start from tomorrow to anchor the first remaining touch to tomorrow.
                               </p>
                             </div>
                           </div>
@@ -3147,7 +3173,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                               onClick={() => setDueDateDecision(true)}
                               className="rounded-md bg-amber-600 px-2 py-1 text-[10px] font-bold text-white transition-opacity hover:opacity-90 cursor-pointer"
                             >
-                              Start from today
+                              Start from tomorrow
                             </button>
                             <button
                               type="button"
@@ -3168,7 +3194,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                             onClick={() => setDueDateDecision(true)}
                             className="shrink-0 text-[10px] font-bold text-amber-700 underline hover:opacity-80 dark:text-amber-300 cursor-pointer"
                           >
-                            Start from today
+                            Start from tomorrow
                           </button>
                         </div>
                       ) : null}
@@ -3274,8 +3300,8 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
               <div className="duplicate-alert-content">
                 <div className="duplicate-alert-title">
                   {manualGstin.trim()
-                    ? 'Duplicate Invoice Detected — Fix Invoice # or GSTIN, or add to review in Approvals'
-                    : 'Duplicate Invoice # Detected — Update Invoice #, or add to review in Approvals'}
+                    ? 'Duplicate Invoice Detected â€” Fix Invoice # or GSTIN, or add to review in Approvals'
+                    : 'Duplicate Invoice # Detected â€” Update Invoice #, or add to review in Approvals'}
                 </div>
                 <div className="duplicate-detail">
                   Matches existing invoice {manualDuplicateMatch?.invoiceNumber}
@@ -3541,7 +3567,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                                 : 'border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:border-purple-400'
                             }`}
                           >
-                            {preset.shortLabel}{isRec ? ' ★' : ''}
+                            {preset.shortLabel}{isRec ? ' â˜…' : ''}
                           </button>
                         );
                       })}
@@ -3573,6 +3599,14 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
   const dueDateModalSequence = pendingDueDateApproval
     ? resolvePreviewSequenceSteps(pendingDueDateApproval.preview, caps, planTier, allowPreDueVoice)
     : (storedCadence?.sequence || defaultRecoverySequence);
+  const dueDateModalHasPreDue = dueDateModalSequence.some(
+    (step: any) => Number(step?.day) < 0
+  );
+  const dueDateModalFirstPreDue = Math.min(
+    ...dueDateModalSequence
+      .map((step: any) => Number(step?.day))
+      .filter((day: number) => Number.isFinite(day) && day < 0)
+  );
 
   return (
     <>
@@ -3589,18 +3623,19 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                   Due date is today or already past
                 </h3>
                 <p className="mt-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-                  The saved sequence has{' '}
-                  {formatRecoveryStepBadge(
-                    Math.min(
-                      ...dueDateModalSequence
-                        .map((step: any) => Number(step?.day))
-                        .filter((day: number) => Number.isFinite(day) && day < 0)
-                    )
-                  )}{' '}
-                  outreach. Those dates are in the past for this invoice.
+                  {dueDateModalHasPreDue ? (
+                    <>
+                      The saved sequence has {formatRecoveryStepBadge(dueDateModalFirstPreDue)} outreach.
+                      Those dates are in the past for this invoice.
+                    </>
+                  ) : (
+                    <>This due date has already passed, so the normal schedule would place outreach in the past.</>
+                  )}
                 </p>
                 <p className="mt-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-                  Would you like to skip the pre-due outreach and start the first post-due touch today?
+                  {dueDateModalHasPreDue
+                    ? 'Would you like to skip the pre-due outreach and start the first post-due touch tomorrow?'
+                    : 'Would you like to start the first outreach touch tomorrow instead?'}
                 </p>
               </div>
             </div>
@@ -3624,7 +3659,7 @@ export const InvoiceIntakeBlock: React.FC<InvoiceIntakeBlockProps> = ({
                 onClick={() => void resolveDueDateApproval(true)}
                 className="rounded-lg bg-gradient-to-r from-purple-600 to-indigo-600 px-3 py-2 text-xs font-bold text-white shadow-md shadow-purple-600/25 hover:opacity-95"
               >
-                Start from today
+                Start from tomorrow
               </button>
             </div>
           </div>

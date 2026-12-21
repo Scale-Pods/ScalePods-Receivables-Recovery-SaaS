@@ -749,22 +749,30 @@ export function dueIsTodayOrPast(dueDate, today = todayInKolkata()) {
 }
 
 export function needsStartTodayConfirmation(dueDate, sequence, today = todayInKolkata()) {
-  return dueIsTodayOrPast(dueDate, today) && hasPreDueSteps(sequence);
+  if (!dueIsTodayOrPast(dueDate, today)) return false;
+  if (hasPreDueSteps(sequence)) return true;
+
+  const steps = normalizeSequence(sequence);
+  const startDate = getScheduleStartDate({ dueDate });
+  const first = steps[0] ? addDaysToDate(startDate, steps[0].day - 1) : null;
+  const reference = normalizeDate(today) || todayInKolkata();
+  return Boolean(first && first < reference);
 }
 
 /**
  * For an already-past/today due date, discard the pre-due touches and anchor
- * the first remaining step on today. Later steps keep their original gaps; the
+ * the first remaining step on tomorrow. Later steps keep their original gaps; the
  * saved account-wide sequence is never changed.
  */
 export function buildStartTodaySchedule(sequence, today = todayInKolkata()) {
   const allSteps = normalizeSequence(sequence);
   const steps = allSteps.filter((step) => step.day > 0);
   if (!steps.length) {
-    throw new Error('The selected sequence has no post-due outreach steps to start today.');
+    throw new Error('The selected sequence has no post-due outreach steps to start tomorrow.');
   }
   const firstDay = Math.min(...steps.map((step) => step.day));
-  const startDate = addDaysToDate(today, -(firstDay - 1));
+  const anchorDate = addDaysToDate(today, 1);
+  const startDate = addDaysToDate(anchorDate, -(firstDay - 1));
   return {
     ...generateSchedule(steps, startDate),
     startDate,
@@ -1268,6 +1276,14 @@ async function handleExtract(req, res, env) {
   }
 
   draft.aiRiskDelta = risk.ai_delta ?? 0;
+  draft.risk = {
+    risk_score: risk.risk_score,
+    risk_tier: risk.risk_tier,
+    recommended_sequence: risk.recommended_sequence,
+    risk_reason: risk.risk_reason,
+    ai_delta: risk.ai_delta ?? 0,
+    baseline_score: risk.baseline_score ?? risk.risk_score,
+  };
 
   const previewStartDate = getScheduleStartDate({
     dueDate: extracted.due_date,
@@ -1340,12 +1356,13 @@ async function handleApprove(req, res, env) {
   let schedule = generateSchedule(sequenceInfo.sequence, startDate);
   let preDueSkipped = 0;
 
-  // The approval option is per invoice. When the user chooses to start from today
+  // The approval option is per invoice. When the user chooses to start from tomorrow
   // on a due-today/past invoice, regenerate the dates so any pre-due touches are
-  // skipped and the first post-due touch lands on today — even if they switched
+  // skipped and the first post-due touch lands on tomorrow - even if they switched
   // sequences during upload review.
+  const startTomorrow = body.startFromTomorrow === true || body.startFromToday === true;
   if (
-    body.startFromToday === true &&
+    startTomorrow &&
     dueIsTodayOrPast(extracted.due_date) &&
     sequenceInfo.sequence.some((step) => step.day > 0)
   ) {
@@ -1360,6 +1377,17 @@ async function handleApprove(req, res, env) {
     asText(baseExtracted.summary) === asText(extracted.summary) &&
     asText(baseExtracted.dispute) === asText(extracted.dispute) &&
     asText(baseExtracted.sentiment) === asText(extracted.sentiment);
+  const riskInputsUnchanged =
+    qualitativeUnchanged &&
+    asText(baseExtracted.gstin) === asText(extracted.gstin) &&
+    asText(baseExtracted.email) === asText(extracted.email) &&
+    asText(baseExtracted.phone) === asText(extracted.phone) &&
+    asText(baseExtracted.customer_email) === asText(extracted.customer_email) &&
+    Number(baseExtracted.overdue_amount ?? 0) === Number(extracted.overdue_amount ?? 0) &&
+    asText(baseExtracted.currency) === asText(extracted.currency) &&
+    asText(baseExtracted.currency_code) === asText(extracted.currency_code) &&
+    asText(baseExtracted.due_date) === asText(extracted.due_date) &&
+    asText(baseExtracted.transaction_date) === asText(extracted.transaction_date);
   let aiConfig = null;
   try {
     // Risk scoring uses the client's key when available; otherwise the
@@ -1372,13 +1400,24 @@ async function handleApprove(req, res, env) {
   } catch (error) {
     console.warn('Saved AI credentials unavailable for risk scoring:', error.message);
   }
-  const risk = await calculateRisk(
-    supabase,
-    extracted,
-    qualitativeUnchanged && draft.aiRiskDelta !== undefined
-      ? { reuseAiDelta: draft.aiRiskDelta, aiConfig }
-      : { aiConfig }
-  );
+  const risk =
+    riskInputsUnchanged && draft.risk && draft.risk.risk_score !== undefined
+      ? {
+          risk_score: clampRiskScore(draft.risk.risk_score),
+          risk_tier: draft.risk.risk_tier || getRiskTierFromScore(draft.risk.risk_score),
+          recommended_sequence:
+            draft.risk.recommended_sequence || recommendSequenceForRiskScore(draft.risk.risk_score),
+          risk_reason: draft.risk.risk_reason || null,
+          ai_delta: Number(draft.risk.ai_delta ?? draft.aiRiskDelta ?? 0),
+          baseline_score: draft.risk.baseline_score ?? clampRiskScore(draft.risk.risk_score),
+        }
+      : await calculateRisk(
+          supabase,
+          extracted,
+          qualitativeUnchanged && draft.aiRiskDelta !== undefined
+            ? { reuseAiDelta: draft.aiRiskDelta, aiConfig }
+            : { aiConfig }
+        );
   const row = buildRecoveryRow({
     extracted,
     context: draft.context,

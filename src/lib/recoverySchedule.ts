@@ -175,20 +175,29 @@ export function dueIsTodayOrPast(dueDate?: unknown, today: string = todayInKolka
 }
 
 /**
- * True when an invoice is uploaded on/after its due date but the saved sequence
- * still contains reminders that were meant to happen before it.
+ * True when an invoice is uploaded on/after its due date and the normal schedule
+ * would place reminders in the past (either explicit pre-due steps, or post-due
+ * steps that have already elapsed because the due date passed long ago).
  */
 export function needsStartTodayConfirmation(
   dueDate?: unknown,
   sequence?: unknown,
   today: string = todayInKolkata()
 ): boolean {
-  return dueIsTodayOrPast(dueDate, today) && hasPreDueSteps(sequence);
+  if (!dueIsTodayOrPast(dueDate, today)) return false;
+  if (hasPreDueSteps(sequence)) return true;
+
+  const preview = buildRecoverySchedulePreview(sequence, dueDate, undefined, { today });
+  const first = preview.firstStep?.scheduled_date;
+  const reference = normalizeDate(today) || todayInKolkata();
+  return Boolean(first && first < reference);
 }
 
 export interface RecoveryScheduleOptions {
-  /** Skip pre-due steps and anchor the first post-due step on today. */
+  /** Skip pre-due/past steps and anchor the first post-due step on tomorrow. */
   startFromToday?: boolean;
+  /** Alias for startFromToday (anchors first post-due step on tomorrow). */
+  startFromTomorrow?: boolean;
   /** Injectable for deterministic previews/tests. Defaults to Kolkata today. */
   today?: string;
 }
@@ -202,13 +211,15 @@ export function buildRecoverySchedulePreview(
   let steps = normalizeRecoverySequence(sequence);
   let startDate = getRecoveryStartDate(dueDate, cycleStartedDate);
 
-  if (options.startFromToday) {
+  const shouldStartTomorrow = options.startFromTomorrow === true || options.startFromToday === true;
+  if (shouldStartTomorrow) {
     const today = normalizeDate(options.today) || todayInKolkata();
+    const anchorDate = addDays(today, 1);
     steps = steps.filter((step) => step.day > 0);
     const firstDay = steps.length > 0 ? Math.min(...steps.map((step) => step.day)) : null;
-    // Anchor so the earliest post-due step lands on today; later steps keep
+    // Anchor so the earliest post-due step lands on tomorrow; later steps keep
     // the exact gaps configured in the saved sequence.
-    if (firstDay !== null) startDate = addDays(today, -(firstDay - 1));
+    if (firstDay !== null) startDate = addDays(anchorDate, -(firstDay - 1));
   }
 
   const scheduledSteps = steps.map((step) => ({

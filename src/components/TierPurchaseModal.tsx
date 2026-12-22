@@ -11,6 +11,8 @@ import {
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import VitraPricing, { type VitraBilling, type VitraPlan } from '@/components/ui/vitra-glass-pricing';
+import { convertCurrencyAmount, fetchLiveExchangeRates } from '../lib/fxRates';
+import { CURRENCY_OPTIONS, getCurrencySymbol } from '../lib/currency';
 import { UserAccount, PlanTierType } from '../types/auth';
 import { initiateRazorpayPayment } from '../lib/razorpay';
 import {
@@ -26,17 +28,31 @@ import {
 function toUpgradeVitraPlan(
   plan: PlanEntitlement,
   currentTier: PlanTierType,
-  selectedTierId: PlanTierType
+  selectedTierId: PlanTierType,
+  displayCurrency: string,
+  rates: Record<string, number>
 ): VitraPlan {
   const isCurrent = currentTier === plan.id;
   const isSelected = selectedTierId === plan.id;
   const isFree = plan.id === 'free' || (plan.monthlyPrice === 0 && plan.annualPrice === 0 && !plan.isCustomPrice);
   const isTest = plan.id === 'basic' && plan.monthlyPrice === 1 && plan.annualPrice === 1;
+  const symbol = getCurrencySymbol(displayCurrency, displayCurrency);
+
+  const convert = (amountInINR: number) => {
+    if (displayCurrency === 'INR') return amountInINR;
+    const converted = convertCurrencyAmount(amountInINR, 'INR', displayCurrency, rates);
+    return converted.converted ? converted.amount : amountInINR;
+  };
 
   let note: string | undefined;
   if (isFree) note = 'Free forever — No credit card';
-  else if (isTest) note = 'Test payment plan — ₹1 charge';
-  else if (plan.isCustomPrice) {
+  else if (isTest) {
+    const testAmount = convert(plan.monthlyPrice);
+    const formatted = Number.isInteger(testAmount)
+      ? testAmount.toLocaleString('en-IN')
+      : testAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    note = `Test payment plan — ${symbol}${formatted} charge`;
+  } else if (plan.isCustomPrice) {
     note = plan.priceLabel === 'Custom' ? 'Tailored volume & custom SLA' : 'Contact sales for pricing';
   }
 
@@ -49,8 +65,8 @@ function toUpgradeVitraPlan(
   return {
     id: plan.id,
     name: plan.name,
-    monthly: plan.isCustomPrice ? 0 : plan.monthlyPrice,
-    yearly: plan.isCustomPrice ? 0 : plan.annualPrice,
+    monthly: plan.isCustomPrice ? 0 : convert(plan.monthlyPrice),
+    yearly: plan.isCustomPrice ? 0 : convert(plan.annualPrice),
     features: [
       `Volume: ${plan.invoiceQuota}`,
       `Channels: ${plan.channels}`,
@@ -92,6 +108,10 @@ export const TierPurchaseModal: React.FC<TierPurchaseModalProps> = ({
   // Plan rows are loaded from /api/plan-limits (server-only read of Price).
   const [entitlements, setEntitlements] = useState<PlanEntitlement[] | null>(null);
   const [pricingError, setPricingError] = useState(false);
+  const [displayCurrency, setDisplayCurrency] = useState('INR');
+  const [rates, setRates] = useState<Record<string, number>>({
+    USD: 1, INR: 85, EUR: 0.92, GBP: 0.79, AED: 3.67, SGD: 1.34, AUD: 1.53,
+  });
 
   // Selected plan to switch to / pay for
   const [selectedTierId, setSelectedTierId] = useState<PlanTierType>('growth');
@@ -130,6 +150,16 @@ export const TierPurchaseModal: React.FC<TierPurchaseModalProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    fetchLiveExchangeRates().then((snapshot) => {
+      if (!cancelled && snapshot?.rates) setRates(snapshot.rates);
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Sync state when modal opens
   useEffect(() => {
     if (plan?.id) {
@@ -151,8 +181,22 @@ export const TierPurchaseModal: React.FC<TierPurchaseModalProps> = ({
   }, [isOpen, plan, isAnnual, currentTier]);
 
   const vitraPlans = useMemo(
-    () => (entitlements ?? []).map((p) => toUpgradeVitraPlan(p, currentTier, selectedTierId)),
-    [entitlements, currentTier, selectedTierId]
+    () => (entitlements ?? []).map((p) => toUpgradeVitraPlan(p, currentTier, selectedTierId, displayCurrency, rates)),
+    [entitlements, currentTier, selectedTierId, displayCurrency, rates]
+  );
+
+  const displayCurrencySymbol = getCurrencySymbol(displayCurrency, displayCurrency);
+  const formatDisplayPrice = useCallback(
+    (value: number) => {
+      if (Number.isInteger(value)) {
+        return value.toLocaleString(displayCurrency === 'INR' ? 'en-IN' : 'en-US');
+      }
+      return value.toLocaleString(displayCurrency === 'INR' ? 'en-IN' : 'en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      });
+    },
+    [displayCurrency]
   );
 
   const handleVitraSelect = useCallback((vitraPlan: VitraPlan) => {
@@ -420,6 +464,28 @@ export const TierPurchaseModal: React.FC<TierPurchaseModalProps> = ({
           <p className="text-xs sm:text-sm text-white/75 max-w-2xl">
             Compare live tier entitlements, toggle monthly or annual billing, and complete checkout seamlessly via Razorpay.
           </p>
+          <div className="pt-1 flex items-center gap-2 text-xs text-white/75">
+            <label htmlFor="upgrade-currency" className="text-white/70">Currency</label>
+            <select
+              id="upgrade-currency"
+              value={displayCurrency}
+              onChange={(e) => setDisplayCurrency(e.target.value)}
+              className="rounded-lg border border-white/20 bg-black/30 px-2.5 py-1.5 text-xs text-white backdrop-blur-sm outline-none focus:border-white/40 cursor-pointer"
+            >
+              {(['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'AUD'] as const).map((code) => {
+                const option = CURRENCY_OPTIONS.find((c) => c.code === code);
+                const label = option ? `${code} (${option.symbol})` : code;
+                return (
+                  <option key={code} value={code} className="text-black">
+                    {label}
+                  </option>
+                );
+              })}
+            </select>
+            {displayCurrency !== 'INR' && (
+              <span className="text-white/55">Approx. conversion · charged in INR</span>
+            )}
+          </div>
         </div>
 
         <button
@@ -540,12 +606,13 @@ export const TierPurchaseModal: React.FC<TierPurchaseModalProps> = ({
           yearly={billingAnnual}
           selectedId={selectedTierId}
           selectOnCardClick={true}
-          currency="₹"
+          currency={displayCurrencySymbol}
           ctaLabel="Select Plan"
           tilt={11}
           water={true}
           onSelect={handleVitraSelect}
           onBillingChange={handleVitraBillingChange}
+          formatPrice={formatDisplayPrice}
           header={upgradeHeader}
           footer={upgradeCheckoutFooter}
         />

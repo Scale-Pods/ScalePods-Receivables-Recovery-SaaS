@@ -5,11 +5,10 @@
  * auditioning never persists anything: the key and the chosen voice are only
  * written at finalize time (see callCredentials.js).
  *
- * Only standard TTS voices are loaded (`/v1/voices`) because the n8n call-agent
- * flow uses standard agents; speech-to-speech voices are incompatible there.
- * Some responses include a `recording` sample URL, so it is passed through as
- * `previewUrl` when present. When no sample exists the UI falls back to an
- * approximate browser speech preview.
+ * Voices are loaded from `/v1/voices/s2s` so the dashboard previews and selects
+ * the real speech-to-speech voices used by DialNexa. Sample/recording URLs from
+ * the response are passed through as `previewUrl` and played directly; when a
+ * voice has no sample the UI says so instead of playing a generic browser voice.
  */
 
 import {
@@ -19,9 +18,7 @@ import {
 } from './aiCredentials.js';
 
 export const DIALNEXA_API_BASE = 'https://api.dialnexa.com';
-// Standard TTS voices only. Speech-to-speech voices are incompatible with the
-// standard n8n "Creates Agent" flow and must not be selectable.
-export const DIALNEXA_VOICES_PATH = '/v1/voices?page=1&limit=50';
+export const DIALNEXA_VOICES_PATH = '/v1/voices/s2s';
 
 function text(...values) {
   for (const value of values) {
@@ -36,6 +33,27 @@ function fail(message, status) {
   const error = new Error(message);
   error.status = status;
   return error;
+}
+
+/** Resolve a preview/sample audio URL from a flat string or nested audio object. */
+function sampleUrl(...values) {
+  for (const value of values) {
+    const direct = text(value);
+    if (direct) return direct;
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const nested = text(
+        value.url,
+        value.audio,
+        value.recording,
+        value.sample,
+        value.preview,
+        value.link,
+        value.src
+      );
+      if (nested) return nested;
+    }
+  }
+  return '';
 }
 
 /**
@@ -78,16 +96,24 @@ export function normalizeDialnexaVoice(raw) {
       raw.language,
       raw.region
     ),
-    previewUrl: text(
+    previewUrl: sampleUrl(
       raw.recording,
+      raw.recordingUrl,
+      raw.recording_url,
       raw.preview_url,
       raw.previewUrl,
+      raw.previewAudio,
+      raw.preview_audio,
       raw.sample_url,
       raw.sampleUrl,
+      raw.sample_audio,
+      raw.sampleAudio,
       raw.audio_url,
       raw.audioUrl,
       raw.demo_url,
       raw.demoUrl,
+      raw.audio,
+      raw.audioFile,
       raw.sample,
       raw.preview
     ),
@@ -163,7 +189,7 @@ async function requestDialnexaVoices(base, path, key) {
   return payload;
 }
 
-/** Fetch compatible standard (TTS) voices for the standard call agent flow. */
+/** Fetch speech-to-speech voices from DialNexa for preview and selection. */
 export async function fetchDialnexaVoices(apiKey, { env = process.env } = {}) {
   const key = text(apiKey);
   if (!key) {
@@ -176,9 +202,7 @@ export async function fetchDialnexaVoices(apiKey, { env = process.env } = {}) {
   return {
     voices,
     count: voices.length,
-    page: 1,
-    limit: 50,
-    source: 'tts',
+    source: 's2s',
   };
 }
 

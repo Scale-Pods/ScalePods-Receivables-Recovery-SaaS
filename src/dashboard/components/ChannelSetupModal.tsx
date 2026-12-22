@@ -3,9 +3,11 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { notifyAiCredentialsUpdated } from '../../lib/aiCredentials';
 import { validateEmailFormat, validatePhoneNumber } from '../../lib/contactValidation.mjs';
-import { formatCallPhoneNumber } from '../../lib/callPhoneNumber.mjs';
+import { formatCallPhoneNumber, inferCountryISOFromPhoneNumber } from '../../lib/callPhoneNumber.mjs';
 import { getEmailIntegration, type EmailIntegration } from '../../lib/emailIntegration';
 import { supabase } from '../../lib/supabase';
+import { fetchLiveExchangeRates } from '../../lib/fxRates';
+import { BASELINE_RATES, COUNTRY_CURRENCY, DIALNEXA_BASE_CURRENCY, formatPhoneNumberMonthlyPrice } from '../../lib/phoneNumberPricing';
 import { EmailIntegrationCard } from './EmailIntegrationCard';
 import {
   X,
@@ -727,9 +729,10 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const [phoneKycRequired, setPhoneKycRequired] = useState(false);
   const [buyingPhoneNumber, setBuyingPhoneNumber] = useState<string | null>(null);
   const [isRemovingCallKey, setIsRemovingCallKey] = useState(false);
-  const [phoneCountry, setPhoneCountry] = useState('IN');
-  const [phoneType, setPhoneType] = useState('local');
+  const [phoneCountry, setPhoneCountry] = useState('');
+  const [phoneType, setPhoneType] = useState('tollfree');
   const [phoneRegion, setPhoneRegion] = useState('');
+  const [phoneRates, setPhoneRates] = useState<Record<string, number>>(BASELINE_RATES);
   const [aiModelMap, setAiModelMap] = useState<AiModelMap>(FALLBACK_AI_MODELS);
   const lastCheckedCallKeyRef = useRef('');
   const lastFetchedAgentsKeyRef = useRef('');
@@ -752,6 +755,18 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const [isLoadingAgentDetail, setIsLoadingAgentDetail] = useState(false);
   const agentListRequestRef = useRef(0);
   const agentDetailRequestRef = useRef(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchLiveExchangeRates().then((snapshot) => {
+      if (!cancelled && snapshot?.rates) setPhoneRates(snapshot.rates);
+    }).catch(() => {
+      // Keep baseline rates so number prices can still be approximated.
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const resetAgentBrowser = () => {
     agentListRequestRef.current += 1;
@@ -1083,9 +1098,6 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       voiceAudioRef.current.src = '';
       voiceAudioRef.current = null;
     }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
     setPreviewingVoiceId(null);
   }
 
@@ -1095,41 +1107,8 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
         voiceAudioRef.current.pause();
         voiceAudioRef.current.src = '';
       }
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
     };
   }, []);
-
-  const speakVoicePreview = (voice: DialnexaVoice) => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      setVoicePreviewNote('This browser cannot play a preview. Select the voice to save it anyway.');
-      return;
-    }
-
-    const utterance = new SpeechSynthesisUtterance(
-      `Hi, this is a preview of ${voice.name}${
-        voice.provider ? ` from ${voice.provider}` : ''
-      }. The real voice plays on your calls.`
-    );
-    const gender = String(voice.gender || '').toLowerCase();
-    utterance.rate = 0.95;
-    utterance.pitch = gender === 'male' ? 0.85 : gender === 'female' ? 1.15 : 1;
-    utterance.onend = () => {
-      setPreviewingVoiceId((current) => (current === voice.id ? null : current));
-    };
-    utterance.onerror = () => {
-      setPreviewingVoiceId(null);
-      setVoicePreviewNote('The browser preview could not play. Select the voice to save it anyway.');
-    };
-
-    setPreviewingVoiceId(voice.id);
-    setVoicePreviewNote(
-      `Approximate browser preview for ${voice.name}. The real DialNexa voice plays on calls.`
-    );
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.speak(utterance);
-  };
 
   const previewVoice = (voice: DialnexaVoice) => {
     if (previewingVoiceId === voice.id) {
@@ -1140,28 +1119,30 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
 
     stopVoicePreview();
 
-    if (voice.previewUrl) {
-      const audio = new Audio(voice.previewUrl);
-      voiceAudioRef.current = audio;
-      setPreviewingVoiceId(voice.id);
-      setVoicePreviewNote(`Playing the DialNexa sample for ${voice.name}.`);
-      audio.onended = () => {
-        setPreviewingVoiceId((current) => (current === voice.id ? null : current));
-        voiceAudioRef.current = null;
-      };
-      audio.onerror = () => {
-        voiceAudioRef.current = null;
-        setPreviewingVoiceId(null);
-        speakVoicePreview(voice);
-      };
-      void audio.play().catch(() => {
-        voiceAudioRef.current = null;
-        speakVoicePreview(voice);
-      });
+    if (!voice.previewUrl) {
+      setVoicePreviewNote(
+        `DialNexa did not include a sample for ${voice.name}. Select it to use this voice on calls.`
+      );
       return;
     }
 
-    speakVoicePreview(voice);
+    const audio = new Audio(voice.previewUrl);
+    voiceAudioRef.current = audio;
+    setPreviewingVoiceId(voice.id);
+    setVoicePreviewNote(`Playing the DialNexa sample for ${voice.name}.`);
+    const stop = () => {
+      voiceAudioRef.current = null;
+      setPreviewingVoiceId((current) => (current === voice.id ? null : current));
+    };
+    audio.onended = stop;
+    audio.onerror = () => {
+      stop();
+      setVoicePreviewNote(`Could not play the DialNexa sample for ${voice.name}.`);
+    };
+    void audio.play().catch(() => {
+      stop();
+      setVoicePreviewNote(`Could not play the DialNexa sample for ${voice.name}.`);
+    });
   };
 
   const getFieldValue = (field: ChannelField): string => {
@@ -1643,7 +1624,10 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
             .map((number) => ({
               ...number,
               telephonyProviderId: number.telephonyProviderId || providerId,
-              countryISO: number.countryISO || phoneCountry,
+              countryISO:
+                number.countryISO ||
+                phoneCountry ||
+                inferCountryISOFromPhoneNumber(number.phoneNumber),
             }))
         : [];
 
@@ -1654,7 +1638,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
           'info',
           'No phone numbers available',
           data.warning ||
-            `DialNexa has no ${phoneType} numbers for ${phoneCountry} right now. Try another country, type or region.`
+            `DialNexa has no ${phoneType} numbers${phoneCountry ? ` for ${phoneCountry}` : ''} right now. Try another country, type or region.`
         );
       }
     } catch (error) {
@@ -2942,6 +2926,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                     onChange={(next) => setPhoneCountry(next)}
                     compact
                     options={[
+                      { value: '', label: 'All countries' },
                       { value: 'IN', label: 'India' },
                       { value: 'US', label: 'United States' },
                       { value: 'GB', label: 'United Kingdom' },
@@ -2998,14 +2983,26 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                       );
                       const alreadySaved = callPhoneNumbers.includes(displayNumber);
                       const buying = buyingPhoneNumber === option.phoneNumber;
+                      const sourceCurrency = option.currency?.toUpperCase() || DIALNEXA_BASE_CURRENCY;
+                      const targetCurrency = COUNTRY_CURRENCY[option.countryISO] || sourceCurrency;
+                      const rawPrice = Number(String(option.price ?? '').replace(/,/g, ''));
+                      const priceTitle =
+                        option.price &&
+                        targetCurrency !== sourceCurrency &&
+                        Number.isFinite(rawPrice)
+                          ? `Approx. converted from ${sourceCurrency} ${rawPrice.toFixed(2)}/mo at live FX rates`
+                          : undefined;
                       const details = [
                         option.countryISO,
                         option.type,
                         option.providerName || option.telephonyProviderId,
                         option.region,
-                        option.price
-                          ? `${option.currency ? `${option.currency} ` : ''}${option.price}/mo`
-                          : '',
+                        formatPhoneNumberMonthlyPrice(
+                          option.price,
+                          option.countryISO,
+                          option.currency,
+                          phoneRates
+                        ) || '',
                       ]
                         .filter(Boolean)
                         .join(' · ');
@@ -3013,6 +3010,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                       return (
                         <div
                           key={option.phoneNumber}
+                          title={priceTitle}
                           className="flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-2.5 py-2 dark:border-zinc-800 dark:bg-zinc-900/60"
                         >
                           <div className="min-w-0 flex-1">
@@ -3046,9 +3044,9 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                 {!callPhoneOptions.length && !isLoadingPhoneNumbers && (
                   <p className="mt-2 text-[10px] text-zinc-500 dark:text-zinc-400">
                     {(activeValues.apiKey || '').trim()
-                      ? 'Choose a country, type and optional region, then press “Search numbers” to see numbers you can buy.'
+                      ? 'Press "Search numbers" to load tollfree numbers from DialNexa, or narrow by country, type and region.'
                       : callKeyHint
-                        ? 'Using your saved key. Choose a country and type, then press “Search numbers”.'
+                        ? 'Using your saved key. Press "Search numbers" to load tollfree numbers, or choose a country and type.'
                         : 'Add your DialNexa API key above. We will check your workspace for an existing number first.'}
                   </p>
                 )}
@@ -3163,7 +3161,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                                 onClick={() => previewVoice(voice)}
                                 className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-indigo-200 bg-white text-indigo-600 transition-colors hover:bg-indigo-50 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/50"
                                 aria-label={previewing ? `Stop preview of ${voice.name}` : `Preview ${voice.name}`}
-                                title={voice.previewUrl ? 'Play DialNexa sample' : 'Approximate browser preview'}
+                                title={voice.previewUrl ? 'Play DialNexa sample' : 'No DialNexa sample available'}
                               >
                                 {previewing ? <Square className="h-3 w-3" /> : <Play className="h-3 w-3" />}
                               </button>

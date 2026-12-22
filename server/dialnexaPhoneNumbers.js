@@ -381,29 +381,29 @@ async function resolveDialnexaPlivoProviderId(apiKey, { env = process.env } = {}
 
 /**
  * Search the Plivo inventory for numbers that are actually available to buy.
- * `countryISO` is a two-letter ISO code (IN, US, GB); the number type defaults
- * to local inventory because tollfree is not available in every country.
+ * Matches DialNexa's `GET /v1/organization-phone-numbers/plivo-numbers` endpoint:
+ * `type` defaults to `tollfree`, and `countryISO` is optional so the caller can
+ * request all countries (`?type=tollfree`) or narrow to one (`?country_iso=IN&type=tollfree`).
  */
 export async function fetchDialnexaAvailablePhoneNumbers(
   apiKey,
-  { countryISO = 'IN', type = 'local', region = '' } = {},
+  { countryISO = '', type = 'tollfree', region = '' } = {},
   { env = process.env } = {}
 ) {
+  const requestedCountry = text(countryISO).toUpperCase();
   const country = normalizeCountryISO(countryISO);
-  if (!country) {
-    throw fail(
-      'Choose a two-letter country code (for example IN or US) before searching phone numbers.',
-      400
-    );
+  if (requestedCountry && !country) {
+    throw fail('Choose a valid two-letter country code (for example IN or US).', 400);
   }
 
-  const numberType = text(type).toLowerCase() || 'local';
+  const numberType = text(type).toLowerCase() || 'tollfree';
   if (!DIALNEXA_PHONE_TYPES.includes(numberType)) {
     throw fail('Choose a phone number type: local, tollfree or mobile.', 400);
   }
 
   const regionValue = text(region);
-  const query = new URLSearchParams({ country_iso: country, type: numberType });
+  const query = new URLSearchParams({ type: numberType });
+  if (country) query.set('country_iso', country);
   if (regionValue) query.set('region', regionValue);
 
   const [searchResult, providerResult] = await Promise.allSettled([

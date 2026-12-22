@@ -4,6 +4,8 @@ import VitraPricing, { type VitraBilling, type VitraPlan } from '@/components/ui
 import type { PricingPlan } from '../data/landingData';
 import type { UserAccount } from '../types/auth';
 import { buildPricingPlans, fetchPlanLimits } from '../lib/planLimits';
+import { convertCurrencyAmount, fetchLiveExchangeRates } from '../lib/fxRates';
+import { CURRENCY_OPTIONS, getCurrencySymbol } from '../lib/currency';
 
 interface PricingSectionProps {
   currentUser: UserAccount | null;
@@ -11,16 +13,37 @@ interface PricingSectionProps {
   onOpenAuth: (mode?: 'signup' | 'signin') => void;
 }
 
-function toVitraPlan(plan: PricingPlan, currentUser: UserAccount | null): VitraPlan {
+function toVitraPlan(
+  plan: PricingPlan,
+  currentUser: UserAccount | null,
+  displayCurrency: string,
+  rates: Record<string, number>
+): VitraPlan {
   const isCurrent = currentUser?.planTier === plan.id;
   const isFree = plan.monthlyPriceINR === 0 && plan.annualPriceINR === 0 && !plan.isCustomPrice;
   const isTest = plan.id === 'basic' && plan.monthlyPriceINR === 1 && plan.annualPriceINR === 1;
+  const symbol = getCurrencySymbol(displayCurrency, displayCurrency);
+
+  const convert = (amountInINR: number) => {
+    if (displayCurrency === 'INR') return amountInINR;
+    const converted = convertCurrencyAmount(amountInINR, 'INR', displayCurrency, rates);
+    return converted.converted ? converted.amount : amountInINR;
+  };
+
+  const monthly = plan.isCustomPrice ? 0 : convert(plan.monthlyPriceINR);
+  const yearly = plan.isCustomPrice ? 0 : convert(plan.annualPriceINR);
 
   // Notes override the auto billing note. Use them for special cases; leave
   // normal paid plans undefined so the glass card switches note with the toggle.
   let note: string | undefined;
   if (isFree) note = 'Free forever — No credit card';
-  if (isTest) note = 'Test payment plan — ₹1 charge';
+  if (isTest) {
+    const testAmount = convert(plan.monthlyPriceINR);
+    const formatted = Number.isInteger(testAmount)
+      ? testAmount.toLocaleString('en-IN')
+      : testAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    note = `Test payment plan — ${symbol}${formatted} charge`;
+  }
   if (plan.isCustomPrice) note = plan.priceLabel === 'Custom' ? 'Tailored volume & custom SLA' : 'Contact sales for pricing';
 
   const ctaLabel = isCurrent
@@ -34,8 +57,8 @@ function toVitraPlan(plan: PricingPlan, currentUser: UserAccount | null): VitraP
   return {
     id: plan.id,
     name: plan.name,
-    monthly: plan.isCustomPrice ? 0 : plan.monthlyPriceINR,
-    yearly: plan.isCustomPrice ? 0 : plan.annualPriceINR,
+    monthly,
+    yearly,
     features: plan.features,
     popular: Boolean(plan.highlighted),
     badge: isCurrent ? 'Your Current Plan' : plan.badge,
@@ -46,6 +69,8 @@ function toVitraPlan(plan: PricingPlan, currentUser: UserAccount | null): VitraP
   };
 }
 
+const DISPLAY_CURRENCIES = ['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'AUD'] as const;
+
 export const PricingSection: React.FC<PricingSectionProps> = ({
   currentUser,
   onSelectPlan,
@@ -53,6 +78,10 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
 }) => {
   const [plans, setPlans] = useState<PricingPlan[] | null>(null);
   const [pricingError, setPricingError] = useState(false);
+  const [displayCurrency, setDisplayCurrency] = useState('INR');
+  const [rates, setRates] = useState<Record<string, number>>({
+    USD: 1, INR: 85, EUR: 0.92, GBP: 0.79, AED: 3.67, SGD: 1.34, AUD: 1.53,
+  });
 
   const loadPlans = useCallback(async () => {
     setPricingError(false);
@@ -83,7 +112,22 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
     };
   }, []);
 
-  const vitraPlans = useMemo(() => (plans ?? []).map((p) => toVitraPlan(p, currentUser)), [plans, currentUser]);
+  useEffect(() => {
+    let cancelled = false;
+    fetchLiveExchangeRates().then((snapshot) => {
+      if (!cancelled && snapshot?.rates) setRates(snapshot.rates);
+    }).catch(() => {
+      // Keep INR baseline; conversion falls back safely.
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const vitraPlans = useMemo(
+    () => (plans ?? []).map((p) => toVitraPlan(p, currentUser, displayCurrency, rates)),
+    [plans, currentUser, displayCurrency, rates]
+  );
 
   const handleSelect = useCallback(
     (vitraPlan: VitraPlan, billing: VitraBilling) => {
@@ -98,6 +142,20 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
       onSelectPlan(original, billing === 'yearly');
     },
     [plans, currentUser, onOpenAuth, onSelectPlan],
+  );
+
+  const currencySymbol = getCurrencySymbol(displayCurrency, displayCurrency);
+  const formatPrice = useCallback(
+    (value: number) => {
+      if (Number.isInteger(value)) {
+        return value.toLocaleString(displayCurrency === 'INR' ? 'en-IN' : 'en-US');
+      }
+      return value.toLocaleString(displayCurrency === 'INR' ? 'en-IN' : 'en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      });
+    },
+    [displayCurrency]
   );
 
   const header = (
@@ -115,6 +173,29 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
       <p className="text-white/75 text-sm sm:text-base leading-relaxed max-w-2xl mx-auto">
         No commission cuts. No hidden percentage take rates. Pick a plan and start recovering overdue invoices with a workflow that stays professional.
       </p>
+
+      <div className="pt-1 flex items-center justify-center gap-2 text-xs text-white/75">
+        <label htmlFor="pricing-currency" className="text-white/70">Currency</label>
+        <select
+          id="pricing-currency"
+          value={displayCurrency}
+          onChange={(e) => setDisplayCurrency(e.target.value)}
+          className="rounded-lg border border-white/20 bg-black/30 px-2.5 py-1.5 text-xs text-white backdrop-blur-sm outline-none focus:border-white/40 cursor-pointer"
+        >
+          {DISPLAY_CURRENCIES.map((code) => {
+            const option = CURRENCY_OPTIONS.find((c) => c.code === code);
+            const label = option ? `${code} (${option.symbol})` : code;
+            return (
+              <option key={code} value={code} className="text-black">
+                {label}
+              </option>
+            );
+          })}
+        </select>
+        {displayCurrency !== 'INR' && (
+          <span className="text-white/55">Approx. conversion · billed in INR</span>
+        )}
+      </div>
 
       {!plans && !pricingError && (
         <div className="pt-2 flex items-center justify-center gap-2 text-sm text-white/75">
@@ -143,11 +224,12 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
       id="pricing"
       plans={vitraPlans}
       defaultYearly={true}
-      currency="₹"
+      currency={currencySymbol}
       ctaLabel="Get Started"
       tilt={11}
       water={true}
       onSelect={handleSelect}
+      formatPrice={formatPrice}
       header={header}
       className="scroll-mt-20"
     />

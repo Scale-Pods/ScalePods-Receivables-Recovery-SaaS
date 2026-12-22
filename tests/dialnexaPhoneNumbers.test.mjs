@@ -20,6 +20,7 @@ import {
   countryDialCode,
   firstCallPhoneNumber,
   formatCallPhoneNumber,
+  inferCountryISOFromPhoneNumber,
 } from '../src/lib/callPhoneNumber.mjs';
 
 test('parseCallPhoneNumbers trims, de-duplicates and keeps the stored order', () => {
@@ -69,6 +70,13 @@ test('formatCallPhoneNumber prefixes the country dial code once', () => {
   assert.equal(formatCallPhoneNumber('9876543210', ''), '9876543210');
   assert.equal(formatCallPhoneNumber('', 'IN'), '');
   assert.equal(formatCallPhoneNumber(null, 'IN'), '');
+});
+
+test('inferCountryISOFromPhoneNumber detects the country from an international dial code', () => {
+  assert.equal(inferCountryISOFromPhoneNumber('+919876543210'), 'IN');
+  assert.equal(inferCountryISOFromPhoneNumber('14155552671'), 'US');
+  assert.equal(inferCountryISOFromPhoneNumber('+442070313000'), 'GB');
+  assert.equal(inferCountryISOFromPhoneNumber(''), '');
 });
 
 test('countryDialCode and firstCallPhoneNumber keep a single calling number', () => {
@@ -168,6 +176,34 @@ test('fetchDialnexaPhoneNumberPricing requests the pricing endpoint with the bea
     assert.equal(captured.init.method, 'GET');
     assert.equal(result.count, 1);
     assert.equal(result.phoneNumbers[0].phoneNumber, '14155552671');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('fetchDialnexaAvailablePhoneNumbers defaults to GET ...plivo-numbers?type=tollfree with no country filter', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init });
+    return new Response(JSON.stringify({ data: { objects: [] } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+
+  try {
+    const result = await fetchDialnexaAvailablePhoneNumbers('dn_test_key', {}, { env: {} });
+    const searchCall = calls.find((c) => c.url.includes(DIALNEXA_PHONE_SEARCH_PATH));
+    assert.ok(searchCall);
+    assert.equal(
+      searchCall.url,
+      `https://api.dialnexa.com${DIALNEXA_PHONE_SEARCH_PATH}?type=tollfree`
+    );
+    assert.equal(searchCall.init.headers.Authorization, 'Bearer dn_test_key');
+    assert.equal(result.type, 'tollfree');
+    assert.equal(result.countryISO, '');
   } finally {
     globalThis.fetch = originalFetch;
   }

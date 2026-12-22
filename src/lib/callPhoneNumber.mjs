@@ -23,6 +23,25 @@ export function countryDialCode(countryISO) {
 }
 
 /**
+ * Infer a two-letter ISO country from an international phone number's dial
+ * code. Used when the DialNexa inventory row does not include `country_iso`.
+ */
+export function inferCountryISOFromPhoneNumber(number) {
+  const digits = String(number ?? '').replace(/\D/g, '');
+  if (!digits) return '';
+
+  const entries = Object.entries(COUNTRY_DIAL_CODES).sort(
+    (a, b) => b[1].code.length - a[1].code.length
+  );
+  for (const [iso, meta] of entries) {
+    if (!digits.startsWith(meta.code)) continue;
+    const local = digits.slice(meta.code.length);
+    if (!meta.nationalLength || local.length === meta.nationalLength) return iso;
+  }
+  return '';
+}
+
+/**
  * Format a number as `+<dial code><local number>`.
  *
  * - Numbers that already start with `+` are kept international.

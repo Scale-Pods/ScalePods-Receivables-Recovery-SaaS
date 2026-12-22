@@ -52,7 +52,26 @@ test('normalizeDialnexaVoiceList accepts arrays and paginated envelopes', () => 
   assert.deepEqual(normalizeDialnexaVoiceList({ data: 'nope' }), []);
 });
 
-test('fetchDialnexaVoices requests the paginated catalogue with the bearer key', async () => {
+test('normalizeDialnexaVoice resolves nested and alternate sample URL fields', () => {
+  assert.equal(
+    normalizeDialnexaVoice({
+      id: 'voice_2',
+      name: 'Ajay',
+      sample: { url: 'https://example.com/ajay.mp3' },
+    }).previewUrl,
+    'https://example.com/ajay.mp3'
+  );
+  assert.equal(
+    normalizeDialnexaVoice({
+      id: 'voice_3',
+      name: 'Priya',
+      preview_audio: 'https://example.com/priya.wav',
+    }).previewUrl,
+    'https://example.com/priya.wav'
+  );
+});
+
+test('fetchDialnexaVoices requests /v1/voices/s2s with the bearer key', async () => {
   const originalFetch = globalThis.fetch;
   let captured;
 
@@ -66,12 +85,12 @@ test('fetchDialnexaVoices requests the paginated catalogue with the bearer key',
 
   try {
     const result = await fetchDialnexaVoices('  dn_test_key  ', { env: {} });
+    assert.equal(DIALNEXA_VOICES_PATH, '/v1/voices/s2s');
     assert.equal(captured.url, `https://api.dialnexa.com${DIALNEXA_VOICES_PATH}`);
     assert.equal(captured.init.headers.Authorization, 'Bearer dn_test_key');
     assert.equal(captured.init.method, 'GET');
     assert.equal(result.count, 1);
-    assert.equal(result.page, 1);
-    assert.equal(result.limit, 50);
+    assert.equal(result.source, 's2s');
     assert.equal(result.voices[0].name, 'Meera');
   } finally {
     globalThis.fetch = originalFetch;

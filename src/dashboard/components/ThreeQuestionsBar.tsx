@@ -183,7 +183,7 @@ const RotatingStatCard: React.FC<RotatingStatCardProps> = ({ slides, tone, cardC
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setIsPaused(false);
       }}
       data-accent={toneStyle.accent}
-      className={`dashboard-card group relative h-[188px] cursor-pointer p-5 ${cardClassName}`}
+      className={`dashboard-card group relative min-h-[188px] cursor-pointer p-4 sm:p-5 ${cardClassName}`}
     >
       <div className="stat-carousel-viewport">
         <div className="stat-carousel-track" style={{ transform: `translateX(-${activeIndex * 100}%)` }}>
@@ -194,16 +194,16 @@ const RotatingStatCard: React.FC<RotatingStatCardProps> = ({ slides, tone, cardC
               aria-hidden={index !== activeIndex}
             >
               <div>
-                <div className={`text-xs uppercase tracking-wider font-semibold mb-1.5 flex items-center justify-between gap-2 ${toneStyle.label}`}>
-                  <span>{slide.label}</span>
-                  <span className="flex items-center gap-2">
+                <div className={`text-xs uppercase tracking-wider font-semibold mb-1.5 flex items-start justify-between gap-2 ${toneStyle.label}`}>
+                  <span className="min-w-0 leading-snug">{slide.label}</span>
+                  <span className="flex items-center gap-2 shrink-0">
                     <InfoHint text={slide.infoText} />
                     <span className={`w-6 h-6 rounded-lg flex items-center justify-center ${toneStyle.icon}`}>
                       {slide.icon}
                     </span>
                   </span>
                 </div>
-                <div className={`text-3xl sm:text-4xl font-bold tracking-tight font-mono tabular-nums ${toneStyle.value}`}>
+                <div className={`text-2xl sm:text-3xl xl:text-4xl font-bold tracking-tight font-mono tabular-nums truncate ${toneStyle.value}`}>
                   {slide.value}
                 </div>
               </div>
@@ -495,7 +495,7 @@ export const ThreeQuestionsBar: React.FC<ThreeQuestionsBarProps> = ({
 
   return (
     <section className="mb-6">
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
         <RotatingStatCard
           slides={balanceSlides}
           tone="slate"
@@ -512,7 +512,7 @@ export const ThreeQuestionsBar: React.FC<ThreeQuestionsBarProps> = ({
           slides={ownerSlides}
           tone="amber"
           onClick={onScrollToFocus}
-          cardClassName="border-amber-300/80 dark:border-amber-500/30 bg-gradient-to-b from-amber-50/90 via-amber-50/40 to-amber-50/20 dark:from-amber-500/[0.04] dark:to-transparent hover:border-amber-400"
+          cardClassName="md:col-span-2 xl:col-span-1 border-amber-300/80 dark:border-amber-500/30 bg-gradient-to-b from-amber-50/90 via-amber-50/40 to-amber-50/20 dark:from-amber-500/[0.04] dark:to-transparent hover:border-amber-400"
         />
       </div>
     </section>

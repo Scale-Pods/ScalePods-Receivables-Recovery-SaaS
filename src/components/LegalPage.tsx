@@ -22,7 +22,7 @@ interface LegalPageProps {
   hasSession?: boolean;
 }
 
-const LAST_UPDATED = 'December 12, 2026';
+const LAST_UPDATED = 'December 22, 2026';
 
 export const LegalPage: React.FC<LegalPageProps> = ({
   docType,
@@ -126,19 +126,19 @@ export const LegalPage: React.FC<LegalPageProps> = ({
             <div className="space-y-2">
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-purple-500/20 bg-purple-500/10 text-[11px] font-mono text-purple-600 dark:text-purple-300">
                 {isPrivacy ? <Lock className="w-3.5 h-3.5" /> : <Scale className="w-3.5 h-3.5" />}
-                <span>SCALEPODS LEGAL &amp; COMPLIANCE</span>
+                <span>SCALEPODS LEGAL DOCUMENT</span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-zinc-900 dark:text-white">
                 {isPrivacy ? 'Privacy Policy' : 'Terms of Service'}
               </h1>
               <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400">
-                Last Updated: {LAST_UPDATED} • ScalePods Technologies
+                Last Updated: {LAST_UPDATED}
               </p>
             </div>
 
             <div className="flex items-center gap-2 text-xs font-mono text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1.5 rounded-lg">
               <ShieldCheck className="w-4 h-4 shrink-0" />
-              <span>SOC2 Type II • ISO 27001</span>
+              <span>Limited Use Compliant • AES-256 Encrypted</span>
             </div>
           </div>
 
@@ -149,7 +149,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                   1. Overview &amp; Scope
                 </h2>
                 <p>
-                  ScalePods Technologies (&ldquo;ScalePods&rdquo;, &ldquo;we&rdquo;, &ldquo;our&rdquo;, or &ldquo;us&rdquo;) provides an autonomous B2B accounts-receivables recovery platform accessible through our web application and connected APIs (the &ldquo;Platform&rdquo;). This Privacy Policy explains how we collect, process, store, share, and safeguard personal and business information when you create an account, upload invoices, connect communication channels, invite debtors to a settlement portal, or otherwise interact with the Platform.
+                  ScalePods (&ldquo;we&rdquo;, &ldquo;our&rdquo;, or &ldquo;us&rdquo;) provides an autonomous B2B accounts-receivables recovery platform accessible through our web application and connected APIs (the &ldquo;Platform&rdquo;). This Privacy Policy explains how we collect, process, store, share, and safeguard personal and business information when you create an account, upload invoices, connect communication channels, invite debtors to a settlement portal, or otherwise interact with the Platform.
                 </p>
                 <p>
                   We process data on behalf of your organization as a data processor for debtor and customer records you upload, and as a data controller for your account, billing, and platform usage information. You are responsible for ensuring you have a lawful basis and any required notices or consents to share debtor contact data with us for recovery outreach.
@@ -193,7 +193,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                   <li>Analyze Platform usage to improve extraction accuracy, workflow reliability, and user experience.</li>
                 </ul>
                 <p>
-                  We <strong>do not sell</strong> your customer lists, debtor contacts, financial figures, or invoices to third parties, and we <strong>do not use</strong> your receivables records or Google Workspace data to train public AI foundation models.
+                  We <strong>do not sell</strong> your customer lists, debtor contacts, financial figures, or invoices to third parties, and we <strong>do not use</strong> your receivables records or Google Workspace data to train public AI foundation models or for advertising, marketing, newsletters, or analytics.
                 </p>
               </section>
 
@@ -202,7 +202,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                   4. How We Share Information
                 </h2>
                 <p>
-                  We do not sell, trade, rent, or otherwise transfer your personal information to third parties without your consent, except as described in this Privacy Policy. We share information only with trusted service providers who process it on our behalf to operate the Platform, under confidentiality and data-protection obligations:
+                  We do not sell, trade, rent, or otherwise transfer your personal information to third parties, except as described in this Privacy Policy. We share information only with trusted service providers who process it on our behalf to operate the Platform, under confidentiality and data-protection obligations:
                 </p>
                 <ul className="list-disc pl-5 space-y-1.5">
                   <li>
@@ -259,7 +259,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                   We take reasonable measures to protect the security of your personal information. We apply TLS encryption in transit, 256-bit AES encryption at rest, AES-256-GCM encryption for stored BYOK AI and telephony credentials, PBKDF2 password hashing, single-use HMAC-SHA256 expiring tokens for password recovery, and strict row-level security that isolates each organization&rsquo;s records. However, no method of transmission over the internet or electronic storage is completely secure, so we cannot guarantee absolute security.
                 </p>
                 <p>
-                  Workspace records are retained while your account remains active and are removed or anonymized upon a verified deletion request, subject to statutory accounting, tax, fraud-prevention, or legal retention requirements. Backups may persist for a limited period before being securely rotated.
+                  Workspace records are retained while your account remains active and are removed or anonymized within 30 days of a verified deletion request, subject to statutory accounting, tax, fraud-prevention, or legal retention requirements. When you disconnect Gmail in Account Settings or delete your account, stored Google OAuth tokens are deleted immediately, and any encrypted backup copies are purged within 30 days.
                 </p>
               </section>
 
@@ -299,16 +299,23 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                 </p>
                 <ul className="list-disc pl-5 space-y-1.5">
                   <li>
-                    <strong>Purpose &amp; Minimization:</strong> ScalePods requests the narrowest scopes necessary: (1) <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">openid</code>, <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">https://www.googleapis.com/auth/userinfo.email</code>, and <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">https://www.googleapis.com/auth/userinfo.profile</code> solely to authenticate you via Google Sign-In and populate your account name and profile avatar, and (2) <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">https://www.googleapis.com/auth/gmail.send</code> solely to dispatch recovery emails, reminders, payment links, and settlement communications explicitly initiated by your organization. ScalePods does not request Google Calendar, Drive, Contacts, or mailbox-reading scopes.
+                    <strong>Purpose &amp; Minimization:</strong> ScalePods requests the narrowest scopes necessary: (1) <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">openid</code>, <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">https://www.googleapis.com/auth/userinfo.email</code>, and <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">https://www.googleapis.com/auth/userinfo.profile</code> solely to authenticate you via Google Sign-In and populate your account name and profile avatar, and (2) <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">https://www.googleapis.com/auth/gmail.send</code> solely to dispatch recovery emails, reminders, payment links, and settlement communications initiated by your team or sent automatically under the recovery schedules configured and enabled on your workspace. ScalePods does not request Google Calendar, Drive, Contacts, or mailbox-reading scopes.
                   </li>
                   <li>
-                    <strong>No Mailbox Reading or Harvesting:</strong> ScalePods does <strong>NOT</strong> access, read, search, index, store, or delete existing emails in your inbox or mailbox folders. The application only transmits outbound emails explicitly created or approved by your team.
+                    <strong>No Mailbox Reading or Harvesting:</strong> ScalePods does <strong>NOT</strong> access, read, search, index, store, or delete existing emails in your inbox or mailbox folders. The application only transmits outbound emails initiated by your team or sent automatically under the recovery schedules your team has enabled.
+                  </li>
+                  <li>
+                    <strong>Third-Party Sharing &amp; AI Exclusion:</strong> Google user data and OAuth tokens are processed only by our hosting/database provider (Supabase) and workflow automation provider (n8n) strictly as needed to authenticate your account and dispatch your authorized recovery emails, or where required by law. Google user data and OAuth tokens are <strong>never</strong> sent to external or BYOK AI providers (OpenAI, Anthropic, Gemini) and are <strong>never</strong> used for advertising, marketing, newsletters, or analytics.
                   </li>
                   <li>
                     <strong>Prohibition on AI/ML Training:</strong> In strict compliance with Google Workspace API Limited Use requirements, raw, aggregated, or derived data obtained from Google Workspace APIs is <strong>never</strong> transferred, shared, sold, or used to train, retrain, or improve foundational, generalized, or third-party machine learning (ML) or artificial intelligence (AI) models.
                   </li>
                   <li>
-                    <strong>Data Isolation &amp; Control:</strong> Google OAuth access tokens and credentials are encrypted at rest (AES-256) and in transit, isolated per organization through strict row-level security, and never shared across accounts or with unapproved third parties. You can revoke Google access at any time through your ScalePods settings or your Google account security page.
+                    <strong>Data Isolation, Retention &amp; Deletion:</strong> Google OAuth access and refresh tokens are encrypted at rest (AES-256) and in transit (TLS), isolated per organization through strict row-level security, and never shared across accounts. When you disconnect Gmail in ScalePods settings or delete your account, we delete your stored Google OAuth tokens immediately, and any backup copies are purged within 30 days. You can also revoke access at any time via your Google Account security settings or request deletion by emailing{' '}
+                    <a href="mailto:automation@scalepods.co" className="text-purple-600 dark:text-purple-400 hover:underline font-medium">
+                      automation@scalepods.co
+                    </a>
+                    .
                   </li>
                 </ul>
               </section>
@@ -420,7 +427,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                   9. Limitation of Liability
                 </h2>
                 <p>
-                  The Service and AI-generated assessments are provided on an &ldquo;as is&rdquo; and &ldquo;as available&rdquo; basis as decision-support tools. ScalePods does not guarantee debtor payment outcomes or uninterrupted third-party AI, messaging, telephony, payment, or hosting availability. To the maximum extent permitted by law, ScalePods Technologies shall not be liable for indirect, incidental, special, consequential, lost-profit, or punitive damages, and aggregate liability under these Terms is capped at the subscription fees paid by you in the twelve (12) months preceding the claim.
+                  The Service and AI-generated assessments are provided on an &ldquo;as is&rdquo; and &ldquo;as available&rdquo; basis as decision-support tools. ScalePods does not guarantee debtor payment outcomes or uninterrupted third-party AI, messaging, telephony, payment, or hosting availability. To the maximum extent permitted by law, ScalePods shall not be liable for indirect, incidental, special, consequential, lost-profit, or punitive damages, and aggregate liability under these Terms is capped at the subscription fees paid by you in the twelve (12) months preceding the claim.
                 </p>
               </section>
 

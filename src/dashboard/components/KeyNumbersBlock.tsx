@@ -54,7 +54,7 @@ export const KeyNumbersBlock: React.FC<KeyNumbersBlockProps> = ({
 
   return (
     <section className="mb-8">
-      <div className="flex items-center justify-between mb-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
         <div>
           <h2 className="text-base font-semibold text-zinc-900 dark:text-white">
             Key Numbers
@@ -69,7 +69,7 @@ export const KeyNumbersBlock: React.FC<KeyNumbersBlockProps> = ({
         </div>
       </div>
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         {metrics.map((metric, idx) => {
           const isGated = isFreePlan && idx >= 3;
           const strokeColor = getMetricColor(metric.id, metric.isGoodDirection);

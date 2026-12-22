@@ -44,20 +44,25 @@ function formatGraphValue(value: number, currency = 'INR'): string {
 
 export function PeakStatsPanel({ invoices, payments, currency = 'INR' }: PeakStatsPanelProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const [chartWidth, setChartWidth] = useState(320);
+  const [layout, setLayout] = useState<{ columns: 1 | 2 | 3; width: number }>({
+    columns: 3,
+    width: 260,
+  });
   const [period, setPeriod] = useState<PeakPeriod>('Monthly');
 
   useEffect(() => {
     const updateWidth = () => {
       const containerWidth = containerRef.current?.clientWidth ?? Math.max(240, window.innerWidth - 64);
-      const threeUp = containerWidth >= 860;
-      const twoUp = containerWidth >= 560;
-      const nextWidth = threeUp
-        ? Math.min((containerWidth - 40) / 3, 380)
-        : twoUp
-        ? Math.min((containerWidth - 20) / 2, 360)
-        : Math.min(containerWidth, 420);
-      setChartWidth(Math.max(180, Math.round(nextWidth)));
+      const threeUp = containerWidth >= 720;
+      const twoUp = containerWidth >= 460;
+      const columns: 1 | 2 | 3 = threeUp ? 3 : twoUp ? 2 : 1;
+      const gapTotal = (columns - 1) * 20;
+      const maxCardWidth = columns === 3 ? 380 : columns === 2 ? 360 : 420;
+      const nextWidth = Math.min((containerWidth - gapTotal - 2) / columns, maxCardWidth);
+      setLayout({
+        columns,
+        width: Math.max(160, Math.floor(nextWidth)),
+      });
     };
 
     updateWidth();
@@ -124,9 +129,13 @@ export function PeakStatsPanel({ invoices, payments, currency = 'INR' }: PeakSta
         </div>
       </div>
 
-      <div ref={containerRef} className="relative mt-5 grid grid-cols-1 justify-items-center gap-5 sm:grid-cols-2 lg:grid-cols-3">
+      <div
+        ref={containerRef}
+        className="relative mt-5 grid justify-items-center gap-5"
+        style={{ gridTemplateColumns: `repeat(${layout.columns}, minmax(0, 1fr))` }}
+      >
         <PeakChart
-          width={chartWidth}
+          width={layout.width}
           accent="#8b80c4"
           period={period}
           periods={PERIODS}
@@ -144,7 +153,7 @@ export function PeakStatsPanel({ invoices, payments, currency = 'INR' }: PeakSta
           formatValue={formatPeakAmount}
         />
         <PeakChart
-          width={chartWidth}
+          width={layout.width}
           accent="#8b80c4"
           period={period}
           periods={PERIODS}
@@ -162,7 +171,7 @@ export function PeakStatsPanel({ invoices, payments, currency = 'INR' }: PeakSta
           formatValue={formatPeakAmount}
         />
         <PeakChart
-          width={chartWidth}
+          width={layout.width}
           accent="#8b80c4"
           period={period}
           periods={PERIODS}

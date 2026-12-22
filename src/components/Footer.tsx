@@ -40,7 +40,7 @@ export const Footer: React.FC<FooterProps> = ({ onOpenLegal }) => {
 
             <div className="pt-2 flex items-center gap-2 text-xs font-mono text-zinc-500">
               <ShieldCheck className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
-              <span>SOC2 Type II • ISO 27001 Certified • RBI Compliant</span>
+              <span>AES-256 Encrypted • Multi-Tenant Isolation • Zero AI Training</span>
             </div>
           </div>
 
@@ -104,7 +104,7 @@ export const Footer: React.FC<FooterProps> = ({ onOpenLegal }) => {
         {/* Bottom Bar */}
         <div className="pt-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs font-mono text-zinc-500">
           <div>
-            © {new Date().getFullYear()} ScalePods Technologies. All rights reserved.
+            © {new Date().getFullYear()} ScalePods AI Infrastructure. All rights reserved.
           </div>
           <div className="flex items-center gap-2">
             <span>Built for Modern Indian & Global Finance Teams</span>

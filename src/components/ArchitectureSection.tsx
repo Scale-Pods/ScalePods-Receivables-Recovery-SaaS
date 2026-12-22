@@ -22,7 +22,7 @@ export const ArchitectureSection: React.FC = () => {
     },
     {
       title: 'Automated outreach dispatch',
-      description: 'Multi-touch WhatsApp, Voice AI & Email outreach with verified virtual accounts and 1-click Razorpay UPI.',
+      description: 'Multi-touch WhatsApp, Voice AI & Gmail (send-only) outreach from your own address with verified virtual accounts and 1-click Razorpay UPI.',
       icon: <DispatchWireframeIcon />,
       tag: '03 // 21D ENGINE'
     },

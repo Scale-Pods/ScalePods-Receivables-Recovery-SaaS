@@ -77,7 +77,7 @@ export const ForecastAndTeamBlock: React.FC<ForecastAndTeamBlockProps> = ({
         </div>
       </div>
 
-      <div className="relative">
+      <div className={`relative ${isLockedGrowth ? 'min-h-[260px]' : ''}`}>
         {/* Upgrade Wall Overlay if Free/Basic */}
         {isLockedGrowth && (
           <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-zinc-900/60 dark:bg-black/75 backdrop-blur-sm rounded-2xl p-6 text-center">
@@ -101,7 +101,7 @@ export const ForecastAndTeamBlock: React.FC<ForecastAndTeamBlockProps> = ({
         )}
 
         {/* Forecast KPI Ribbon */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
           <div className="dashboard-card p-4">
             <div className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">
               4-Week Projected Inflow
@@ -255,7 +255,7 @@ export const ForecastAndTeamBlock: React.FC<ForecastAndTeamBlockProps> = ({
           </div>
 
           {/* Bar Chart Visualization */}
-          <div className="grid grid-cols-5 gap-3 sm:gap-6 pt-4 pb-2">
+          <div className="grid grid-cols-5 gap-1.5 sm:gap-4 md:gap-6 pt-4 pb-2">
             {summary.monthlyHistory.map((m) => {
               const heightPct =
                 m.recovered > 0
@@ -264,9 +264,9 @@ export const ForecastAndTeamBlock: React.FC<ForecastAndTeamBlockProps> = ({
               const isPeak = summary.peakMonth.recovered > 0 && m.key === summary.peakMonth.key;
 
               return (
-                <div key={m.key} className="flex flex-col items-center">
+                <div key={m.key} className="flex flex-col items-center min-w-0">
                   {/* Amount Label */}
-                  <div className="text-xs font-bold font-mono text-zinc-900 dark:text-white tabular-nums mb-2">
+                  <div className="text-[10px] sm:text-xs font-bold font-mono text-zinc-900 dark:text-white tabular-nums mb-2 truncate max-w-full">
                     {formatMoney(m.recovered, currency, { compact: true })}
                   </div>
 

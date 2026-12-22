@@ -1,7 +1,7 @@
 {
   "rewrites": [
     {
-      "source": "/((?!api/).*)",
+      "source": "/((?!api/|privacy-policy|terms-of-service).*)",
       "destination": "/"
     }
   ]

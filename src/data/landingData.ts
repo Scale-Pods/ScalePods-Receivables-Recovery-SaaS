@@ -320,6 +320,6 @@ export const faqs: FaqItem[] = [
   },
   {
     question: 'Is financial and customer data secure and compliant?',
-    answer: 'Yes. Hosted in MeitY-empaneled data centers with ISO 27001 and SOC 2 Type II compliance. All data is protected by end-to-end 256-bit AES encryption, and debtor information is never shared.'
+    answer: 'Yes. All data is protected by TLS encryption in transit, 256-bit AES encryption at rest, and strict row-level tenant isolation. When you connect Gmail, ScalePods requests send-only permission (gmail.send) strictly to dispatch your configured reminders—we never read your inbox or use Google Workspace data to train AI models.'
   }
 ];

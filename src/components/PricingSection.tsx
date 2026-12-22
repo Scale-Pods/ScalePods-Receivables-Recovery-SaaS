@@ -174,19 +174,19 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
         No commission cuts. No hidden percentage take rates. Pick a plan and start recovering overdue invoices with a workflow that stays professional.
       </p>
 
-      <div className="pt-1 flex items-center justify-center gap-2 text-xs text-white/75">
+      <div className="pt-1 flex flex-wrap items-center justify-center gap-2 text-xs text-white/75">
         <label htmlFor="pricing-currency" className="text-white/70">Currency</label>
         <select
           id="pricing-currency"
           value={displayCurrency}
           onChange={(e) => setDisplayCurrency(e.target.value)}
-          className="rounded-lg border border-white/20 bg-black/30 px-2.5 py-1.5 text-xs text-white backdrop-blur-sm outline-none focus:border-white/40 cursor-pointer"
+          className="rounded-lg border border-white/25 bg-zinc-900/90 px-2.5 py-1.5 text-xs font-medium text-white backdrop-blur-sm outline-none focus:border-white/50 cursor-pointer [color-scheme:dark]"
         >
           {DISPLAY_CURRENCIES.map((code) => {
             const option = CURRENCY_OPTIONS.find((c) => c.code === code);
             const label = option ? `${code} (${option.symbol})` : code;
             return (
-              <option key={code} value={code} className="text-black">
+              <option key={code} value={code} className="bg-zinc-900 text-white">
                 {label}
               </option>
             );

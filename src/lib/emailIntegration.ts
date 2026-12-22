@@ -188,7 +188,7 @@ export async function disconnectEmailIntegration(customerUid: string): Promise<b
     if (isSupabaseConfigured && supabase) {
       await supabase
         .from('user_email_integrations')
-        .update({ is_active: false, updated_at: new Date().toISOString() })
+        .update({ is_active: false, refresh_token: '', updated_at: new Date().toISOString() })
         .eq('customer_uid', customerUid);
 
       if (customerUid && customerUid !== 'local_user') {

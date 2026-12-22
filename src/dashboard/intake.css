@@ -13,8 +13,9 @@
   min-height: 52px;
   padding: 8px 14px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
   border-bottom: 1px solid rgba(15, 23, 42, 0.08);
   background: rgba(255, 255, 255, 0.92);
   backdrop-filter: blur(12px);
@@ -1368,6 +1369,10 @@
 }
 
 @media (max-width: 640px) {
+  .intake-mode-switch {
+    margin-left: 0;
+  }
+
   .intake-schedule-head {
     flex-direction: column;
   }

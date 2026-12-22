@@ -464,19 +464,19 @@ export const TierPurchaseModal: React.FC<TierPurchaseModalProps> = ({
           <p className="text-xs sm:text-sm text-white/75 max-w-2xl">
             Compare live tier entitlements, toggle monthly or annual billing, and complete checkout seamlessly via Razorpay.
           </p>
-          <div className="pt-1 flex items-center gap-2 text-xs text-white/75">
+          <div className="pt-1 flex flex-wrap items-center gap-2 text-xs text-white/75">
             <label htmlFor="upgrade-currency" className="text-white/70">Currency</label>
             <select
               id="upgrade-currency"
               value={displayCurrency}
               onChange={(e) => setDisplayCurrency(e.target.value)}
-              className="rounded-lg border border-white/20 bg-black/30 px-2.5 py-1.5 text-xs text-white backdrop-blur-sm outline-none focus:border-white/40 cursor-pointer"
+              className="rounded-lg border border-white/25 bg-zinc-900/90 px-2.5 py-1.5 text-xs font-medium text-white backdrop-blur-sm outline-none focus:border-white/50 cursor-pointer [color-scheme:dark]"
             >
               {(['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'AUD'] as const).map((code) => {
                 const option = CURRENCY_OPTIONS.find((c) => c.code === code);
                 const label = option ? `${code} (${option.symbol})` : code;
                 return (
-                  <option key={code} value={code} className="text-black">
+                  <option key={code} value={code} className="bg-zinc-900 text-white">
                     {label}
                   </option>
                 );

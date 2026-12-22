@@ -30,15 +30,49 @@
   }
 
   ::selection {
-    background-color: rgba(124, 58, 237, 0.2);
-    color: #18181b;
-    -webkit-text-fill-color: #18181b;
+    background-color: #6d28d9;
+    color: #ffffff;
+    -webkit-text-fill-color: #ffffff;
   }
 
   .dark ::selection {
-    background-color: rgba(147, 51, 234, 0.35);
-    color: #f4f4f5;
-    -webkit-text-fill-color: #f4f4f5;
+    background-color: #7c3aed;
+    color: #ffffff;
+    -webkit-text-fill-color: #ffffff;
+  }
+
+  input:-webkit-autofill,
+  input:-webkit-autofill:hover,
+  input:-webkit-autofill:focus,
+  input:-webkit-autofill:active,
+  textarea:-webkit-autofill,
+  textarea:-webkit-autofill:hover,
+  textarea:-webkit-autofill:focus,
+  select:-webkit-autofill,
+  select:-webkit-autofill:hover,
+  select:-webkit-autofill:focus {
+    -webkit-box-shadow: 0 0 0 1000px #f8fafc inset !important;
+    box-shadow: 0 0 0 1000px #f8fafc inset !important;
+    -webkit-text-fill-color: #18181b !important;
+    caret-color: #18181b;
+    transition: background-color 9999s ease-in-out 0s;
+  }
+
+  .dark input:-webkit-autofill,
+  .dark input:-webkit-autofill:hover,
+  .dark input:-webkit-autofill:focus,
+  .dark input:-webkit-autofill:active,
+  .dark textarea:-webkit-autofill,
+  .dark textarea:-webkit-autofill:hover,
+  .dark textarea:-webkit-autofill:focus,
+  .dark select:-webkit-autofill,
+  .dark select:-webkit-autofill:hover,
+  .dark select:-webkit-autofill:focus {
+    -webkit-box-shadow: 0 0 0 1000px #18181b inset !important;
+    box-shadow: 0 0 0 1000px #18181b inset !important;
+    -webkit-text-fill-color: #ffffff !important;
+    caret-color: #ffffff;
+    transition: background-color 9999s ease-in-out 0s;
   }
 }
 

@@ -140,6 +140,7 @@ export function DashboardView({
 
   const navigateToTab = (tab: ActiveTab) => {
     setActiveTab(tab);
+    setIsMobileSidebarOpen(false);
     if (typeof window === 'undefined') return;
     const route = TAB_ROUTES[tab];
     if (tabFromPath(window.location.pathname) !== tab) {
@@ -174,6 +175,7 @@ export function DashboardView({
 
   // Outreach Channel Setup Modal (AI, Call, Email, WhatsApp)
   const [isChannelSetupOpen, setIsChannelSetupOpen] = useState<boolean>(false);
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState<boolean>(false);
 
   // Invoice intake / other screens can request the setup modal (e.g. when AI
   // credentials are missing and the uploader is locked).
@@ -1931,7 +1933,7 @@ export function DashboardView({
   };
 
   return (
-    <div className="flex h-screen overflow-hidden bg-[#F8F9FD] dark:bg-[#07080D] text-zinc-900 dark:text-zinc-100 transition-colors duration-150 relative">
+    <div className="flex h-[100dvh] overflow-hidden bg-[#F8F9FD] dark:bg-[#07080D] text-zinc-900 dark:text-zinc-100 transition-colors duration-150 relative">
       {/* Animated Mesh Drift background for dark mode */}
       <div className="absolute inset-0 z-0 pointer-events-none overflow-hidden hidden dark:block" aria-hidden="true">
         <MeshDriftShader className="opacity-40" />
@@ -1962,10 +1964,12 @@ export function DashboardView({
         quota={quota}
         channelTelemetry={channelTelemetry}
         channelCapabilities={channelCapabilities}
+        isMobileOpen={isMobileSidebarOpen}
+        onCloseMobile={() => setIsMobileSidebarOpen(false)}
       />
 
       {/* Main Content Area */}
-      <div className="relative z-10 flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
+      <div className="relative z-10 flex-1 flex flex-col min-w-0 h-[100dvh] overflow-hidden">
         
         {/* Minimal Uncluttered Top Navbar with Live User Capsule & Landing Page switch */}
         <TopNavbar
@@ -1982,10 +1986,11 @@ export function DashboardView({
           onSwitchToLanding={onSwitchToLanding}
           onSignOut={onSignOut}
           onOpenUpgrade={onOpenUpgrade}
+          onOpenMobileMenu={() => setIsMobileSidebarOpen(true)}
         />
 
         {/* Scrollable Views Body */}
-        <div className="flex-1 overflow-y-auto flex flex-col">
+        <div className="relative z-10 flex-1 overflow-y-auto overflow-x-hidden flex flex-col">
           <main className={`flex-1 w-full mx-auto ${activeTab === 'intake' ? '' : 'max-w-[2200px] px-[clamp(12px,2.2vw,48px)] py-5 sm:py-6'}`}>
           
           {/* VIEW 1: MAIN CLEAN DASHBOARD (Key Metrics + Customer Table) */}
@@ -2010,7 +2015,7 @@ export function DashboardView({
                 onScrollToFocus={() => navigateToTab('focus')}
               />
 
-              <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,1fr)]">
+              <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(260px,320px)]">
                 {/* Distribution-only due-date and recovery intelligence */}
                 <PeakStatsPanel invoices={invoices} payments={verifiedPaymentsList} currency={accountCurrency} />
 

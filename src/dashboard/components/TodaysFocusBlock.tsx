@@ -195,7 +195,7 @@ export const TodaysFocusBlock: React.FC<TodaysFocusBlockProps> = ({
     <div className="space-y-6">
       {duplicateItems.length > 0 && (
         <section id="duplicate-reviews">
-          <div className="flex items-center justify-between mb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <h2 className="text-sm font-semibold text-zinc-900 dark:text-white flex items-center gap-2">
               <CopyCheck className="w-4 h-4 text-amber-600 dark:text-amber-400" />
               <span>Duplicate Invoice Reviews</span>
@@ -316,7 +316,7 @@ export const TodaysFocusBlock: React.FC<TodaysFocusBlockProps> = ({
 
       {customerItems.length > 0 && (
         <section id="customer-submissions" className="mb-8">
-          <div className="flex items-center justify-between mb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <h2 className="text-sm font-semibold text-zinc-900 dark:text-white flex items-center gap-2">
               <span>Customer Portal Submissions</span>
               <span className="text-xs font-mono font-normal text-zinc-400">
@@ -346,7 +346,7 @@ export const TodaysFocusBlock: React.FC<TodaysFocusBlockProps> = ({
           </h2>
         </div>
 
-        <div className="dashboard-card relative p-4 sm:p-5">
+        <div className={`dashboard-card relative p-4 sm:p-5 ${isLocked ? 'min-h-[240px]' : ''}`}>
           {/* Tier Lock State */}
           {isLocked && (
             <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-zinc-900/70 dark:bg-black/80 backdrop-blur-sm p-6 text-center rounded-2xl">

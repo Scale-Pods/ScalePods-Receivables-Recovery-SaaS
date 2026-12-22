@@ -12,7 +12,8 @@ import {
   Sun, 
   Settings,
   CheckCircle2,
-  SlidersHorizontal
+  SlidersHorizontal,
+  X
 } from 'lucide-react';
 import { PlanTier, BusinessEntity } from '../types/dashboard';
 import { formatPlanName } from '../../lib/planLimits';
@@ -51,6 +52,8 @@ interface SidebarProps {
   quota?: QuotaUsage;
   channelTelemetry?: ChannelTelemetryMap | null;
   channelCapabilities?: SequenceCapabilities | null;
+  isMobileOpen?: boolean;
+  onCloseMobile?: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -65,6 +68,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   quota,
   channelTelemetry = null,
   channelCapabilities = null,
+  isMobileOpen = false,
+  onCloseMobile,
 }) => {
   const [isCollapsed, setIsCollapsed] = useState(() => {
     if (typeof window !== 'undefined') {
@@ -72,6 +77,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
     return false;
   });
+  const showExpanded = !isCollapsed || isMobileOpen;
 
   const activeChannelStats = React.useMemo(
     () => enabledChannelStats(buildChannelUsageStats(channelTelemetry, planTier, channelCapabilities)),
@@ -107,6 +113,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }, []);
 
   const handleOpenChannelSetup = () => {
+    onCloseMobile?.();
     if (onOpenChannelSetup) {
       onOpenChannelSetup();
     } else {
@@ -115,14 +122,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   useEffect(() => {
+    if (!isMobileOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onCloseMobile?.();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [isMobileOpen, onCloseMobile]);
+
+  useEffect(() => {
     const handleResize = () => {
       if (window.innerWidth < 1024) {
         setIsCollapsed(true);
       }
+      if (window.innerWidth >= 768) {
+        onCloseMobile?.();
+      }
     };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
-  }, []);
+  }, [onCloseMobile]);
 
   const navItems = [
     { id: 'overview' as ActiveTab, label: 'Dashboard', icon: LayoutDashboard },
@@ -133,134 +152,154 @@ export const Sidebar: React.FC<SidebarProps> = ({
   ];
 
   return (
-    <aside 
-      className={`dashboard-card sidebar-card z-30 m-3 flex h-[calc(100vh-1.5rem)] shrink-0 select-none flex-col top-3 transition-all duration-200 ${
-        isCollapsed ? 'w-16' : 'w-64'
-      }`}
-    >
-      {/* Brand Header */}
-      <div className={`h-[118px] shrink-0 box-border border-b border-slate-200/90 dark:border-zinc-800/80 flex flex-col items-center justify-center ${
-        isCollapsed ? 'px-2' : 'px-4'
-      }`}>
-        {!isCollapsed ? (
-          <div 
-            onClick={() => setActiveTab('overview')}
-            className="flex items-center cursor-pointer select-none"
-          >
-            <img
-              src={isDark ? '/scalepods-logo-white.png' : '/scalepods-logo-dark.png'}
-              alt="ScalePods"
-              className="h-6 w-auto object-contain"
-            />
-          </div>
-        ) : (
-          <button
-            onClick={() => setActiveTab('overview')}
-            className="w-9 h-9 rounded-xl flex items-center justify-center font-bold text-xs font-mono text-zinc-900 dark:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer shrink-0 border border-zinc-200 dark:border-zinc-800"
-            title="ScalePods Dashboard"
-            aria-label="ScalePods Dashboard"
-          >
-            SP
-          </button>
-        )}
-      </div>
-
-      {/* Retract control, centred on the right edge */}
-      <button
-        onClick={() => setIsCollapsed((value) => !value)}
-        className={`absolute -right-2.5 top-1/2 z-40 -translate-y-1/2 rounded-full border border-slate-200 bg-white/95 p-1.5 text-zinc-400 shadow-[0_8px_20px_-8px_rgba(15,23,42,0.5)] backdrop-blur-md transition-colors hover:text-zinc-900 hover:bg-white dark:border-zinc-700 dark:bg-[#111218]/95 dark:text-zinc-400 dark:hover:text-white dark:hover:bg-[#15161d] cursor-pointer ${
-          isCollapsed ? 'p-1' : ''
-        }`}
-        title={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-        aria-label={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+    <>
+      {isMobileOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-black/60 backdrop-blur-xs md:hidden"
+          onClick={onCloseMobile}
+          aria-hidden="true"
+        />
+      )}
+      <aside 
+        className={`dashboard-card sidebar-card fixed inset-y-0 left-0 z-50 m-2 flex h-[calc(100dvh-1rem)] w-[min(17.5rem,calc(100vw-1.5rem))] shrink-0 select-none flex-col transition-all duration-200 md:sticky md:top-3 md:z-30 md:m-3 md:h-[calc(100dvh-1.5rem)] md:translate-x-0 md:opacity-100 md:pointer-events-auto ${
+          isMobileOpen
+            ? 'translate-x-0 opacity-100 pointer-events-auto'
+            : '-translate-x-[120%] opacity-0 pointer-events-none'
+        } ${isCollapsed ? 'md:w-16' : 'md:w-64'}`}
       >
-        {isCollapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
-      </button>
-
-      {/* Quick Action */}
-      <div className="p-3 border-b border-slate-200/90 dark:border-zinc-800/60">
-        <button
-          onClick={() => setActiveTab('intake')}
-          className={`w-full py-2 px-3.5 rounded-xl text-sm font-semibold text-white bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-600 hover:opacity-95 shadow-md shadow-purple-600/30 hover:shadow-purple-600/40 transition-all flex items-center justify-center gap-2 cursor-pointer ${
-            isCollapsed ? 'px-1' : ''
-          }`}
-          title="Add Invoice"
-        >
-          <Plus className="w-4 h-4 flex-shrink-0" />
-          {!isCollapsed && <span>Add Invoice</span>}
-        </button>
-      </div>
-
-      {/* Nav List */}
-      <nav className={`flex-1 space-y-3 overflow-y-auto py-4 ${
-        isCollapsed ? 'px-1.5' : 'px-3'
-      }`}>
-        {navItems.map((item) => {
-          const isActive = activeTab === item.id;
-          const Icon = item.icon;
-
-          return (
+        {/* Brand Header */}
+        <div className={`relative h-[88px] md:h-[118px] shrink-0 box-border border-b border-slate-200/90 dark:border-zinc-800/80 flex flex-col items-center justify-center ${
+          showExpanded ? 'px-4' : 'px-2'
+        }`}>
+          {onCloseMobile && (
             <button
-              key={item.id}
-              onClick={() => setActiveTab(item.id)}
-              data-accent="violet"
-              className={`dashboard-card flex w-full items-center gap-3 px-3 py-3 text-sm ${
-                isActive
-                  ? 'is-selected font-bold text-purple-700 dark:text-purple-300'
-                  : 'font-medium text-zinc-600 hover:bg-zinc-100/80 dark:text-zinc-400 dark:hover:bg-zinc-900 dark:hover:text-zinc-100'
-              }`}
-              title={item.label}
+              type="button"
+              onClick={onCloseMobile}
+              aria-label="Close navigation menu"
+              className="md:hidden absolute right-3 top-3 p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
             >
-              <Icon className={`w-[18px] h-[18px] flex-shrink-0 ${isActive ? 'text-purple-600 dark:text-purple-400' : 'text-zinc-400'}`} />
-              
-              {!isCollapsed && (
-                <div className="flex items-center justify-between flex-1 min-w-0">
-                  <span className="truncate">{item.label}</span>
-                  {item.badge && (
-                    <span className="px-2 py-0.5 rounded-full text-xs font-mono bg-amber-500/15 text-amber-700 dark:text-amber-400 font-bold border border-amber-500/20">
-                      {item.badge}
-                    </span>
-                  )}
-                </div>
-              )}
+              <X className="w-4 h-4" />
             </button>
-          );
-        })}
-      </nav>
-
-      {/* Bottom Controls */}
-      <div className="border-t border-slate-200/90 dark:border-zinc-800/80 p-3 space-y-2">
-        {/* Channel Configuration */}
-        <button
-          type="button"
-          onClick={handleOpenChannelSetup}
-          className={`group flex w-full items-center gap-2.5 rounded-xl border border-zinc-200/90 bg-white px-2.5 py-2 text-left transition-colors hover:border-purple-300 hover:bg-purple-50/60 dark:border-zinc-800 dark:bg-[#0B0C12] dark:hover:border-purple-500/40 dark:hover:bg-purple-500/[0.07] cursor-pointer ${
-            isCollapsed ? 'justify-center px-1.5' : ''
-          }`}
-          title="Configure AI, Call, Email & WhatsApp"
-          aria-label="Configure outreach channels"
-        >
-          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-purple-200/70 bg-gradient-to-tr from-purple-500/10 to-indigo-500/10 text-purple-600 dark:border-purple-800/60 dark:text-purple-400">
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-          </span>
-
-          {!isCollapsed && (
-            <>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[11px] font-bold text-zinc-800 group-hover:text-purple-700 dark:text-zinc-200 dark:group-hover:text-purple-300">
-                  Configure Channels
-                </span>
-                <span className="block truncate text-[10px] font-medium text-zinc-500 dark:text-zinc-400">
-                  {enabledChannelLabel}
-                </span>
-              </span>
-              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-300 transition-transform group-hover:translate-x-0.5 group-hover:text-purple-500 dark:text-zinc-600" />
-            </>
           )}
+          {showExpanded ? (
+            <div 
+              onClick={() => setActiveTab('overview')}
+              className="flex items-center cursor-pointer select-none"
+            >
+              <img
+                src={isDark ? '/scalepods-logo-white.png' : '/scalepods-logo-dark.png'}
+                alt="ScalePods"
+                className="h-6 w-auto object-contain"
+              />
+            </div>
+          ) : (
+            <button
+              onClick={() => setActiveTab('overview')}
+              className="w-9 h-9 rounded-xl flex items-center justify-center font-bold text-xs font-mono text-zinc-900 dark:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer shrink-0 border border-zinc-200 dark:border-zinc-800"
+              title="ScalePods Dashboard"
+              aria-label="ScalePods Dashboard"
+            >
+              SP
+            </button>
+          )}
+        </div>
+
+        {/* Retract control, centred on the right edge (tablet/desktop) */}
+        <button
+          onClick={() => setIsCollapsed((value) => !value)}
+          className={`hidden md:inline-flex absolute -right-2.5 top-1/2 z-40 -translate-y-1/2 rounded-full border border-slate-200 bg-white/95 p-1.5 text-zinc-400 shadow-[0_8px_20px_-8px_rgba(15,23,42,0.5)] backdrop-blur-md transition-colors hover:text-zinc-900 hover:bg-white dark:border-zinc-700 dark:bg-[#111218]/95 dark:text-zinc-400 dark:hover:text-white dark:hover:bg-[#15161d] cursor-pointer ${
+            isCollapsed ? 'p-1' : ''
+          }`}
+          title={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          aria-label={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+        >
+          {isCollapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
         </button>
 
-        {/* Monthly Quota Mini Card */}
-        {!isCollapsed && quota && (
+        {/* Quick Action */}
+        <div className="p-3 border-b border-slate-200/90 dark:border-zinc-800/60">
+          <button
+            onClick={() => setActiveTab('intake')}
+            className={`w-full py-2 px-3.5 rounded-xl text-sm font-semibold text-white bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-600 hover:opacity-95 shadow-md shadow-purple-600/30 hover:shadow-purple-600/40 transition-all flex items-center justify-center gap-2 cursor-pointer ${
+              !showExpanded ? 'px-1' : ''
+            }`}
+            title="Add Invoice"
+          >
+            <Plus className="w-4 h-4 flex-shrink-0" />
+            {showExpanded && <span>Add Invoice</span>}
+          </button>
+        </div>
+
+        {/* Nav List */}
+        <nav className={`flex-1 space-y-3 overflow-y-auto py-4 ${
+          !showExpanded ? 'px-1.5' : 'px-3'
+        }`}>
+          {navItems.map((item) => {
+            const isActive = activeTab === item.id;
+            const Icon = item.icon;
+
+            return (
+              <button
+                key={item.id}
+                onClick={() => setActiveTab(item.id)}
+                data-accent="violet"
+                className={`dashboard-card flex w-full items-center gap-3 px-3 py-3 text-sm ${
+                  isActive
+                    ? 'is-selected font-bold text-purple-700 dark:text-purple-300'
+                    : 'font-medium text-zinc-600 hover:bg-zinc-100/80 dark:text-zinc-400 dark:hover:bg-zinc-900 dark:hover:text-zinc-100'
+                }`}
+                title={item.label}
+              >
+                <Icon className={`w-[18px] h-[18px] flex-shrink-0 ${isActive ? 'text-purple-600 dark:text-purple-400' : 'text-zinc-400'}`} />
+                
+                {showExpanded && (
+                  <div className="flex items-center justify-between flex-1 min-w-0">
+                    <span className="truncate">{item.label}</span>
+                    {item.badge && (
+                      <span className="px-2 py-0.5 rounded-full text-xs font-mono bg-amber-500/15 text-amber-700 dark:text-amber-400 font-bold border border-amber-500/20">
+                        {item.badge}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Bottom Controls */}
+        <div className="border-t border-slate-200/90 dark:border-zinc-800/80 p-3 space-y-2">
+          {/* Channel Configuration */}
+          <button
+            type="button"
+            onClick={handleOpenChannelSetup}
+            className={`group flex w-full items-center gap-2.5 rounded-xl border border-zinc-200/90 bg-white px-2.5 py-2 text-left transition-colors hover:border-purple-300 hover:bg-purple-50/60 dark:border-zinc-800 dark:bg-[#0B0C12] dark:hover:border-purple-500/40 dark:hover:bg-purple-500/[0.07] cursor-pointer ${
+              !showExpanded ? 'justify-center px-1.5' : ''
+            }`}
+            title="Configure AI, Call, Email & WhatsApp"
+            aria-label="Configure outreach channels"
+          >
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-purple-200/70 bg-gradient-to-tr from-purple-500/10 to-indigo-500/10 text-purple-600 dark:border-purple-800/60 dark:text-purple-400">
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+            </span>
+
+            {showExpanded && (
+              <>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[11px] font-bold text-zinc-800 group-hover:text-purple-700 dark:text-zinc-200 dark:group-hover:text-purple-300">
+                    Configure Channels
+                  </span>
+                  <span className="block truncate text-[10px] font-medium text-zinc-500 dark:text-zinc-400">
+                    {enabledChannelLabel}
+                  </span>
+                </span>
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-300 transition-transform group-hover:translate-x-0.5 group-hover:text-purple-500 dark:text-zinc-600" />
+              </>
+            )}
+          </button>
+
+          {/* Monthly Quota Mini Card */}
+          {showExpanded && quota && (
           <div className="dashboard-card space-y-2 p-2.5 text-xs">
             <div className="flex items-center justify-between">
               <span className="font-semibold text-[11px] text-zinc-500 dark:text-zinc-400">Monthly Quota</span>
@@ -333,7 +372,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         )}
 
-        {!isCollapsed ? (
+        {showExpanded ? (
           <div className="pt-2.5 border-t border-zinc-200 dark:border-zinc-800/60 flex items-center justify-between px-1.5">
             <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400 font-semibold tracking-wider">
               {formatPlanName(planTier)}
@@ -341,7 +380,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
             <div className="flex items-center gap-1">
               <button
-                onClick={onOpenPlanSettings}
+                onClick={() => {
+                  onCloseMobile?.();
+                  onOpenPlanSettings();
+                }}
                 className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
                 title="Settings & Connected Mailbox"
               >
@@ -360,7 +402,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         ) : (
           <div className="flex flex-col items-center gap-1.5 pt-1.5">
             <button
-              onClick={onOpenPlanSettings}
+              onClick={() => {
+                onCloseMobile?.();
+                onOpenPlanSettings();
+              }}
               className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-white cursor-pointer"
               title="Settings & Connected Mailbox"
             >
@@ -390,6 +435,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           />,
           document.body
         )}
-    </aside>
+      </aside>
+    </>
   );
 };

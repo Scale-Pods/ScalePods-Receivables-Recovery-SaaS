@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Sparkles, LogOut, UserRound, Building2, Mail, ChevronDown, ArrowUpRight } from 'lucide-react';
+import { Sparkles, LogOut, UserRound, Building2, Mail, ChevronDown, ArrowUpRight, Menu } from 'lucide-react';
 import { PlanTier, BusinessEntity } from '../types/dashboard';
 import { ActiveTab } from './Sidebar';
 import { formatPlanName } from '../../lib/planLimits';
@@ -19,6 +19,7 @@ interface TopNavbarProps {
   onSignOut?: () => void;
   onOpenUpgrade?: () => void;
   onOpenAccount?: () => void;
+  onOpenMobileMenu?: () => void;
 }
 
 export const TopNavbar: React.FC<TopNavbarProps> = ({
@@ -26,6 +27,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   onOpenPlanSettings,
   onSignOut,
   onOpenAccount,
+  onOpenMobileMenu,
   currentUser,
 }) => {
   const [isAccountMenuOpen, setIsAccountMenuOpen] = useState(false);
@@ -59,12 +61,24 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   };
 
   return (
-    <header className="sticky top-3 z-20 mx-4 mt-3 sm:mx-6 h-[62px] shrink-0 box-border rounded-full border border-white/80 bg-[linear-gradient(145deg,#fbfbff_0%,#f1f3fa_100%)] px-4 sm:px-6 flex items-center justify-between shadow-[10px_10px_22px_rgba(166,171,189,0.22),-10px_-10px_22px_rgba(255,255,255,0.9),inset_2px_2px_4px_rgba(255,255,255,0.85)] dark:border-white/10 dark:bg-[linear-gradient(160deg,rgba(24,26,40,0.55)_0%,rgba(12,14,24,0.38)_100%)] dark:backdrop-blur-xl dark:backdrop-saturate-150 dark:shadow-[0_18px_40px_-26px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.12)]">
+    <header className="sticky top-2.5 sm:top-3 z-40 mx-3 mt-2.5 sm:mx-6 sm:mt-3 h-[58px] sm:h-[62px] shrink-0 box-border rounded-full border border-white/80 bg-[linear-gradient(145deg,#fbfbff_0%,#f1f3fa_100%)] px-3 sm:px-6 flex items-center justify-between gap-2 shadow-[10px_10px_22px_rgba(166,171,189,0.22),-10px_-10px_22px_rgba(255,255,255,0.9),inset_2px_2px_4px_rgba(255,255,255,0.85)] dark:border-white/10 dark:bg-[linear-gradient(160deg,rgba(24,26,40,0.55)_0%,rgba(12,14,24,0.38)_100%)] dark:backdrop-blur-xl dark:backdrop-saturate-150 dark:shadow-[0_18px_40px_-26px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.12)]">
+      {/* Mobile Sidebar Trigger */}
+      {onOpenMobileMenu && (
+        <button
+          type="button"
+          onClick={onOpenMobileMenu}
+          aria-label="Open navigation menu"
+          className="md:hidden inline-flex items-center justify-center p-2 rounded-full text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800/70 transition-colors cursor-pointer shrink-0"
+        >
+          <Menu className="w-5 h-5" />
+        </button>
+      )}
+
       {/* Right Controls: Upgrade, then My Account in the old Sign Out slot */}
-      <div className="ml-auto flex items-center gap-2 sm:gap-3">
+      <div className="ml-auto flex items-center gap-1.5 sm:gap-3 min-w-0">
         <button
           onClick={handleUpgradeClick}
-          className="flex items-center gap-1.5 px-3.5 py-1.5 sm:px-4 sm:py-2 rounded-full text-xs sm:text-sm font-semibold text-white bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-600 hover:opacity-95 shadow-md shadow-purple-600/35 hover:shadow-purple-600/50 transition-all cursor-pointer"
+          className="flex items-center gap-1.5 px-3 py-1.5 sm:px-4 sm:py-2 rounded-full text-xs sm:text-sm font-semibold text-white bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-600 hover:opacity-95 shadow-md shadow-purple-600/35 hover:shadow-purple-600/50 transition-all cursor-pointer shrink-0"
           title="Upgrade Plan Tier"
         >
           <Sparkles className="w-3.5 h-3.5" />
@@ -79,7 +93,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
               title="My Account"
               aria-label="My Account"
               aria-expanded={isAccountMenuOpen}
-              className={`group flex items-center gap-2 rounded-full px-2.5 py-1.5 text-left transition-colors cursor-pointer min-w-0 ${
+              className={`group flex items-center gap-1.5 sm:gap-2 rounded-full px-2 sm:px-2.5 py-1.5 text-left transition-colors cursor-pointer min-w-0 ${
                 isAccountMenuOpen
                   ? 'bg-purple-50 dark:bg-purple-500/10'
                   : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800/60'
@@ -118,7 +132,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
             </button>
 
             {isAccountMenuOpen && (
-              <div className="absolute right-0 top-[calc(100%+8px)] z-50 w-[min(20rem,calc(100vw-2rem))] rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-[#0B0C12] shadow-2xl shadow-zinc-900/20 p-2 animate-in fade-in duration-150">
+              <div className="absolute right-0 top-[calc(100%+10px)] z-50 w-[min(20rem,calc(100vw-1.5rem))] rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-[#0B0C12] shadow-2xl shadow-zinc-900/20 p-2 animate-in fade-in duration-150">
                 {/* Account details card */}
                 <div className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/80 dark:bg-zinc-900/70 p-3 space-y-2">
                   <div className="flex items-center gap-2 min-w-0">

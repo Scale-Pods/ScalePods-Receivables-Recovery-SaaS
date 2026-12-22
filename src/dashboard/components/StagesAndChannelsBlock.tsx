@@ -121,7 +121,7 @@ export const StagesAndChannelsBlock: React.FC<StagesAndChannelsBlockProps> = ({
         </div>
       </div>
 
-      <div className="relative">
+      <div className={`relative ${isLocked ? 'min-h-[240px]' : ''}`}>
         {/* Upgrade Wall Overlay */}
         {isLocked && (
           <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-zinc-900/60 dark:bg-black/75 backdrop-blur-sm rounded-2xl p-6 text-center">

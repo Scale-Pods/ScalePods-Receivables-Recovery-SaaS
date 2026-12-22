@@ -1,6 +1,5 @@
-import React, { useMemo } from 'react';
-import { CalendarClock, Sparkles } from 'lucide-react';
-import Card, { type CardData } from '@/components/ui/course-design-cards';
+﻿import React, { useMemo } from 'react';
+import { AlertCircle, CalendarClock, CheckCircle2, Clock3, FileCheck2, Gavel, Handshake } from 'lucide-react';
 import type { Invoice, PaymentRecord } from '../types/dashboard';
 import { formatMoney } from '../utils/formatters';
 import { isClosedInvoice } from '../utils/peakStats';
@@ -26,7 +25,6 @@ function formatCardDate(value?: string | null): string {
   return new Intl.DateTimeFormat('en-IN', {
     day: '2-digit',
     month: 'short',
-    year: 'numeric',
   }).format(date);
 }
 
@@ -42,42 +40,22 @@ function firstDate(
     ?.toISOString();
 }
 
-function initials(name: string): string {
-  return name
-    .trim()
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((part) => part.charAt(0).toUpperCase())
-    .join('');
-}
-
-function avatarsFor(invoices: Invoice[]) {
-  const top = [...invoices]
-    .sort((a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0))
-    .slice(0, 2);
-
-  return {
-    imgSrc1: top[0]?.avatarUrl,
-    imgAlt1: top[0]?.customerName,
-    avatarInitials1: top[0] ? initials(top[0].customerName) : undefined,
-    imgSrc2: top[1]?.avatarUrl,
-    imgAlt2: top[1]?.customerName,
-    avatarInitials2: top[1] ? initials(top[1].customerName) : undefined,
-  };
-}
-
 function sumAmount(invoices: Invoice[]): number {
   return invoices.reduce((sum, invoice) => sum + (Number(invoice.amount) || 0), 0);
 }
 
-function share(part: number, total: number): string {
-  return `${(total > 0 ? (part / total) * 100 : 0).toFixed(1)}%`;
-}
+type AttentionItem = {
+  id: string;
+  label: string;
+  value: string;
+  meta: string;
+  icon: React.ReactNode;
+  tone: string;
+};
 
 export function CourseDesignCardsPanel({ invoices, payments, currency = 'INR' }: CourseDesignCardsPanelProps) {
-  const cards = useMemo<CardData[]>(() => {
+  const items = useMemo<AttentionItem[]>(() => {
     const activeInvoices = invoices.filter((invoice) => !isClosedInvoice(invoice));
-    const activeTotal = activeInvoices.length;
 
     const promisedInvoices = activeInvoices.filter(
       (invoice) => invoice.status === 'promise' || Boolean(invoice.promisedDate)
@@ -113,91 +91,86 @@ export function CourseDesignCardsPanel({ invoices, payments, currency = 'INR' }:
 
     return [
       {
-        id: 1,
-        colorClass: 'recovr-purple',
-        date: formatCardDate(firstDate(promisedInvoices, (invoice) => invoice.promisedDate)),
-        title: 'Promise tracker',
-        description: `${formatMoney(sumAmount(promisedInvoices), currency, { compact: true })} across ${promisedInvoices.length} customer promise${promisedInvoices.length === 1 ? '' : 's'}`,
-        progressPercent: share(promisedInvoices.length, activeTotal),
-        progressValue: `${promisedInvoices.length}/${activeTotal}`,
-        countdownText: `${promisedInvoices.length} tracked`,
-        infoText: "Source: invoice.status = 'promise' and promisedDate on active invoices in the logged-in account's ledger. Excludes paid and Done invoices.",
-        ...avatarsFor(promisedInvoices),
+        id: 'promises',
+        label: 'Promises to track',
+        value: `${promisedInvoices.length}`,
+        meta: `${formatMoney(sumAmount(promisedInvoices), currency, { compact: true })} · ${formatCardDate(firstDate(promisedInvoices, (i) => i.promisedDate))}`,
+        icon: <Handshake className="h-4 w-4" />,
+        tone: 'text-violet-600 bg-violet-50 dark:text-violet-300 dark:bg-violet-500/10',
       },
       {
-        id: 2,
-        colorClass: 'recovr-orange',
-        date: formatCardDate(firstDate(flaggedInvoices, (invoice) => invoice.dueDate)),
-        title: 'Disputes & tickets',
-        description: `${formatMoney(sumAmount(flaggedInvoices), currency, { compact: true })} across ${flaggedInvoices.length} flagged account${flaggedInvoices.length === 1 ? '' : 's'}`,
-        progressPercent: share(flaggedInvoices.length, activeTotal),
-        progressValue: `${flaggedInvoices.length}/${activeTotal}`,
-        countdownText: `${flaggedInvoices.length} flagged`,
-        infoText: 'Source: hasDispute and hasTicket flags on active ledger invoices. Each flagged invoice is counted once, even when both flags are present.',
-        ...avatarsFor(flaggedInvoices),
+        id: 'disputes',
+        label: 'Disputes & tickets',
+        value: `${flaggedInvoices.length}`,
+        meta: `${formatMoney(sumAmount(flaggedInvoices), currency, { compact: true })} flagged`,
+        icon: <Gavel className="h-4 w-4" />,
+        tone: 'text-amber-600 bg-amber-50 dark:text-amber-300 dark:bg-amber-500/10',
       },
       {
-        id: 3,
-        colorClass: 'recovr-blue',
-        date: formatCardDate(
-          firstDate(proofReviewInvoices, (invoice) => invoice.proofFile?.uploadDate ?? invoice.dueDate)
-        ),
-        title: 'Proof verification',
-        description: `${formatMoney(sumAmount(proofReviewInvoices), currency, { compact: true })} awaiting review across ${proofReviewInvoices.length} case${proofReviewInvoices.length === 1 ? '' : 's'}`,
-        progressPercent: share(proofReviewInvoices.length, activeTotal),
-        progressValue: `${proofReviewInvoices.length}/${activeTotal}`,
-        countdownText: `${proofReviewInvoices.length} reviews`,
-        infoText: "Source: invoice.hasProofFile plus payment records with status = 'pending'. Invoices are de-duplicated by invoice id/number before counting.",
-        ...avatarsFor(proofReviewInvoices),
+        id: 'proofs',
+        label: 'Proofs to review',
+        value: `${proofReviewInvoices.length}`,
+        meta: `${formatMoney(sumAmount(proofReviewInvoices), currency, { compact: true })} awaiting review`,
+        icon: <FileCheck2 className="h-4 w-4" />,
+        tone: 'text-blue-600 bg-blue-50 dark:text-blue-300 dark:bg-blue-500/10',
       },
       {
-        id: 4,
-        colorClass: 'recovr-slate',
-        date: formatCardDate(firstDate(stageInvoices, (invoice) => invoice.dueDate)),
-        title: 'Cadence stage',
-        description: `${formatMoney(sumAmount(stageInvoices), currency, { compact: true })} in ${targetStage} — the most advanced active stage`,
-        progressPercent: share(stageInvoices.length, activeTotal),
-        progressValue: `${stageInvoices.length}/${activeTotal}`,
-        countdownText: `${stageInvoices.length} in cadence`,
-        infoText: 'Source: currentStage on active recovery invoices. The card highlights the most advanced stage with work still open, so it does not repeat the paid/closed totals above.',
-        ...avatarsFor(stageInvoices),
+        id: 'stage',
+        label: 'Top cadence stage',
+        value: `${stageInvoices.length}`,
+        meta: `${targetStage} · ${formatMoney(sumAmount(stageInvoices), currency, { compact: true })}`,
+        icon: <Clock3 className="h-4 w-4" />,
+        tone: 'text-slate-600 bg-slate-100 dark:text-slate-300 dark:bg-white/10',
       },
     ];
   }, [invoices, payments, currency]);
 
-  const queueCount = cards.length;
   const activeCount = invoices.filter((invoice) => !isClosedInvoice(invoice)).length;
+  const needsAttention = items.reduce((sum, item) => sum + (Number(item.value) || 0), 0);
 
   return (
-    <section aria-label="Recovery action queues" className="dashboard-card p-4 sm:p-5">
-      <div className="flex flex-wrap items-start justify-between gap-4">
+    <section aria-label="Needs attention summary" className="dashboard-card p-4 sm:p-5">
+      <div className="flex items-start justify-between gap-3">
         <div>
-          <div className="inline-flex items-center gap-2 rounded-full border border-violet-200 bg-violet-50 px-3 py-1 text-[10px] font-semibold uppercase tracking-[0.18em] text-violet-700 dark:border-violet-400/20 dark:bg-violet-500/10 dark:text-violet-200">
-            <Sparkles className="h-3.5 w-3.5" />
-            Workflow signals
+          <div className="inline-flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-[10px] font-semibold uppercase tracking-[0.18em] text-amber-700 dark:border-amber-400/20 dark:bg-amber-500/10 dark:text-amber-200">
+            <AlertCircle className="h-3.5 w-3.5" />
+            Needs attention
           </div>
           <h2 className="mt-2 text-lg font-semibold tracking-tight text-slate-900 dark:text-white sm:text-xl">
-            Action queues
+            Action summary
           </h2>
-          <p className="mt-1 max-w-xl text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-            Work that needs attention from the live ledger and payment proofs. No financial totals are repeated from the KPI cards above.
+          <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+            Key follow-ups from the live ledger.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300">
-            <CalendarClock className="h-3.5 w-3.5 text-violet-600 dark:text-violet-300" />
-            <span className="font-semibold text-slate-900 dark:text-white">{queueCount}</span> live queues
-          </span>
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300">
-            <span className="font-semibold text-slate-900 dark:text-white">{activeCount}</span> active invoices
-          </span>
-        </div>
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300">
+          <span className="font-semibold text-slate-900 dark:text-white">{activeCount}</span> active
+        </span>
       </div>
 
-      <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {cards.map((card) => (
-          <Card key={card.id} data={card} />
+      <div className="mt-4 space-y-3">
+        {items.map((item) => (
+          <div
+            key={item.id}
+            className="flex items-center gap-3 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-3 dark:border-white/10 dark:bg-white/[0.03]"
+          >
+            <div className={`flex h-9 w-9 flex-none items-center justify-center rounded-lg ${item.tone}`}>
+              {item.icon}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <p className="truncate text-sm font-medium text-slate-800 dark:text-slate-100">{item.label}</p>
+                <span className="text-sm font-semibold tabular-nums text-slate-900 dark:text-white">{item.value}</span>
+              </div>
+              <p className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">{item.meta}</p>
+            </div>
+          </div>
         ))}
+      </div>
+
+      <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-200/80 bg-emerald-50/70 px-3 py-2.5 text-xs text-emerald-800 dark:border-emerald-400/20 dark:bg-emerald-500/10 dark:text-emerald-200">
+        <CheckCircle2 className="h-4 w-4 flex-none" />
+        <span>{needsAttention === 0 ? 'No urgent follow-ups right now.' : `${needsAttention} items across follow-up queues.`}</span>
       </div>
     </section>
   );

@@ -50,10 +50,10 @@ export function PeakStatsPanel({ invoices, payments, currency = 'INR' }: PeakSta
   useEffect(() => {
     const updateWidth = () => {
       const containerWidth = containerRef.current?.clientWidth ?? Math.max(240, window.innerWidth - 64);
-      const fourUp = containerWidth >= 900;
+      const threeUp = containerWidth >= 860;
       const twoUp = containerWidth >= 560;
-      const nextWidth = fourUp
-        ? Math.min((containerWidth - 60) / 4, 360)
+      const nextWidth = threeUp
+        ? Math.min((containerWidth - 40) / 3, 380)
         : twoUp
         ? Math.min((containerWidth - 20) / 2, 360)
         : Math.min(containerWidth, 420);
@@ -78,20 +78,16 @@ export function PeakStatsPanel({ invoices, payments, currency = 'INR' }: PeakSta
 
   const currentSeries = insights.series[period];
   const currentOverdueSeries = insights.overdueSeries[period];
-  const currentSettlementSeries = insights.settlementSeries[period];
 
   const openPeak = peakBucket(currentSeries.openAmount);
   const closedPeak = peakBucket(currentSeries.closedAmount);
   const overduePeak = peakBucket(currentOverdueSeries);
-  const settlementPeak = peakBucket(currentSettlementSeries);
 
   const openScale = scaleCurrencyValue(openPeak.amount, currency);
   const closedScale = scaleCurrencyValue(closedPeak.amount, currency);
   const overdueScale = scaleCurrencyValue(overduePeak.amount, currency);
-  const settlementScale = scaleCurrencyValue(settlementPeak.amount, currency);
 
   const anchorLabel = formatAnchorLabel(insights.anchorDate);
-  const settlementAnchorLabel = formatAnchorLabel(insights.settlementAnchorDate);
   const periodLabel = period.toLowerCase();
 
   const formatPeakAmount = (val: number) => formatGraphValue(val, currency);
@@ -128,7 +124,7 @@ export function PeakStatsPanel({ invoices, payments, currency = 'INR' }: PeakSta
         </div>
       </div>
 
-      <div ref={containerRef} className="relative mt-5 grid grid-cols-1 justify-items-center gap-5 lg:grid-cols-2 xl:grid-cols-4">
+      <div ref={containerRef} className="relative mt-5 grid grid-cols-1 justify-items-center gap-5 sm:grid-cols-2 lg:grid-cols-3">
         <PeakChart
           width={chartWidth}
           accent="#8b80c4"
@@ -181,24 +177,6 @@ export function PeakStatsPanel({ invoices, payments, currency = 'INR' }: PeakSta
           updatedText="Amount by days overdue"
           infoText={`Source: due date and daysOverdue on active ledger invoices. Headline is the largest ${periodLabel} ageing band; the overdue total is shown in the KPI card above.`}
           trend="none"
-          formatValue={formatPeakAmount}
-        />
-        <PeakChart
-          width={chartWidth}
-          accent="#8b80c4"
-          period={period}
-          periods={PERIODS}
-          onPeriodChange={(next) => setPeriod(next as PeakPeriod)}
-          data={currentSettlementSeries.data}
-          labels={currentSettlementSeries.labels}
-          value={settlementScale.value}
-          valueSuffix={settlementScale.suffix}
-          decimals={settlementScale.decimals}
-          title="Peak settlement day"
-          caption={`${settlementPeak.label} · ${insights.pendingPaymentsCount} proofs pending`}
-          updatedText={`Settled by date · ${settlementAnchorLabel}`}
-          infoText={`Source: payment records with status = verified and their settledAt date. Headline is the largest ${periodLabel} settlement bucket; pending proofs are counted separately.`}
-          trend={insights.verifiedPaymentsAmount > 0 ? 'up' : 'none'}
           formatValue={formatPeakAmount}
         />
       </div>

@@ -59,12 +59,12 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   };
 
   return (
-    <header className="sticky top-0 z-20 h-[70px] shrink-0 box-border border-b border-white/80 bg-white/65 backdrop-blur-xl backdrop-saturate-150 dark:border-zinc-800/80 dark:bg-[#07080D]/90 dark:backdrop-blur-md px-[clamp(12px,2.2vw,48px)] flex items-center justify-between shadow-[0_10px_30px_-24px_rgba(76,29,149,0.35)]">
+    <header className="sticky top-3 z-20 mx-4 mt-3 sm:mx-6 h-[62px] shrink-0 box-border rounded-full border border-white/80 bg-[linear-gradient(145deg,#fbfbff_0%,#f1f3fa_100%)] px-4 sm:px-6 flex items-center justify-between shadow-[10px_10px_22px_rgba(166,171,189,0.22),-10px_-10px_22px_rgba(255,255,255,0.9),inset_2px_2px_4px_rgba(255,255,255,0.85)] dark:border-white/10 dark:bg-[linear-gradient(160deg,rgba(24,26,40,0.55)_0%,rgba(12,14,24,0.38)_100%)] dark:backdrop-blur-xl dark:backdrop-saturate-150 dark:shadow-[0_18px_40px_-26px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.12)]">
       {/* Right Controls: Upgrade, then My Account in the old Sign Out slot */}
       <div className="ml-auto flex items-center gap-2 sm:gap-3">
         <button
           onClick={handleUpgradeClick}
-          className="flex items-center gap-1.5 px-3.5 py-1.5 sm:px-4 sm:py-2 rounded-xl text-xs sm:text-sm font-semibold text-white bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-600 hover:opacity-95 shadow-md shadow-purple-600/35 hover:shadow-purple-600/50 transition-all cursor-pointer"
+          className="flex items-center gap-1.5 px-3.5 py-1.5 sm:px-4 sm:py-2 rounded-full text-xs sm:text-sm font-semibold text-white bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-600 hover:opacity-95 shadow-md shadow-purple-600/35 hover:shadow-purple-600/50 transition-all cursor-pointer"
           title="Upgrade Plan Tier"
         >
           <Sparkles className="w-3.5 h-3.5" />
@@ -79,7 +79,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
               title="My Account"
               aria-label="My Account"
               aria-expanded={isAccountMenuOpen}
-              className={`group flex items-center gap-2 rounded-xl px-2.5 py-1.5 text-left transition-colors cursor-pointer min-w-0 ${
+              className={`group flex items-center gap-2 rounded-full px-2.5 py-1.5 text-left transition-colors cursor-pointer min-w-0 ${
                 isAccountMenuOpen
                   ? 'bg-purple-50 dark:bg-purple-500/10'
                   : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800/60'

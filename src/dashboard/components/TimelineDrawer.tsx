@@ -40,9 +40,6 @@ interface TimelineDrawerProps {
   onClose: () => void;
   onMarkPaid: (invoice: Invoice) => void;
   onViewProof: (invoice: Invoice) => void;
-  onPauseResume: (invoice: Invoice) => void;
-  onResendNotice: (invoice: Invoice) => void;
-  onChangeBucket: (invoice: Invoice) => void;
   onAnswerTicket: (invoice: Invoice) => void;
   onInspectRisk: (customer: CustomerProfile) => void;
   onApproveSettlement?: (invoice: Invoice) => void;
@@ -55,9 +52,6 @@ export const TimelineDrawer: React.FC<TimelineDrawerProps> = ({
   onClose,
   onMarkPaid,
   onViewProof,
-  onPauseResume,
-  onResendNotice,
-  onChangeBucket,
   onAnswerTicket,
   onInspectRisk,
   onApproveSettlement,
@@ -318,41 +312,6 @@ export const TimelineDrawer: React.FC<TimelineDrawerProps> = ({
                   </button>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => onResendNotice(invoice)}
-                  className="px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900/50 hover:bg-slate-50 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200 flex items-center gap-1.5 shadow-xs cursor-pointer"
-                >
-                  <Send className="w-3.5 h-3.5 text-zinc-400" />
-                  <span>Resend Notice</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => onPauseResume(invoice)}
-                  className="px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900/50 hover:bg-slate-50 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200 flex items-center gap-1.5 shadow-xs cursor-pointer"
-                >
-                  {invoice.status === 'paused' ? (
-                    <>
-                      <PlayCircle className="w-3.5 h-3.5 text-emerald-500" />
-                      <span>Resume Cadence</span>
-                    </>
-                  ) : (
-                    <>
-                      <PauseCircle className="w-3.5 h-3.5 text-amber-500" />
-                      <span>Pause Outreach</span>
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => onChangeBucket(invoice)}
-                  className="px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900/50 hover:bg-slate-50 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200 flex items-center gap-1.5 shadow-xs cursor-pointer"
-                >
-                  <Clock className="w-3.5 h-3.5 text-zinc-400" />
-                  <span>Move</span>
-                </button>
               </div>
             </div>
 

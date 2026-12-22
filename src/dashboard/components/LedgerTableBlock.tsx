@@ -37,9 +37,6 @@ interface LedgerTableBlockProps {
   onRowClick: (invoice: Invoice) => void;
   onMarkPaid: (invoice: Invoice) => void;
   onViewProof: (invoice: Invoice) => void;
-  onPauseResume: (invoice: Invoice) => void;
-  onResendNotice: (invoice: Invoice) => void;
-  onChangeBucket: (invoice: Invoice) => void;
   onAnswerTicket: (invoice: Invoice) => void;
   onInspectRisk: (invoice: Invoice) => void;
   payments?: PaymentRecord[];

@@ -58,7 +58,7 @@ import { AI_SETUP_EVENT } from '../lib/aiCredentials';
 import { calculateQuotaUsage } from './utils/quota';
 import { TimelineDrawer } from './components/TimelineDrawer';
 import { ProofModal } from './components/ProofModal';
-import { PauseModal, ChangeBucketModal, AnswerTicketModal } from './components/ActionModals';
+import { AnswerTicketModal } from './components/ActionModals';
 import { MarkPaidModal } from './components/MarkPaidModal';
 import { Sun, Moon, LogOut } from 'lucide-react';
 import { CustomerRiskModal } from './components/CustomerRiskModal';
@@ -324,10 +324,6 @@ export function DashboardView({
                       label: 'Approve & Send',
                       actionKey: 'human_approval',
                     },
-                    actionSecondary: {
-                      label: 'Pause Outreach',
-                      actionKey: 'pause_invoice',
-                    },
                     details: {
                       escalation: inv.escalation,
                     },
@@ -355,8 +351,6 @@ export function DashboardView({
   const [selectedInvoiceForTimeline, setSelectedInvoiceForTimeline] = useState<Invoice | null>(null);
   const [selectedInvoiceForMarkPaid, setSelectedInvoiceForMarkPaid] = useState<Invoice | null>(null);
   const [selectedInvoiceForProof, setSelectedInvoiceForProof] = useState<Invoice | null>(null);
-  const [selectedInvoiceForPause, setSelectedInvoiceForPause] = useState<Invoice | null>(null);
-  const [selectedInvoiceForBucket, setSelectedInvoiceForBucket] = useState<Invoice | null>(null);
   const [selectedInvoiceForTicket, setSelectedInvoiceForTicket] = useState<Invoice | null>(null);
   const [selectedCustomerForRisk, setSelectedCustomerForRisk] = useState<CustomerProfile | null>(null);
 
@@ -854,171 +848,6 @@ export function DashboardView({
   const handleConfirmVerification = (invoice: Invoice) => {
     handleMarkPaid(invoice);
     setSelectedInvoiceForProof(null);
-  };
-
-  const computePauseUntilDate = (durationLabel: string): string => {
-    const match = durationLabel.match(/(\d+)/);
-    const days = match ? Math.max(1, Number(match[1])) : 7;
-    const target = new Date();
-    target.setDate(target.getDate() + days);
-    const y = target.getFullYear();
-    const m = String(target.getMonth() + 1).padStart(2, '0');
-    const d = String(target.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  };
-
-  // Owner Action 3: Pause / Resume
-  const handleTogglePause = (invoice: Invoice) => {
-    if (invoice.status === 'paused') {
-      const resumedStatus: InvoiceStatus = invoice.promisedDate ? 'promise' : 'active';
-      let updatedInv: Invoice = { ...invoice };
-      setInvoices((prev) =>
-        prev.map((inv) => {
-          if (inv.id === invoice.id) {
-            updatedInv = {
-              ...inv,
-              status: inv.promisedDate ? 'promise' : 'active',
-              pauseUntil: undefined,
-              pauseReason: undefined,
-              timeline: [
-                {
-                  id: `t-${Date.now()}`,
-                  timestamp: new Date().toISOString(),
-                  type: 'owner_action',
-                  title: 'Outreach Cadence Resumed',
-                  description: `Owner resumed automated sequence (status restored to ${resumedStatus === 'promise' ? 'Promised' : 'Active'}).`,
-                },
-                ...inv.timeline,
-              ],
-            };
-            return updatedInv;
-          }
-          return inv;
-        })
-      );
-      if (selectedInvoiceForTimeline?.id === invoice.id) {
-        setSelectedInvoiceForTimeline(updatedInv);
-      }
-      const userId = currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user';
-      saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
-      addToast('info', 'Outreach Resumed', `Active dunning resumed for ${invoice.customerCompany}.`);
-    } else {
-      setSelectedInvoiceForPause(invoice);
-    }
-  };
-
-  const handleConfirmPause = (invoice: Invoice, reason: string, duration: string) => {
-    const pauseUntil = computePauseUntilDate(duration);
-    let updatedInv: Invoice = { ...invoice };
-    setInvoices((prev) =>
-      prev.map((inv) => {
-        if (inv.id === invoice.id) {
-          updatedInv = {
-            ...inv,
-            status: 'paused',
-            pauseUntil,
-            pauseReason: reason,
-            timeline: [
-              {
-                id: `t-${Date.now()}`,
-                timestamp: new Date().toISOString(),
-                type: 'owner_action',
-                title: `Outreach Paused (${duration} · until ${pauseUntil})`,
-                description: `Owner paused touches: ${reason}.`,
-              },
-              ...inv.timeline,
-            ],
-          };
-          return updatedInv;
-        }
-        return inv;
-      })
-    );
-    if (selectedInvoiceForTimeline?.id === invoice.id) {
-      setSelectedInvoiceForTimeline(updatedInv);
-    }
-    const userId = currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user';
-    saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
-    setSelectedInvoiceForPause(null);
-    addToast('warning', `Outreach Paused (${duration})`, `${invoice.customerCompany}: ${reason} (until ${pauseUntil})`);
-  };
-
-  // Owner Action 4: Resend Notice
-  const handleResendNotice = (invoice: Invoice) => {
-    let updatedInv: Invoice = { ...invoice };
-    setInvoices((prev) =>
-      prev.map((inv) => {
-        if (inv.id === invoice.id) {
-          updatedInv = {
-            ...inv,
-            lastTouch: {
-              channel: 'whatsapp',
-              action: 'Manual high-priority statement nudge dispatched',
-              timestamp: 'Just now',
-            },
-            timeline: [
-              {
-                id: `t-${Date.now()}`,
-                timestamp: new Date().toISOString(),
-                channel: 'whatsapp',
-                type: 'whatsapp_sent',
-                title: 'High-Priority Multi-Channel Nudge Dispatched',
-                description: 'Statement sent to primary contact.',
-              },
-              ...inv.timeline,
-            ],
-          };
-          return updatedInv;
-        }
-        return inv;
-      })
-    );
-    const userId = currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user';
-    saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
-    addToast('success', 'Nudge Dispatched', `Urgent notice sent to ${invoice.customerName}.`);
-  };
-
-  // Owner Action 5: Change Bucket
-  const handleChangeBucket = (invoice: Invoice) => {
-    setSelectedInvoiceForBucket(invoice);
-  };
-
-  const handleConfirmChangeBucket = (invoice: Invoice, newBucket: Invoice['bucket']) => {
-    const toneMap = {
-      'early': 'Friendly & Consultative (0–14d)',
-      '15+': 'Clear & Firm (15–29d)',
-      '30+': 'Urgent Escalation (30–59d)',
-      '60+': 'Executive Hold / Human Review (60d+)',
-    };
-
-    let updatedInv: Invoice = { ...invoice };
-    setInvoices((prev) =>
-      prev.map((inv) => {
-        if (inv.id === invoice.id) {
-          updatedInv = {
-            ...inv,
-            bucket: newBucket,
-            bucketTone: toneMap[newBucket],
-            timeline: [
-              {
-                id: `t-${Date.now()}`,
-                timestamp: new Date().toISOString(),
-                type: 'bucket_move',
-                title: `Moved to Bucket: ${newBucket.toUpperCase()}`,
-                description: `Owner moved invoice to ${newBucket.toUpperCase()} bucket (${toneMap[newBucket]}).`,
-              },
-              ...inv.timeline,
-            ],
-          };
-          return updatedInv;
-        }
-        return inv;
-      })
-    );
-    const userId = currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user';
-    saveInvoiceInDb(userId, updatedInv, planTier, currentUser?.email);
-    setSelectedInvoiceForBucket(null);
-    addToast('info', 'Bucket Reassigned', `Invoice #${invoice.invoiceNumber} moved to ${newBucket.toUpperCase()}.`);
   };
 
   // Owner Action 6: Answer Ticket
@@ -1707,10 +1536,6 @@ export function DashboardView({
           label: 'Approve & Send',
           actionKey: 'human_approval',
         },
-        actionSecondary: {
-          label: 'Pause Outreach',
-          actionKey: 'pause_invoice',
-        },
         details: { escalation: persistedInvoice.escalation },
       };
       const nextFocus = [escalationFocusItem, ...focusItems];
@@ -1934,7 +1759,6 @@ export function DashboardView({
         badgeVariant: 'amber',
         description: `Escalation flagged: ${fullInvoice.escalation}. Requires owner approval before the next recovery step.`,
         actionPrimary: { label: 'Approve & Send', actionKey: 'human_approval' },
-        actionSecondary: { label: 'Pause Outreach', actionKey: 'pause_invoice' },
         details: { escalation: fullInvoice.escalation },
       };
       const nextFocus = [escalationItem, ...focusItems];
@@ -2186,11 +2010,13 @@ export function DashboardView({
                 onScrollToFocus={() => navigateToTab('focus')}
               />
 
-              {/* Distribution-only due-date and settlement intelligence */}
-              <PeakStatsPanel invoices={invoices} payments={verifiedPaymentsList} currency={accountCurrency} />
+              <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,1fr)]">
+                {/* Distribution-only due-date and recovery intelligence */}
+                <PeakStatsPanel invoices={invoices} payments={verifiedPaymentsList} currency={accountCurrency} />
 
-              {/* Action queues built from live ledger and payment data */}
-              <CourseDesignCardsPanel invoices={invoices} payments={verifiedPaymentsList} currency={accountCurrency} />
+                {/* Compact attention summary */}
+                <CourseDesignCardsPanel invoices={invoices} payments={verifiedPaymentsList} currency={accountCurrency} />
+              </div>
 
               {/* Customer Table */}
               <LedgerTableBlock
@@ -2202,9 +2028,6 @@ export function DashboardView({
                 onRowClick={(inv) => setSelectedInvoiceForTimeline(inv)}
                 onMarkPaid={handleMarkPaid}
                 onViewProof={handleViewProof}
-                onPauseResume={handleTogglePause}
-                onResendNotice={handleResendNotice}
-                onChangeBucket={handleChangeBucket}
                 onAnswerTicket={handleAnswerTicket}
                 onInspectRisk={(inv) => {
                   const cust = customers[inv.customerId];
@@ -2226,9 +2049,6 @@ export function DashboardView({
                 onRowClick={(inv) => setSelectedInvoiceForTimeline(inv)}
                 onMarkPaid={handleMarkPaid}
                 onViewProof={handleViewProof}
-                onPauseResume={handleTogglePause}
-                onResendNotice={handleResendNotice}
-                onChangeBucket={handleChangeBucket}
                 onAnswerTicket={handleAnswerTicket}
                 onInspectRisk={(inv) => {
                   const cust = customers[inv.customerId];
@@ -2351,9 +2171,6 @@ export function DashboardView({
         onClose={() => setSelectedInvoiceForTimeline(null)}
         onMarkPaid={handleMarkPaid}
         onViewProof={handleViewProof}
-        onPauseResume={handleTogglePause}
-        onResendNotice={handleResendNotice}
-        onChangeBucket={handleChangeBucket}
         onAnswerTicket={handleAnswerTicket}
         onInspectRisk={(cust) => setSelectedCustomerForRisk(cust)}
         onApproveSettlement={handleApproveSettlement}
@@ -2376,20 +2193,6 @@ export function DashboardView({
           setProofSignedUrl(null);
         }}
         onConfirmVerification={handleConfirmVerification}
-      />
-
-      {/* Pause Outreach Modal */}
-      <PauseModal
-        invoice={selectedInvoiceForPause}
-        onClose={() => setSelectedInvoiceForPause(null)}
-        onConfirmPause={handleConfirmPause}
-      />
-
-      {/* Change Bucket Modal */}
-      <ChangeBucketModal
-        invoice={selectedInvoiceForBucket}
-        onClose={() => setSelectedInvoiceForBucket(null)}
-        onConfirmChangeBucket={handleConfirmChangeBucket}
       />
 
       {/* Answer Ticket Modal */}

@@ -753,6 +753,12 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const [selectedAgentId, setSelectedAgentId] = useState('');
   const [agentDetail, setAgentDetail] = useState<DialnexaAgentDetail | null>(null);
   const [isLoadingAgentDetail, setIsLoadingAgentDetail] = useState(false);
+  const [agentWelcomeMessage, setAgentWelcomeMessage] = useState('');
+  const [agentBoostedKeywords, setAgentBoostedKeywords] = useState('');
+  const [agentSilenceSeconds, setAgentSilenceSeconds] = useState('20');
+  const [agentRingSeconds, setAgentRingSeconds] = useState('20');
+  const [agentMaxDurationSeconds, setAgentMaxDurationSeconds] = useState('600');
+  const [isPublishingAgent, setIsPublishingAgent] = useState(false);
   const agentListRequestRef = useRef(0);
   const agentDetailRequestRef = useRef(0);
 
@@ -1420,6 +1426,100 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       if (agentDetailRequestRef.current === requestId) {
         setIsLoadingAgentDetail(false);
       }
+    }
+  };
+
+  const syncAgentEditorFromDetail = (detail: DialnexaAgentDetail) => {
+    const raw = detail.raw || {};
+    const currentVersion =
+      (raw.current_version && typeof raw.current_version === 'object'
+        ? (raw.current_version as Record<string, unknown>)
+        : null) ||
+      (Array.isArray(raw.versions)
+        ? (raw.versions as Record<string, unknown>[]).find(
+            (version) => String(version?.version_number) === String(detail.versionNumber)
+          ) || null
+        : null) ||
+      {};
+
+    const rawString = (value: unknown): string =>
+      value !== undefined && value !== null && typeof value !== 'object' ? String(value).trim() : '';
+    const keywords = currentVersion.boosted_keywords ?? raw.boosted_keywords;
+    const keywordText = Array.isArray(keywords)
+      ? keywords.map((term) => rawString(term)).filter(Boolean).join(', ')
+      : rawString(keywords);
+
+    setAgentWelcomeMessage(
+      (rawString(currentVersion.welcome_message) || detail.welcomeMessage || '').slice(0, 240)
+    );
+    setAgentBoostedKeywords(keywordText);
+    setAgentSilenceSeconds(rawString(currentVersion.end_call_on_silence_sec) || '20');
+    setAgentRingSeconds(rawString(currentVersion.ring_duration_sec) || '20');
+    setAgentMaxDurationSeconds(rawString(currentVersion.max_call_duration_sec) || '600');
+  };
+
+  useEffect(() => {
+    if (agentDetail) syncAgentEditorFromDetail(agentDetail);
+  }, [agentDetail]);
+
+  const handlePublishAgentConfig = async () => {
+    if (!agentDetail) return;
+    const keyField = activeChannel.fields.find((field) => field.key === 'apiKey');
+    const apiKey = keyField ? getFieldValue(keyField).trim() : '';
+
+    setIsPublishingAgent(true);
+    try {
+      const keywords = agentBoostedKeywords
+        .split(/[\n,;|]+/)
+        .map((term) => term.replace(/[^a-zA-Z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 50))
+        .filter(Boolean)
+        .filter((term, index, all) => all.findIndex((other) => other.toLowerCase() === term.toLowerCase()) === index)
+        .slice(0, 100);
+
+      const response = await fetch('/api/dialnexa-agents', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          uid: customerUid,
+          email: customerEmail,
+          apiKey,
+          action: 'publish',
+          id: agentDetail.id,
+          welcome_message: agentWelcomeMessage.slice(0, 240),
+          boosted_keywords: keywords,
+          end_call_on_silence_sec: Number(agentSilenceSeconds) || 20,
+          ring_duration_sec: Number(agentRingSeconds) || 20,
+          max_call_duration_sec: Number(agentMaxDurationSeconds) || 600,
+          ...(callVoice?.id ? { voice_id: callVoice.id } : {}),
+          is_published: true,
+        }),
+      });
+
+      const raw = await response.text().catch(() => '');
+      let data: { success?: boolean; error?: string; versionNumber?: number; agent?: unknown } = {};
+      try {
+        data = raw ? (JSON.parse(raw) as typeof data) : {};
+      } catch {
+        data = { error: raw.slice(0, 200) || `Request failed (${response.status}).` };
+      }
+      if (!response.ok || !data.success) {
+        throw new Error(data.error || `Could not publish agent (HTTP ${response.status}).`);
+      }
+
+      onToast?.(
+        'success',
+        'Agent published',
+        `${agentDetail.name} is live with the latest voice and guardrails.`
+      );
+      void handleLoadAgents({ silent: true });
+    } catch (error) {
+      onToast?.(
+        'warning',
+        'Agent not published',
+        error instanceof Error ? error.message : 'Could not publish the DialNexa agent.'
+      );
+    } finally {
+      setIsPublishingAgent(false);
     }
   };
 
@@ -3468,6 +3568,90 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                                         This agent has no extra configuration fields.
                                       </p>
                                     )}
+
+                                  <div className="mt-3 border-t border-indigo-200/70 pt-3 dark:border-indigo-900/60">
+                                    <div className="text-[9px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                                      Voice agent guardrails
+                                    </div>
+                                    <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
+                                      Publishing resolves the draft version via GET, then PATCHes DialNexa with is_published: true and safe bounds.
+                                    </p>
+
+                                    <div className="mt-2 space-y-2">
+                                      <div>
+                                        <div className="mb-1 flex items-center justify-between text-[10px] font-semibold text-zinc-700 dark:text-zinc-300">
+                                          <label htmlFor="dialnexa-welcome-message">Welcome message</label>
+                                          <span className="text-[9px] font-normal text-zinc-400">
+                                            {agentWelcomeMessage.length}/240
+                                          </span>
+                                        </div>
+                                        <textarea
+                                          id="dialnexa-welcome-message"
+                                          rows={2}
+                                          value={agentWelcomeMessage}
+                                          onChange={(event) =>
+                                            setAgentWelcomeMessage(event.target.value.slice(0, 240))
+                                          }
+                                          placeholder="Short greeting spoken when the call connects"
+                                          className="w-full resize-y rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-[11px] text-zinc-900 outline-none focus:border-indigo-400 dark:border-zinc-800 dark:bg-zinc-900 dark:text-white"
+                                        />
+                                      </div>
+
+                                      <div>
+                                        <label
+                                          htmlFor="dialnexa-boosted-keywords"
+                                          className="mb-1 block text-[10px] font-semibold text-zinc-700 dark:text-zinc-300"
+                                        >
+                                          Boosted keywords
+                                        </label>
+                                        <input
+                                          id="dialnexa-boosted-keywords"
+                                          value={agentBoostedKeywords}
+                                          onChange={(event) => setAgentBoostedKeywords(event.target.value)}
+                                          placeholder="payment, invoice, promise (max 100 terms)"
+                                          className="w-full rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-[11px] text-zinc-900 outline-none focus:border-indigo-400 dark:border-zinc-800 dark:bg-zinc-900 dark:text-white"
+                                        />
+                                      </div>
+
+                                      <div className="grid grid-cols-3 gap-1.5">
+                                        {[
+                                          { id: 'silence', label: 'Silence (15–30s)', value: agentSilenceSeconds, set: setAgentSilenceSeconds },
+                                          { id: 'ring', label: 'Ring (10–30s)', value: agentRingSeconds, set: setAgentRingSeconds },
+                                          { id: 'max', label: 'Max call (s)', value: agentMaxDurationSeconds, set: setAgentMaxDurationSeconds },
+                                        ].map((field) => (
+                                          <div key={field.id}>
+                                            <label
+                                              htmlFor={`dialnexa-${field.id}`}
+                                              className="mb-1 block text-[9px] font-semibold text-zinc-600 dark:text-zinc-400"
+                                            >
+                                              {field.label}
+                                            </label>
+                                            <input
+                                              id={`dialnexa-${field.id}`}
+                                              type="number"
+                                              value={field.value}
+                                              onChange={(event) => field.set(event.target.value)}
+                                              className="w-full rounded-lg border border-zinc-200 bg-white px-2 py-1 text-[11px] text-zinc-900 outline-none focus:border-indigo-400 dark:border-zinc-800 dark:bg-zinc-900 dark:text-white"
+                                            />
+                                          </div>
+                                        ))}
+                                      </div>
+
+                                      <button
+                                        type="button"
+                                        disabled={isPublishingAgent}
+                                        onClick={() => void handlePublishAgentConfig()}
+                                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
+                                      >
+                                        {isPublishingAgent ? (
+                                          <Loader2 className="h-3 w-3 animate-spin" />
+                                        ) : (
+                                          <CheckCircle2 className="h-3 w-3" />
+                                        )}
+                                        {isPublishingAgent ? 'Publishing…' : 'Publish agent'}
+                                      </button>
+                                    </div>
+                                  </div>
                                 </div>
                               )}
                             </div>

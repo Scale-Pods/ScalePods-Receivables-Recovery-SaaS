@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   IndianRupee,
   Users,
@@ -103,7 +103,16 @@ const ChannelIcon: React.FC<{ channel: ChannelUsageStat['key'] }> = ({ channel }
 const RotatingStatCard: React.FC<RotatingStatCardProps> = ({ slides, tone, cardClassName, onClick }) => {
   const [activeIndex, setActiveIndex] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
+  const lastWheelAtRef = useRef(0);
+  const lastWheelEventAtRef = useRef(0);
+  const wheelAccumRef = useRef(0);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const slidesLengthRef = useRef(slides.length);
   const toneStyle = toneStyles[tone];
+
+  useEffect(() => {
+    slidesLengthRef.current = slides.length;
+  }, [slides.length]);
 
   useEffect(() => {
     if (isPaused || slides.length < 2) return;
@@ -117,8 +126,55 @@ const RotatingStatCard: React.FC<RotatingStatCardProps> = ({ slides, tone, cardC
     if (activeIndex >= slides.length) setActiveIndex(0);
   }, [activeIndex, slides.length]);
 
+  useEffect(() => {
+    const node = cardRef.current;
+    if (!node) return;
+
+    const handleWheel = (event: WheelEvent) => {
+      const slideCount = slidesLengthRef.current;
+      if (slideCount < 2) return;
+
+      const dominantDelta =
+        Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      if (Math.abs(dominantDelta) < 4) return;
+
+      // Prevent the page from scrolling while navigating the carousel.
+      event.preventDefault();
+      event.stopPropagation();
+
+      const now = Date.now();
+      // Reset accumulation when a new gesture starts after a pause.
+      if (now - lastWheelEventAtRef.current > 180) wheelAccumRef.current = 0;
+      lastWheelEventAtRef.current = now;
+
+      // Throttle to one slide change per gesture to avoid trackpad momentum skipping.
+      if (now - lastWheelAtRef.current < 420) {
+        wheelAccumRef.current = 0;
+        return;
+      }
+
+      wheelAccumRef.current += dominantDelta;
+      const threshold = 30;
+      if (Math.abs(wheelAccumRef.current) < threshold) return;
+
+      const direction = wheelAccumRef.current;
+      wheelAccumRef.current = 0;
+      lastWheelAtRef.current = now;
+
+      setActiveIndex((current) => {
+        if (direction > 0) return (current + 1) % slideCount;
+        return (current - 1 + slideCount) % slideCount;
+      });
+    };
+
+    // Passive false is required so preventDefault() can block page scroll.
+    node.addEventListener('wheel', handleWheel, { passive: false });
+    return () => node.removeEventListener('wheel', handleWheel);
+  }, []);
+
   return (
     <div
+      ref={cardRef}
       onClick={onClick}
       onMouseEnter={() => setIsPaused(true)}
       onMouseLeave={() => setIsPaused(false)}

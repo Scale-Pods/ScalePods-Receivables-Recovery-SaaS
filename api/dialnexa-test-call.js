@@ -7,8 +7,10 @@
  *     apiKey?,                    // optional explicit key (not persisted)
  *     agentId,                    // DialNexa agent id
  *     agentVersionNumber?,        // defaults to 1
- *     phoneNumber,                // destination in E.164, e.g. +919876543210
- *     metadata?                   // dynamic variables passed to the agent
+ *     phoneNumber,                // destination (normalized to E.164)
+ *     phoneNumberId?,             // DialNexa outbound phone_number_id
+ *     dynamicVariables?,          // custom agent variables
+ *     metadata?                   // correlation metadata (is_test_call added)
  *   }
  *
  * Proxies to: POST https://api.dialnexa.com/v1/calls
@@ -86,9 +88,15 @@ export default async function handler(req, res, env = process.env) {
   const agentId = String(payload.agentId ?? payload.agent_id ?? '').trim();
   const phoneNumber = String(payload.phoneNumber ?? payload.phone_number ?? '').trim();
   const agentVersionNumber = payload.agentVersionNumber ?? payload.agent_version_number ?? 1;
+  const phoneNumberId = String(
+    payload.phoneNumberId ?? payload.phone_number_id ?? ''
+  ).trim();
+  const dynamicVariables = payload.dynamicVariables ?? payload.dynamic_variables;
   const metadata = payload.metadata && typeof payload.metadata === 'object' && !Array.isArray(payload.metadata)
     ? payload.metadata
     : {};
+  const countryISO = String(payload.countryISO ?? payload.country_iso ?? '').trim();
+  const isTestCall = payload.isTestCall ?? payload.is_test_call ?? true;
 
   if (!uid && !email && !apiKey) {
     sendJson(res, 400, { success: false, error: 'uid/email or an apiKey is required.' });
@@ -103,7 +111,11 @@ export default async function handler(req, res, env = process.env) {
       agentId,
       phoneNumber,
       agentVersionNumber,
+      phoneNumberId,
+      dynamicVariables,
       metadata,
+      countryISO,
+      isTestCall,
     });
     sendJson(res, 200, result);
   } catch (error) {

@@ -12,6 +12,8 @@ import dialnexaVoicesHandler from './api/dialnexa-voices.js'
 import dialnexaPhoneNumbersHandler from './api/dialnexa-phone-numbers.js'
 import dialnexaAgentsHandler from './api/dialnexa-agents.js'
 import dialnexaTestCallHandler from './api/dialnexa-test-call.js'
+import dialnexaCallHandler from './api/dialnexa-call.js'
+import voiceWebhookHandler from './api/voice-webhook.js'
 import chatImageHandler from './api/chat-image.js'
 import customerPortalHandler from './api/customer-portal.js'
 import exchangeRatesHandler from './api/exchange-rates.js'
@@ -285,6 +287,38 @@ function dialnexaTestCallPlugin(env: Record<string, string>): Plugin {
   }
 }
 
+function dialnexaCallPlugin(env: Record<string, string>): Plugin {
+  return {
+    name: 'dialnexa-call-dev-middleware',
+    configureServer(server) {
+      server.middlewares.use('/api/dialnexa-call', async (req, res) => {
+        await dialnexaCallHandler(req, res, env)
+      })
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use('/api/dialnexa-call', async (req, res) => {
+        await dialnexaCallHandler(req, res, env)
+      })
+    },
+  }
+}
+
+function voiceWebhookPlugin(env: Record<string, string>): Plugin {
+  return {
+    name: 'voice-webhook-dev-middleware',
+    configureServer(server) {
+      server.middlewares.use('/api/voice/webhook', async (req, res) => {
+        await voiceWebhookHandler(req, res, env)
+      })
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use('/api/voice/webhook', async (req, res) => {
+        await voiceWebhookHandler(req, res, env)
+      })
+    },
+  }
+}
+
 function chatImagePlugin(): Plugin {
   return {
     name: 'chat-image-dev-middleware',
@@ -386,7 +420,7 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
 
   return {
-    plugins: [react(), googleTokenExchangePlugin(env), planLimitsPlugin(env), aiChatPlugin(env), aiCredentialsPlugin(env), callCredentialsPlugin(env), callPromptsPlugin(env), aiModelsPlugin(env), dialnexaVoicesPlugin(env), dialnexaPhoneNumbersPlugin(env), dialnexaAgentsPlugin(env), dialnexaTestCallPlugin(env), chatImagePlugin(), exchangeRatesPlugin(env), authLoginPlugin(env), authProfilePlugin(env), invoiceWorkflowPlugin(env)],
+    plugins: [react(), googleTokenExchangePlugin(env), planLimitsPlugin(env), aiChatPlugin(env), aiCredentialsPlugin(env), callCredentialsPlugin(env), callPromptsPlugin(env), aiModelsPlugin(env), dialnexaVoicesPlugin(env), dialnexaPhoneNumbersPlugin(env), dialnexaAgentsPlugin(env), dialnexaTestCallPlugin(env), dialnexaCallPlugin(env), voiceWebhookPlugin(env), chatImagePlugin(), exchangeRatesPlugin(env), authLoginPlugin(env), authProfilePlugin(env), invoiceWorkflowPlugin(env)],
     resolve: {
       alias: [
         // Keep generated/copied UI primitives at the requested root-level /components/ui path.

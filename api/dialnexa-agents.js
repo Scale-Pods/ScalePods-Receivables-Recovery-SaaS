@@ -8,12 +8,16 @@
  * POST /api/dialnexa-agents  { uid, email, apiKey?, id? }
  *      Same as above but prefers a key the user just entered. The key is used
  *      only for this request and is never persisted.
+ * POST /api/dialnexa-agents { uid, email, apiKey?, action: 'create'|'sync', config?, id? }
+ *      Creates a dedicated `agent_defined` agent, or GETs then PATCHes an agent
+ *      with `is_published: true` and all DialNexa guardrails enforced.
  * PATCH /api/dialnexa-agents { uid, email, apiKey?, id, version_number, voice_id?, language_id? }
  *      Updates an agent draft (for example its voice) through
- *      PATCH https://api.dialnexa.com/v1/agents/{id}.
+ *      PATCH https://api.dialnexa.com/v1/agents/{id}. When `action: 'publish'`
+ *      or full agent config fields are supplied, resolves the draft version via
+ *      GET first and publishes with `is_published: true`.
  *
- * Nothing is saved by this endpoint. Finalizing the key happens through
- * POST /api/call-credentials.
+ * Credentials are saved only through POST /api/call-credentials (existing flow).
  */
 
 import {
@@ -24,6 +28,48 @@ import {
   resolveDialnexaAgentKey,
   updateDialnexaAgent,
 } from '../server/dialnexaAgents.js';
+import {
+  createDialnexaAgent,
+  syncAndPublishDialnexaAgent,
+} from '../server/dialnexaClient.js';
+
+const FULL_CONFIG_KEYS = [
+  'config',
+  'action',
+  'welcome_message',
+  'welcomeMessage',
+  'greeting',
+  'boosted_keywords',
+  'boostedKeywords',
+  'system_prompt_text',
+  'systemPrompt',
+  'prompt_text',
+  'is_published',
+  'isPublished',
+  'publish',
+  'end_call_on_silence_sec',
+  'endCallOnSilenceSec',
+  'ring_duration_sec',
+  'ringDurationSec',
+  'max_call_duration_sec',
+  'maxCallDurationSec',
+  'reminder_message_interval',
+  'reminderMessageInterval',
+  'outbound_phone_numbers',
+  'outboundPhoneNumbers',
+  'post_call_analysis',
+  'postcallanalysis',
+  'dynamic_variables',
+  'dynamicVariables',
+  'functions',
+  'title',
+  'name',
+  'description',
+];
+
+function hasFullConfig(payload) {
+  return FULL_CONFIG_KEYS.some((key) => payload[key] !== undefined);
+}
 
 function setCorsHeaders(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -128,9 +174,28 @@ export default async function handler(req, res, env = process.env) {
     const { uid, email } = identity(payload);
     const agentId = String(payload.id ?? payload.agentId ?? payload.agent_id ?? '').trim();
     const apiKey = String(payload.apiKey ?? payload.api_key ?? payload.callKey ?? '').trim();
+    const action = String(payload.action ?? '').trim().toLowerCase();
 
     try {
       const key = await resolveDialnexaAgentKey(env, { uid, email }, apiKey);
+
+      if (action === 'create') {
+        const config = payload.config && typeof payload.config === 'object' ? payload.config : payload;
+        const result = await createDialnexaAgent(key, config, { env });
+        sendJson(res, 200, { success: true, ...result });
+        return;
+      }
+
+      if (action === 'sync' || action === 'publish') {
+        if (!agentId) {
+          sendJson(res, 400, { success: false, error: 'Choose an agent to sync or publish.' });
+          return;
+        }
+        const config = payload.config && typeof payload.config === 'object' ? payload.config : payload;
+        const result = await syncAndPublishDialnexaAgent(key, agentId, config, { env });
+        sendJson(res, 200, { success: true, ...result });
+        return;
+      }
 
       if (agentId) {
         const result = await fetchDialnexaAgent(key, agentId, { env });
@@ -157,12 +222,21 @@ export default async function handler(req, res, env = process.env) {
     const { uid, email } = identity(payload);
     const agentId = String(payload.id ?? payload.agentId ?? payload.agent_id ?? '').trim();
     const apiKey = String(payload.apiKey ?? payload.api_key ?? payload.callKey ?? '').trim();
+    const action = String(payload.action ?? '').trim().toLowerCase();
     const versionNumber = payload.version_number ?? payload.versionNumber;
     const voiceId = payload.voice_id ?? payload.voiceId;
     const languageId = payload.language_id ?? payload.languageId;
 
     try {
       const key = await resolveDialnexaAgentKey(env, { uid, email }, apiKey);
+
+      if (action === 'publish' || action === 'sync' || hasFullConfig(payload)) {
+        const config = payload.config && typeof payload.config === 'object' ? payload.config : payload;
+        const result = await syncAndPublishDialnexaAgent(key, agentId, config, { env });
+        sendJson(res, 200, { success: true, ...result });
+        return;
+      }
+
       const result = await updateDialnexaAgent(
         key,
         agentId,

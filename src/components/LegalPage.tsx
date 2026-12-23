@@ -202,7 +202,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                   4. How We Share Information
                 </h2>
                 <p>
-                  We do not sell, trade, rent, or otherwise transfer your personal information to third parties, except as described in this Privacy Policy. We share information only with trusted service providers who process it on our behalf to operate the Platform, under confidentiality and data-protection obligations:
+                  We do not sell, trade, rent, or otherwise transfer your personal information to third parties, except as described in this Privacy Policy. We share information only with trusted service providers who process it on our behalf to operate the Platform, under confidentiality and data-protection obligations. Specifically for Google user data and OAuth tokens, see Section 10 below (only our core hosting, database, and automation infrastructure processes them for your authorized Sign-In and Gmail sending; external AI, messaging, telephony, and payment providers never receive them):
                 </p>
                 <ul className="list-disc pl-5 space-y-1.5">
                   <li>
@@ -244,8 +244,8 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                 </h2>
                 <ul className="list-disc pl-5 space-y-1.5">
                   <li>Manage communication preferences by unsubscribing from newsletters or adjusting account settings.</li>
-                  <li>Review, update, export, or disconnect integrated channels (Google, WhatsApp, DialNexa, BYOK AI) directly from Account Settings in your dashboard.</li>
-                  <li>Revoke Google access at any time through ScalePods settings or your Google account security page.</li>
+                  <li>Review, update, or disconnect integrated channels (Google Workspace under <strong>Configure Channels &rarr; Email</strong>, plus WhatsApp, DialNexa, and BYOK AI) directly from <strong>Configure Channels</strong> in your dashboard.</li>
+                  <li>Revoke Google access at any time through <strong>Configure Channels &rarr; Email</strong> in your ScalePods dashboard or your Google account security page.</li>
                   <li>Request access to, correction of, or deletion of your personal information by contacting us. We will respond within the timeframe required by applicable law.</li>
                   <li>Where you act as a controller for debtor data, you may instruct us to export or delete workspace records, subject to statutory accounting or legal retention requirements.</li>
                 </ul>
@@ -305,13 +305,13 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                     <strong>No Mailbox Reading or Harvesting:</strong> ScalePods does <strong>NOT</strong> access, read, search, index, store, or delete existing emails in your inbox or mailbox folders. The application only transmits outbound emails initiated by your team or sent automatically under the recovery schedules your team has enabled.
                   </li>
                   <li>
-                    <strong>Third-Party Sharing &amp; AI Exclusion:</strong> Google user data and OAuth tokens are processed only by our hosting/database provider (Supabase) and workflow automation provider (n8n) strictly as needed to authenticate your account and dispatch your authorized recovery emails, or where required by law. Google user data and OAuth tokens are <strong>never</strong> sent to external or BYOK AI providers (OpenAI, Anthropic, Gemini) and are <strong>never</strong> used for advertising, marketing, newsletters, or analytics.
+                    <strong>Third-Party Sharing &amp; AI Exclusion:</strong> Google user data and OAuth tokens are processed only by our infrastructure subprocessors—Vercel (application &amp; API hosting), Supabase (encrypted token and profile storage), and n8n (triggering your authorized <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">gmail.send</code> dispatches)—strictly as needed to authenticate your account and dispatch your authorized recovery emails, or where required by law. Google user data and OAuth tokens are <strong>never</strong> shared with external or BYOK AI providers (OpenAI, Anthropic, Gemini), WhatsApp, DialNexa, or Razorpay, and are <strong>never</strong> used for advertising, marketing, newsletters, or analytics.
                   </li>
                   <li>
                     <strong>Prohibition on AI/ML Training:</strong> In strict compliance with Google Workspace API Limited Use requirements, raw, aggregated, or derived data obtained from Google Workspace APIs is <strong>never</strong> transferred, shared, sold, or used to train, retrain, or improve foundational, generalized, or third-party machine learning (ML) or artificial intelligence (AI) models.
                   </li>
                   <li>
-                    <strong>Data Isolation, Retention &amp; Deletion:</strong> Google OAuth access and refresh tokens are encrypted at rest (AES-256) and in transit (TLS), isolated per organization through strict row-level security, and never shared across accounts. When you disconnect Gmail in ScalePods settings or delete your account, we delete your stored Google OAuth tokens immediately, and any backup copies are purged within 30 days. You can also revoke access at any time via your Google Account security settings or request deletion by emailing{' '}
+                    <strong>Data Isolation, Retention &amp; Deletion:</strong> Google OAuth access and refresh tokens are encrypted at rest (AES-256) and in transit (TLS), isolated per organization through strict row-level security, and never shared across accounts. When you disconnect Gmail in <strong>Configure Channels &rarr; Email</strong> or delete your account, we delete your stored Google OAuth tokens immediately, and any backup copies are purged within 30 days. You can also revoke access at any time via your Google Account security settings or request deletion by emailing{' '}
                     <a href="mailto:automation@scalepods.co" className="text-purple-600 dark:text-purple-400 hover:underline font-medium">
                       automation@scalepods.co
                     </a>
@@ -344,7 +344,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                   1. Acceptance of Terms
                 </h2>
                 <p>
-                  By accessing, registering for, or using the ScalePods B2B Receivables Recovery Platform (the &ldquo;Service&rdquo;), you agree on behalf of yourself and the business entity you represent to be bound by these Terms of Service (&ldquo;Terms&rdquo;) and our Privacy Policy. If you do not have authority to bind your organization or do not agree with these Terms, you must not access or use the Service.
+                  By accessing, registering for, or using the ScalePods B2B Receivables Recovery Platform operated by ScalePods Technologies (the &ldquo;Service&rdquo;), you agree on behalf of yourself and the business entity you represent to be bound by these Terms of Service (&ldquo;Terms&rdquo;) and our Privacy Policy. If you do not have authority to bind your organization or do not agree with these Terms, you must not access or use the Service.
                 </p>
               </section>
 
@@ -409,7 +409,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                   7. Intellectual Property
                 </h2>
                 <p>
-                  All software, algorithms, designs, workflows, user interfaces, trademarks, and documentation related to ScalePods remain the exclusive intellectual property of ScalePods AI Infrastructure. You may not copy, modify, distribute, sublicense, or create derivative works without prior written consent. You retain 100% ownership and all rights to your invoices, customer records, proof files, custom sequences, and recovered funds.
+                  All software, algorithms, designs, workflows, user interfaces, trademarks, and documentation related to ScalePods remain the exclusive intellectual property of ScalePods Technologies. You may not copy, modify, distribute, sublicense, or create derivative works without prior written consent. You retain 100% ownership and all rights to your invoices, customer records, proof files, custom sequences, and recovered funds.
                 </p>
               </section>
 
@@ -418,7 +418,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                   8. Third-Party Services, AI Output &amp; No Professional Advice
                 </h2>
                 <p>
-                  The Service integrates third-party providers, including Google Sign-In and Google Gmail API, WhatsApp Cloud API, DialNexa Voice AI, Razorpay, n8n, and the BYOK AI provider you select. Their availability, terms, and data practices are outside our control, and we are not responsible for interruptions or actions of those providers. When you choose Sign in with Google or connect a Google Workspace mailbox, you authorize ScalePods to verify your Google identity (<code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">openid</code>, <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">userinfo.email</code>, <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">userinfo.profile</code>) and transmit only the outbound recovery emails configured on your workspace (<code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">gmail.send</code>) in accordance with our Privacy Policy. AI-generated extraction, risk scores, message drafts, and workflow suggestions may contain errors and do not constitute legal, financial, tax, or collection advice. You must review outputs before relying on them.
+                  The Service integrates third-party providers, including Google Sign-In and Google Gmail API, WhatsApp Cloud API, DialNexa Voice AI, Razorpay, n8n, and the BYOK AI provider you select. Their availability, terms, and data practices are outside our control, and we are not responsible for interruptions or actions of those providers. When you choose Sign in with Google or connect a Google Workspace mailbox, you authorize ScalePods to verify your Google identity (<code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">openid</code>, <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">userinfo.email</code>, <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">userinfo.profile</code>) and transmit only the outbound recovery emails configured on your workspace (<code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">gmail.send</code>) in accordance with our Privacy Policy. ScalePods&rsquo; use of information received from Google APIs adheres to the Google API Services User Data Policy, including the Limited Use requirements. AI-generated extraction, risk scores, message drafts, and workflow suggestions may contain errors and do not constitute legal, financial, tax, or collection advice. You must review outputs before relying on them.
                 </p>
               </section>
 

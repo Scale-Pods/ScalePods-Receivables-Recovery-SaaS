@@ -527,6 +527,13 @@ export function App() {
     }
   };
 
+  const handleGmailOAuthComplete = useCallback(() => {
+    setActiveView('dashboard');
+    if (window.location.pathname !== '/dashboard') {
+      window.history.pushState({ view: 'dashboard' }, '', '/dashboard');
+    }
+  }, []);
+
   // Google sign-in/sign-up callback (/auth/google/callback)
   if (activeView === 'google-auth-callback') {
     return (
@@ -569,16 +576,7 @@ export function App() {
 
   // Gmail mailbox connection callback (/auth/callback/google)
   if (activeView === 'oauth-callback') {
-    return (
-      <OAuthCallbackHandler
-        onComplete={() => {
-          setActiveView('dashboard');
-          if (window.location.pathname !== '/dashboard') {
-            window.history.pushState({ view: 'dashboard' }, '', '/dashboard');
-          }
-        }}
-      />
-    );
+    return <OAuthCallbackHandler onComplete={handleGmailOAuthComplete} />;
   }
 
   // If user is logged in and viewing Dashboard, render full Recovery SaaS system

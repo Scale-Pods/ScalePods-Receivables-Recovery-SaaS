@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, AlertTriangle, ArrowRight, RefreshCw, Mail, ShieldCheck } from 'lucide-react';
 import { exchangeGoogleAuthCode } from '../lib/emailIntegration';
 
@@ -11,9 +11,15 @@ export const OAuthCallbackHandler: React.FC<OAuthCallbackHandlerProps> = ({ onCo
   const [message, setMessage] = useState<string>('Exchanging authorization code with Google...');
   const [connectedEmail, setConnectedEmail] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string>('');
+  const onCompleteRef = useRef(onComplete);
+
+  useEffect(() => {
+    onCompleteRef.current = onComplete;
+  }, [onComplete]);
 
   useEffect(() => {
     let isMounted = true;
+    let redirectTimer: number | undefined;
 
     async function handleExchange() {
       const urlParams = new URLSearchParams(window.location.search);
@@ -59,14 +65,18 @@ export const OAuthCallbackHandler: React.FC<OAuthCallbackHandlerProps> = ({ onCo
           redirectUri,
         });
 
+        if (window.location.search) {
+          window.history.replaceState({}, '', window.location.pathname);
+        }
+
         if (!isMounted) return;
 
         if (res.success) {
           setStatus('success');
           setConnectedEmail(res.email || 'accounts@workspace');
           // Auto redirect to dashboard after 2.5s
-          setTimeout(() => {
-            onComplete();
+          redirectTimer = window.setTimeout(() => {
+            onCompleteRef.current();
           }, 2500);
         } else {
           setStatus('error');
@@ -84,8 +94,11 @@ export const OAuthCallbackHandler: React.FC<OAuthCallbackHandlerProps> = ({ onCo
 
     return () => {
       isMounted = false;
+      if (redirectTimer !== undefined) {
+        window.clearTimeout(redirectTimer);
+      }
     };
-  }, [onComplete]);
+  }, []);
 
   return (
     <div className="min-h-screen bg-[#F8F9FD] dark:bg-[#07080D] flex items-center justify-center p-4">

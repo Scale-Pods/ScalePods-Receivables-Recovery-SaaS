@@ -33,8 +33,8 @@ function googleTokenExchangePlugin(env: Record<string, string>): Plugin {
           req.on('end', async () => {
             try {
               const { code, redirectUri, customerUid } = JSON.parse(body || '{}')
-              const clientId = env.VITE_GOOGLE_CLIENT_ID || env.GOOGLE_CLIENT_ID
-              const clientSecret = env.VITE_GOOGLE_CLIENT_SECRET || env.GOOGLE_CLIENT_SECRET
+              const clientId = String(env.GOOGLE_CLIENT_ID || env.VITE_GOOGLE_CLIENT_ID || '').trim()
+              const clientSecret = String(env.GOOGLE_CLIENT_SECRET || env.VITE_GOOGLE_CLIENT_SECRET || '').trim()
 
               if (!clientId || !clientSecret) {
                 res.statusCode = 500

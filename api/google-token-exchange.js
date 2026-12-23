@@ -25,8 +25,12 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: 'Missing code' });
     }
 
-    const clientId = process.env.VITE_GOOGLE_CLIENT_ID || process.env.GOOGLE_CLIENT_ID;
-    const clientSecret = process.env.VITE_GOOGLE_CLIENT_SECRET || process.env.GOOGLE_CLIENT_SECRET;
+    const clientId = String(
+      process.env.GOOGLE_CLIENT_ID || process.env.VITE_GOOGLE_CLIENT_ID || ''
+    ).trim();
+    const clientSecret = String(
+      process.env.GOOGLE_CLIENT_SECRET || process.env.VITE_GOOGLE_CLIENT_SECRET || ''
+    ).trim();
 
     if (!clientId || !clientSecret) {
       return res.status(500).json({

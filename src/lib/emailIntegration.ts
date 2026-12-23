@@ -12,6 +12,10 @@ export interface EmailIntegration {
 }
 
 const STORAGE_KEY_PREFIX = 'recovr_email_integration_';
+const exchangePromises = new Map<
+  string,
+  Promise<{ success: boolean; email?: string; error?: string }>
+>();
 
 /**
  * Constructs the Google OAuth 2.0 authorization URL
@@ -108,29 +112,35 @@ export async function exchangeGoogleAuthCode(params: {
   redirectUri: string;
 }): Promise<{ success: boolean; email?: string; error?: string }> {
   const { code, customerUid, redirectUri } = params;
+  const dedupeKey = `${code}:${customerUid}:${redirectUri}`;
+  const existing = exchangePromises.get(dedupeKey);
+  if (existing) {
+    return existing;
+  }
 
-  try {
-    // 1. Attempt token exchange via serverless endpoint (/api/google-token-exchange)
-    const response = await fetch('/api/google-token-exchange', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        code,
-        customerUid,
-        redirectUri,
-      }),
-    });
+  const run = (async (): Promise<{ success: boolean; email?: string; error?: string }> => {
+    try {
+      // 1. Attempt token exchange via serverless endpoint (/api/google-token-exchange)
+      const response = await fetch('/api/google-token-exchange', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          code,
+          customerUid,
+          redirectUri,
+        }),
+      });
 
-    if (response.ok) {
-      const data = await response.json();
-      if (data.success && data.email) {
+      const payload = await response.json().catch(() => ({} as any));
+
+      if (response.ok && payload?.success && payload?.email) {
         // Cache in localStorage
         const integration: EmailIntegration = {
           customer_uid: customerUid,
           provider: 'google',
-          connected_email: data.email,
+          connected_email: payload.email,
           is_active: true,
           updated_at: new Date().toISOString(),
         };
@@ -141,7 +151,7 @@ export async function exchangeGoogleAuthCode(params: {
           const storedUserRaw = localStorage.getItem('recovr_user_account');
           if (storedUserRaw) {
             const storedUser = JSON.parse(storedUserRaw);
-            storedUser.connected_email = data.email;
+            storedUser.connected_email = payload.email;
             localStorage.setItem('recovr_user_account', JSON.stringify(storedUser));
           }
         } catch {}
@@ -150,12 +160,24 @@ export async function exchangeGoogleAuthCode(params: {
         if (isSupabaseConfigured && supabase && customerUid && customerUid !== 'local_user') {
           try {
             const numericId = Number(customerUid);
-            const idVal = !isNaN(numericId) && numericId > 0 && String(numericId) === String(customerUid) ? numericId : customerUid;
-            const res1 = await supabase.from('Credentials').update({ connected_email: data.email }).eq('uid', customerUid);
+            const idVal =
+              !isNaN(numericId) && numericId > 0 && String(numericId) === String(customerUid)
+                ? numericId
+                : customerUid;
+            const res1 = await supabase
+              .from('Credentials')
+              .update({ connected_email: payload.email })
+              .eq('uid', customerUid);
             if (res1.error) {
-              const res2 = await supabase.from('Credentials').update({ connected_email: data.email }).eq('id', idVal);
+              const res2 = await supabase
+                .from('Credentials')
+                .update({ connected_email: payload.email })
+                .eq('id', idVal);
               if (res2.error) {
-                await supabase.from('Credentials').update({ connected_email: data.email }).eq('customer_uid', customerUid);
+                await supabase
+                  .from('Credentials')
+                  .update({ connected_email: payload.email })
+                  .eq('customer_uid', customerUid);
               }
             }
           } catch (e) {
@@ -163,21 +185,25 @@ export async function exchangeGoogleAuthCode(params: {
           }
         }
 
-        return { success: true, email: data.email };
+        return { success: true, email: payload.email };
       }
-    }
 
-    const errJson = await response.json().catch(() => ({}));
-    throw new Error(
-      errJson?.error || 'OAuth exchange server returned an error. Please verify Google Cloud credentials.'
-    );
-  } catch (err: any) {
-    console.error('Exchange error:', err);
-    return {
-      success: false,
-      error: err.message || 'Failed to exchange authorization code with Google.',
-    };
-  }
+      throw new Error(
+        payload?.error || 'OAuth exchange server returned an error. Please verify Google Cloud credentials.'
+      );
+    } catch (err: any) {
+      console.error('Exchange error:', err);
+      // Allow manual retry if the single exchange call failed before reaching Google.
+      exchangePromises.delete(dedupeKey);
+      return {
+        success: false,
+        error: err.message || 'Failed to exchange authorization code with Google.',
+      };
+    }
+  })();
+
+  exchangePromises.set(dedupeKey, run);
+  return run;
 }
 
 /**

@@ -22,7 +22,7 @@ export function renderRoute(route: '/' | '/privacy-policy' | '/terms-of-service'
     return {
       title: 'Privacy Policy | ScalePods',
       description:
-        'ScalePods AI Infrastructure Privacy Policy — Google Workspace API Limited Use, gmail.send disclosure, security, and data retention.',
+        'ScalePods Privacy Policy — Google Workspace API Limited Use, gmail.send disclosure, security, and data retention.',
       html: renderToString(
         <LegalPage
           docType="privacy"
@@ -40,7 +40,7 @@ export function renderRoute(route: '/' | '/privacy-policy' | '/terms-of-service'
     return {
       title: 'Terms of Service | ScalePods',
       description:
-        'ScalePods AI Infrastructure Terms of Service for the autonomous B2B receivables recovery platform.',
+        'ScalePods Terms of Service for the autonomous B2B receivables recovery platform.',
       html: renderToString(
         <LegalPage
           docType="terms"

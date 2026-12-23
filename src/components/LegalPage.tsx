@@ -259,7 +259,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                   We take reasonable measures to protect the security of your personal information. We apply TLS encryption in transit, 256-bit AES encryption at rest, AES-256-GCM encryption for stored BYOK AI and telephony credentials, PBKDF2 password hashing, single-use HMAC-SHA256 expiring tokens for password recovery, and strict row-level security that isolates each organization&rsquo;s records. However, no method of transmission over the internet or electronic storage is completely secure, so we cannot guarantee absolute security.
                 </p>
                 <p>
-                  Workspace records are retained while your account remains active and are removed or anonymized within 30 days of a verified deletion request, subject to statutory accounting, tax, fraud-prevention, or legal retention requirements. When you disconnect Gmail in Account Settings or delete your account, stored Google OAuth tokens are deleted immediately, and any encrypted backup copies are purged within 30 days.
+                  Workspace records are retained while your account remains active and are removed or anonymized within 30 days of a verified deletion request, subject to statutory accounting, tax, fraud-prevention, or legal retention requirements. When you disconnect Gmail in <strong>Configure Channels &rarr; Email</strong> or delete your account, stored Google OAuth tokens are deleted immediately, and any encrypted backup copies are purged within 30 days.
                 </p>
               </section>
 
@@ -295,11 +295,11 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                   >
                     Google API Services User Data Policy
                   </a>
-                  , including the Limited Use requirements. The use of raw or derived user data received from Google Workspace APIs will adhere to the Google User Data Policy, including the Limited Use requirements, and will never be sold or used for advertising.
+                  , including the Limited Use requirements. The use of raw or derived user data received from Google Workspace APIs will adhere to the Google API Services User Data Policy, including the Limited Use requirements, and will never be sold or used for advertising.
                 </p>
                 <ul className="list-disc pl-5 space-y-1.5">
                   <li>
-                    <strong>Purpose &amp; Minimization:</strong> ScalePods requests the narrowest scopes necessary: (1) <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">openid</code>, <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">https://www.googleapis.com/auth/userinfo.email</code>, and <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">https://www.googleapis.com/auth/userinfo.profile</code> solely to authenticate you via Google Sign-In and populate your account name and profile avatar, and (2) <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">https://www.googleapis.com/auth/gmail.send</code> solely to dispatch recovery emails, reminders, payment links, and settlement communications initiated by your team or sent automatically under the recovery schedules configured and enabled on your workspace. ScalePods does not request Google Calendar, Drive, Contacts, or mailbox-reading scopes.
+                    <strong>Purpose &amp; Minimization:</strong> ScalePods requests the narrowest scopes necessary: (1) <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">openid</code>, <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">https://www.googleapis.com/auth/userinfo.email</code>, and <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">https://www.googleapis.com/auth/userinfo.profile</code> solely to authenticate you via Google Sign-In, verify your corporate email domain, and populate your account name and profile avatar, and (2) <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[11px]">https://www.googleapis.com/auth/gmail.send</code> solely to dispatch recovery emails, reminders, payment links, and settlement communications initiated by your team or sent automatically under the recovery schedules configured and enabled on your workspace. ScalePods does not request Google Calendar, Drive, Contacts, or mailbox-reading scopes.
                   </li>
                   <li>
                     <strong>No Mailbox Reading or Harvesting:</strong> ScalePods does <strong>NOT</strong> access, read, search, index, store, or delete existing emails in your inbox or mailbox folders. The application only transmits outbound emails initiated by your team or sent automatically under the recovery schedules your team has enabled.
@@ -344,7 +344,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                   1. Acceptance of Terms
                 </h2>
                 <p>
-                  By accessing, registering for, or using the ScalePods B2B Receivables Recovery Platform operated by ScalePods Technologies (the &ldquo;Service&rdquo;), you agree on behalf of yourself and the business entity you represent to be bound by these Terms of Service (&ldquo;Terms&rdquo;) and our Privacy Policy. If you do not have authority to bind your organization or do not agree with these Terms, you must not access or use the Service.
+                  By accessing, registering for, or using the ScalePods B2B Receivables Recovery Platform (&ldquo;ScalePods&rdquo;, &ldquo;we&rdquo;, &ldquo;our&rdquo;, or &ldquo;us&rdquo;) (the &ldquo;Service&rdquo;), you agree on behalf of yourself and the business entity you represent to be bound by these Terms of Service (&ldquo;Terms&rdquo;) and our Privacy Policy. If you do not have authority to bind your organization or do not agree with these Terms, you must not access or use the Service.
                 </p>
               </section>
 
@@ -409,7 +409,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                   7. Intellectual Property
                 </h2>
                 <p>
-                  All software, algorithms, designs, workflows, user interfaces, trademarks, and documentation related to ScalePods remain the exclusive intellectual property of ScalePods Technologies. You may not copy, modify, distribute, sublicense, or create derivative works without prior written consent. You retain 100% ownership and all rights to your invoices, customer records, proof files, custom sequences, and recovered funds.
+                  All software, algorithms, designs, workflows, user interfaces, trademarks, and documentation related to ScalePods remain the exclusive intellectual property of ScalePods. You may not copy, modify, distribute, sublicense, or create derivative works without prior written consent. You retain 100% ownership and all rights to your invoices, customer records, proof files, custom sequences, and recovered funds.
                 </p>
               </section>
 

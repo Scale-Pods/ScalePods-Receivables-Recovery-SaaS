@@ -104,7 +104,7 @@ export const Footer: React.FC<FooterProps> = ({ onOpenLegal }) => {
         {/* Bottom Bar */}
         <div className="pt-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs font-mono text-zinc-500">
           <div>
-            © {new Date().getFullYear()} ScalePods AI Infrastructure. All rights reserved.
+            © {new Date().getFullYear()} ScalePods. All rights reserved.
           </div>
           <div className="flex items-center gap-2">
             <span>Built for Modern Indian & Global Finance Teams</span>

@@ -21,11 +21,16 @@ import {
   maskAiKey,
 } from './aiCredentials.js';
 import { COUNTRY_DIAL_CODES, formatCallPhoneNumber } from '../src/lib/callPhoneNumber.mjs';
-import { DIALNEXA_API_BASE, resolveSavedCallKey } from './dialnexaVoices.js';
+import {
+  DIALNEXA_API_BASE,
+  resolveCompatibleDialnexaVoice,
+  resolveSavedCallKey,
+} from './dialnexaVoices.js';
 import { normalizeDialnexaAgent } from './dialnexaAgents.js';
 
 export const DIALNEXA_AGENTS_PATH = '/v1/agents';
 export const DIALNEXA_CALLS_PATH = '/v1/calls';
+export const DIALNEXA_PHONE_NUMBERS_PATH = '/v1/organization-phone-numbers';
 
 export const AGENT_GUARDRAILS = Object.freeze({
   welcomeMessageMaxLength: 240,
@@ -243,16 +248,28 @@ export function sanitizeAgentConfig(input = {}) {
   const body = {};
   const simpleFields = {
     title: ['title', 'name', 'agent_name'],
+    version_title: ['version_title', 'versionTitle'],
     description: ['description', 'summary'],
-    system_prompt_text: ['system_prompt_text', 'system_prompt', 'systemPrompt', 'prompt_text'],
+    system_prompt_text: ['system_prompt_text', 'system_prompt', 'systemPrompt'],
+    prompt_text: ['prompt_text', 'promptText'],
     voice_id: ['voice_id', 'voiceId'],
     language_id: ['language_id', 'languageId'],
     llm_id: ['llm_id', 'llmId'],
+    transcriber_id: ['transcriber_id', 'transcriberId'],
+    timezone: ['timezone'],
     agent_type: ['agent_type', 'agentType'],
     pipeline_type: ['pipeline_type', 'pipelineType'],
     conversation_start_type: ['conversation_start_type', 'conversationStartType'],
     post_call_analysis: ['post_call_analysis', 'postcallanalysis', 'postCallAnalysis'],
     dynamic_variables: ['dynamic_variables', 'dynamicVariables'],
+    default_dynamic_variables: ['default_dynamic_variables', 'defaultDynamicVariables'],
+    voicemail_detection: ['voicemail_detection', 'voicemailDetection'],
+    hangup_on_voicemail: ['hangup_on_voicemail', 'hangupOnVoicemail'],
+    answering_machine_handling_enabled: [
+      'answering_machine_handling_enabled',
+      'answeringMachineHandlingEnabled',
+    ],
+    llm_temperature: ['llm_temperature', 'llmTemperature'],
     functions: ['functions', 'tools'],
     temperature: ['temperature'],
     metadata: ['metadata'],
@@ -528,6 +545,78 @@ export async function syncAndPublishDialnexaAgent(apiKey, agentId, config = {}, 
 }
 
 /**
+ * Assign a DialNexa phone number to an agent.
+ * Mirrors the n8n flow: POST /v1/agents/{agent_id}/phone-numbers
+ * { phone_number_id, direction: "outbound", move: true }.
+ */
+export async function assignDialnexaAgentPhoneNumber(
+  apiKey,
+  agentId,
+  { phoneNumberId, direction = 'outbound', move = true } = {},
+  { env = process.env } = {}
+) {
+  const id = text(agentId);
+  const numberId = text(phoneNumberId);
+  if (!id) throw fail('Choose an agent before assigning a phone number.', 400);
+  if (!numberId) throw fail('A DialNexa phone number id is required.', 400);
+
+  const body = {
+    phone_number_id: numberId,
+    direction: text(direction) || 'outbound',
+    move: Boolean(move),
+  };
+
+  return requestDialnexa(`${DIALNEXA_AGENTS_PATH}/${encodeURIComponent(id)}/phone-numbers`, apiKey, {
+    env,
+    method: 'POST',
+    body,
+    action: 'assign the phone number to the agent',
+  });
+}
+
+/**
+ * Enable shared outbound on a DialNexa phone number so multiple agents can use it.
+ * DialNexa internal action: update_phone_number_shared_outbound -> { enabled: true }.
+ * The public endpoint is not exposed in n8n; we try common REST shapes and keep
+ * the call non-fatal for callers that treat it as best-effort.
+ */
+export async function enableDialnexaSharedOutbound(apiKey, phoneNumberId, { env = process.env } = {}) {
+  const id = text(phoneNumberId);
+  if (!id) throw fail('A phone number id is required to enable shared outbound.', 400);
+
+  const attempts = [
+    {
+      path: `${DIALNEXA_PHONE_NUMBERS_PATH}/${encodeURIComponent(id)}/shared-outbound`,
+      method: 'PATCH',
+      body: { enabled: true },
+    },
+    {
+      path: `${DIALNEXA_PHONE_NUMBERS_PATH}/${encodeURIComponent(id)}`,
+      method: 'PATCH',
+      body: { shared_outbound_enabled: true, shared_outbound: { enabled: true } },
+    },
+  ];
+
+  let lastError;
+  for (const attempt of attempts) {
+    try {
+      return await requestDialnexa(attempt.path, apiKey, {
+        env,
+        method: attempt.method,
+        body: attempt.body,
+        action: 'enable shared outbound on the phone number',
+      });
+    } catch (error) {
+      lastError = error;
+      // Try next shape only when the endpoint shape is unknown.
+      if (error?.status && ![404, 405, 422].includes(error.status)) throw error;
+    }
+  }
+
+  throw lastError || fail('Could not enable shared outbound on the phone number.', 502);
+}
+
+/**
  * Dispatch an outbound call via POST /v1/calls.
  * Sends `phone_number` (E.164), `agent_id`, optional `phone_number_id`,
  * `dynamic_variables` and `metadata` for webhook correlation.
@@ -577,5 +666,333 @@ export async function placeDialnexaCall(apiKey, params = {}, { env = process.env
     sent: body,
     message: text(data.message, typeof payload === 'string' ? payload : '') || 'Call placed successfully.',
     raw: payload,
+  };
+}
+
+function digits(value) {
+  return String(value ?? '').replace(/\D/g, '');
+}
+
+function last10(value) {
+  return digits(value).slice(-10);
+}
+
+function resolveDialnexaPhoneNumberMatch(phones, callingNumber) {
+  const target = last10(callingNumber);
+  if (!target) return null;
+  const list = Array.isArray(phones) ? phones : [];
+  const matches = list.filter((p) => last10(p?.phone_number ?? p?.phoneNumber ?? p?.number) === target);
+  if (!matches.length) return null;
+  const preferred = matches.find((p) => digits(p?.phone_number ?? p?.phoneNumber ?? p?.number).length === 12) || matches[0];
+  const cc = digits(preferred?.country_iso ?? preferred?.countryIso ?? preferred?.country_code ?? '');
+  const national = last10(preferred?.phone_number ?? preferred?.phoneNumber ?? preferred?.number);
+  const raw = digits(preferred?.phone_number ?? preferred?.phoneNumber ?? preferred?.number);
+  const callerId = raw.length === 12 ? raw : (cc ? `${cc}${national}` : national);
+  return {
+    phone_number_id: String(preferred?.id ?? preferred?.phone_number_id ?? '').trim(),
+    caller_id: callerId,
+    current_outbound_agent_id: preferred?.outbound_agent_id ?? preferred?.outboundAgentId ?? null,
+    matching_records: matches.length,
+  };
+}
+
+export async function listDialnexaOrganizationPhoneNumbers(apiKey, { env = process.env, page = 1, limit = 20 } = {}) {
+  const query = new URLSearchParams({
+    page: String(page),
+    limit: String(limit),
+    sortBy: 'id',
+    sortOrder: 'ASC',
+  });
+  const payload = await requestDialnexa(`${DIALNEXA_PHONE_NUMBERS_PATH}?${query.toString()}`, apiKey, {
+    env,
+    method: 'GET',
+    action: 'load DialNexa phone numbers',
+  });
+  const items = Array.isArray(payload?.data?.items)
+    ? payload.data.items
+    : Array.isArray(payload?.items)
+      ? payload.items
+      : Array.isArray(payload?.data)
+        ? payload.data
+        : Array.isArray(payload)
+          ? payload
+          : [];
+  return { items, raw: payload };
+}
+
+export async function registerDialnexaUserWebhook(
+  apiKey,
+  { url, events = ['call.completed'], isActive = true, secret } = {},
+  { env = process.env } = {}
+) {
+  const webhookUrl = text(url) || text(env?.DIALNEXA_WEBHOOK_CALLBACK_URL);
+  if (!webhookUrl) throw fail('A webhook callback URL is required to register the DialNexa webhook.', 400);
+  const body = {
+    url: webhookUrl,
+    events: Array.isArray(events) && events.length ? events : ['call.completed'],
+    is_active: Boolean(isActive),
+    ...(text(secret) ? { secret: text(secret) } : {}),
+  };
+  return requestDialnexa('/v1/user-webhooks', apiKey, {
+    env,
+    method: 'POST',
+    body,
+    action: 'register the DialNexa webhook',
+  });
+}
+
+function buildReceivablesAgentConfig({
+  title,
+  promptText,
+  voiceId,
+  systemPromptText,
+  welcomeMessage,
+  defaultDynamicVariables,
+  languageId,
+  llmId,
+  transcriberId,
+  timezone,
+}) {
+  return {
+    title,
+    version_title: 'Version 0',
+    agent_type: 'Single_Prompt_Agent',
+    pipeline_type: 'Cascaded',
+    timezone: text(timezone) || 'Asia/Kolkata',
+    language_id: text(languageId) || 'lang_mfgsys4f62f0vb',
+    voice_id: text(voiceId),
+    llm_id: text(llmId) || 'llm_meqtu4wm4xh2c6',
+    transcriber_id: text(transcriberId) || 'trs_tr0soniox001xx',
+    system_prompt_text: text(systemPromptText) || 'You are Sia, an automated billing assistant. You make courteous calls about open invoices. You never chase, pressure, shame, or threaten anyone. Say at the start that the call is automated and may be recorded for billing accuracy. Ask one question at a time. Never offer discounts or changed payment terms. If asked whether you are an AI, say yes. If the person asks to stop calls, apologize and end the call.',
+    welcome_message:
+      text(welcomeMessage).slice(0, AGENT_GUARDRAILS.welcomeMessageMaxLength) ||
+      'Hello, this is Sia, an automated billing assistant calling on behalf of {{company}}. This call may be recorded for billing accuracy. Am I speaking with someone in Accounts Payable at {{party_name}}?',
+    prompt_text: text(promptText) || 'Call the buyer courteously about the open invoice.',
+    default_dynamic_variables: defaultDynamicVariables && typeof defaultDynamicVariables === 'object' ? defaultDynamicVariables : {},
+    voicemail_detection: true,
+    hangup_on_voicemail: true,
+    answering_machine_handling_enabled: true,
+    end_call_on_silence_sec: 15,
+    max_call_duration_sec: 900,
+    llm_temperature: 0.4,
+    post_call_analysis: [
+      { field_name: 'payment_date', field_type: 'TEXT', field_description: 'The date on which the customer promised or expected to make the payment' },
+      { field_name: 'payment_commitment_status', field_type: 'TEXT', field_description: 'Whether the customer committed to a payment date, refused, was unsure, or asked for a callback' },
+      { field_name: 'payment_summary', field_type: 'TEXT', field_description: 'Short summary of what the customer said about the payment' },
+    ],
+  };
+}
+
+/**
+ * Provision receivables FollowUp + Reminder agents (mirrors the n8n flow).
+ * - creates two agents, patches/publishes them
+ * - enables shared outbound on the phone number and assigns it to each agent
+ * - registers a call.completed webhook
+ * Returns agent IDs and per-step warnings; does not store plaintext keys.
+ */
+export async function provisionDialnexaReceivablesAgents(apiKey, params = {}, { env = process.env } = {}) {
+  const key = text(apiKey);
+  if (!key) throw fail('Enter the DialNexa API key before provisioning agents.', 400);
+  const warnings = [];
+
+  let voiceId = text(params.voiceId, params.voice_id);
+  if (!voiceId) throw fail('Select a DialNexa voice before provisioning agents.', 400);
+
+  // Only standard voices work on Cascaded agents; replace speech-to-speech
+  // voice IDs with a compatible standard voice if needed.
+  let resolvedVoice = null;
+  try {
+    const match = await resolveCompatibleDialnexaVoice(key, voiceId, { env });
+    if (match.voice) {
+      voiceId = match.voice.id;
+      resolvedVoice = match.voice;
+      if (match.replaced) {
+        warnings.push(
+          `${params.voiceName || 'The selected voice'} is a speech-to-speech voice not supported on Cascaded agents; using ${match.voice.name} (${match.voice.provider}) instead.`
+        );
+      }
+    }
+  } catch (error) {
+    warnings.push(`Could not verify voice compatibility: ${error.message}`);
+  }
+
+  const callingNumber = text(params.callingNumber, params.phoneNumber, params.phone_number);
+  const phoneNumberIdInput = text(params.phoneNumberId, params.phone_number_id);
+  const followupPrompt = text(params.followupPrompt, params.call_followupprompt, params.prompt_text);
+  const reminderPrompt = text(params.reminderPrompt, params.call_reminderprompt, params.prompt_text);
+  const systemPromptText = text(params.systemPromptText, params.system_prompt_text);
+  const welcomeMessage = text(params.welcomeMessage, params.welcome_message);
+  const languageId = text(params.languageId, params.language_id);
+  const llmId = text(params.llmId, params.llm_id);
+  const transcriberId = text(params.transcriberId, params.transcriber_id);
+  const timezone = text(params.timezone);
+  const webhookUrl = text(params.webhookUrl, params.webhook_url) || text(env?.DIALNEXA_WEBHOOK_CALLBACK_URL);
+  const webhookSecret = text(params.webhookSecret, params.webhook_secret) || text(env?.DIALNEXA_WEBHOOK_SECRET);
+
+  const defaultDynamicVariables = (params.defaultDynamicVariables && typeof params.defaultDynamicVariables === 'object')
+    ? params.defaultDynamicVariables
+    : { company: text(params.company) || 'ScalePods', party_name: '{{party_name}}', invoice_number: '{{invoice_number}}', billed_balance: '{{billed_balance}}', billed_currency: '{{billed_currency}}', due_date: '{{due_date}}' };
+
+  let phoneNumberId = phoneNumberIdInput;
+  let callerId = callingNumber;
+
+  if (!phoneNumberId && callingNumber) {
+    try {
+      const owned = await listDialnexaOrganizationPhoneNumbers(key, { env });
+      const match = resolveDialnexaPhoneNumberMatch(owned.items, callingNumber);
+      if (match?.phone_number_id) {
+        phoneNumberId = match.phone_number_id;
+        callerId = match.caller_id || callerId;
+      } else {
+        warnings.push(`No DialNexa phone number matched ${callingNumber}.`);
+      }
+    } catch (error) {
+      warnings.push(`Could not look up phone number: ${error.message}`);
+    }
+  }
+
+  if (phoneNumberId) {
+    try {
+      await enableDialnexaSharedOutbound(key, phoneNumberId, { env });
+    } catch (error) {
+      warnings.push(`Shared outbound not enabled (${phoneNumberId}): ${error.message}`);
+    }
+  }
+
+  const defs = [
+    { kind: 'followup', title: 'Receivables FollowUp Agent', promptText: followupPrompt },
+    { kind: 'reminder', title: 'Receivables Reminder Agent', promptText: reminderPrompt },
+  ];
+
+  // Fallback ONLY for these two exact agent titles (created by our flow /
+  // the old n8n flow). Never touch or infer ownership from other agents.
+  const ownedTitles = new Set(defs.map((entry) => entry.title.toLowerCase()));
+  let existingAgents = [];
+  try {
+    const listPayload = await requestDialnexa(DIALNEXA_AGENTS_PATH, key, {
+      env,
+      method: 'GET',
+      action: 'load existing agents',
+    });
+    const rows = Array.isArray(listPayload)
+      ? listPayload
+      : Array.isArray(listPayload?.agents)
+        ? listPayload.agents
+        : Array.isArray(listPayload?.data)
+          ? listPayload.data
+          : Array.isArray(listPayload?.data?.items)
+            ? listPayload.data.items
+            : [];
+    existingAgents = rows
+      .map((row) => ({
+        id: String(row?.id ?? row?.agent_id ?? '').trim(),
+        title: String(
+          row?.title ??
+            row?.name ??
+            row?.current_version?.title ??
+            row?.versions?.[0]?.title ??
+            ''
+        ).trim(),
+      }))
+      .filter((entry) => entry.id && ownedTitles.has(entry.title.toLowerCase()));
+  } catch (error) {
+    warnings.push(`Could not check existing agents: ${error.message}`);
+  }
+
+  const agents = {};
+  for (const def of defs) {
+    const config = buildReceivablesAgentConfig({
+      title: def.title,
+      promptText: def.promptText,
+      voiceId,
+      systemPromptText,
+      welcomeMessage,
+      defaultDynamicVariables,
+      languageId,
+      llmId,
+      transcriberId,
+      timezone,
+    });
+
+    const existing = existingAgents.find((entry) => entry.title.toLowerCase() === def.title.toLowerCase());
+    let agentId = existing?.id || '';
+    if (!agentId) {
+      // Match the n8n flow's POST /v1/agents body exactly (no extra
+      // conversation_start_type / is_published fields on create).
+      const created = await requestDialnexa(DIALNEXA_AGENTS_PATH, key, {
+        env,
+        method: 'POST',
+        body: config,
+        action: `create ${def.title}`,
+      });
+      agentId = text(created?.data?.id, created?.agent?.id, created?.id);
+    }
+    if (!agentId) throw fail(`DialNexa did not return an id for ${def.title}.`, 502);
+
+    // Mirror n8n: PATCH (version 0) then PATCH publish.
+    try {
+      await requestDialnexa(`${DIALNEXA_AGENTS_PATH}/${encodeURIComponent(agentId)}`, key, {
+        env,
+        method: 'PATCH',
+        body: {
+          version_number: 0,
+          welcome_message: config.welcome_message,
+          prompt_text: config.prompt_text,
+        },
+        action: `update ${def.title}`,
+      });
+    } catch (error) {
+      warnings.push(`${def.title} update step failed: ${error.message}`);
+    }
+
+    try {
+      await requestDialnexa(`${DIALNEXA_AGENTS_PATH}/${encodeURIComponent(agentId)}`, key, {
+        env,
+        method: 'PATCH',
+        body: {
+          version_number: 0,
+          default_dynamic_variables: defaultDynamicVariables,
+          is_published: true,
+        },
+        action: `publish ${def.title}`,
+      });
+    } catch (error) {
+      // Fallback to our robust publish path.
+      try {
+        await syncAndPublishDialnexaAgent(key, agentId, { ...config, is_published: true }, { env });
+      } catch (inner) {
+        warnings.push(`${def.title} publish failed: ${inner.message || error.message}`);
+      }
+    }
+
+    if (phoneNumberId) {
+      try {
+        await assignDialnexaAgentPhoneNumber(key, agentId, { phoneNumberId, direction: 'outbound', move: true }, { env });
+      } catch (error) {
+        warnings.push(`${def.title} phone assignment failed: ${error.message}`);
+      }
+    }
+
+    if (webhookUrl) {
+      try {
+        await registerDialnexaUserWebhook(key, { url: webhookUrl, events: ['call.completed'], isActive: true, secret: webhookSecret }, { env });
+      } catch (error) {
+        warnings.push(`${def.title} webhook registration failed: ${error.message}`);
+      }
+    }
+
+    agents[def.kind] = { id: agentId, title: def.title };
+  }
+
+  return {
+    success: true,
+    followupAgentId: agents.followup?.id || '',
+    reminderAgentId: agents.reminder?.id || '',
+    phoneNumberId: phoneNumberId || '',
+    callerId: callerId || '',
+    voiceId,
+    resolvedVoice,
+    agents,
+    warnings,
   };
 }

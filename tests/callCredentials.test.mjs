@@ -133,32 +133,8 @@ test('parseStoredCallVoice accepts JSONB objects and JSON strings', () => {
   assert.equal(parseStoredCallVoice(null), null);
 });
 
-test('the default webhook is the configured n8n endpoint', () => {
-  assert.equal(
-    DEFAULT_CALL_WEBHOOK_URL,
-    'https://n8n.srv1711190.hstgr.cloud/webhook/3a576a52-34b9-424a-b768-42dac0b14b2a'
-  );
-});
-
-test('the n8n webhook runs on finalize so configs are always passed through', () => {
-  assert.equal(
-    shouldNotifyCallWebhook({ hasStoredKey: false, hasStoredVoice: false }),
-    true
-  );
-  assert.equal(
-    shouldNotifyCallWebhook({ hasStoredKey: true, hasStoredVoice: false }),
-    true
-  );
-  assert.equal(
-    shouldNotifyCallWebhook({ hasStoredKey: false, hasStoredVoice: true }),
-    true
-  );
-  assert.equal(
-    shouldNotifyCallWebhook({ hasStoredKey: true, hasStoredVoice: true, keyChanged: true }),
-    true
-  );
-  assert.equal(
-    shouldNotifyCallWebhook({ hasStoredKey: true, hasStoredVoice: true }),
-    true
-  );
+test('legacy n8n webhook is opt-in only (agent provisioning is in-code)', () => {
+  assert.equal(DEFAULT_CALL_WEBHOOK_URL, '');
+  assert.equal(shouldNotifyCallWebhook({}), false);
+  assert.equal(shouldNotifyCallWebhook({ N8N_CALL_WEBHOOK_URL: 'https://example.com/webhook' }), true);
 });

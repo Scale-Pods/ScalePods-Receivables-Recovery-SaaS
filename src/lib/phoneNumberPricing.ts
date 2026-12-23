@@ -42,18 +42,18 @@ export const COUNTRY_CURRENCY: Record<string, string> = {
 /** Fallback rates used only before live rates finish loading. */
 export const BASELINE_RATES: Record<string, number> = {
   USD: 1,
-  INR: 85,
+  INR: 90.5,
   EUR: 0.92,
   GBP: 0.79,
   AED: 3.67,
   SAR: 3.75,
-  SGD: 1.34,
+  SGD: 1.35,
   AUD: 1.53,
   CAD: 1.39,
   JPY: 152,
   CNY: 7.24,
   CHF: 0.88,
-  HKD: 7.78,
+  HKD: 7.8,
   MYR: 4.42,
   NZD: 1.68,
 };
@@ -76,16 +76,32 @@ export function formatPhoneNumberMonthlyPrice(
   const sourceCurrency = hasSuppliedCurrency ? suppliedCurrency : DIALNEXA_BASE_CURRENCY;
 
   const countryISO = String(rawCountryISO ?? '').trim().toUpperCase();
-  const targetCurrency = COUNTRY_CURRENCY[countryISO] || sourceCurrency;
+  const localCurrency = COUNTRY_CURRENCY[countryISO] || sourceCurrency;
 
-  const converted = convertCurrencyAmount(numericPrice, sourceCurrency, targetCurrency, rates);
-  const value = converted.converted ? converted.amount : numericPrice;
-  const symbol = getCurrencySymbol(targetCurrency, targetCurrency);
-  const zeroDecimals = targetCurrency === 'JPY';
-  const formatted = value.toLocaleString(targetCurrency === 'INR' ? 'en-IN' : 'en-US', {
-    minimumFractionDigits: zeroDecimals || Number.isInteger(value) ? 0 : 2,
-    maximumFractionDigits: zeroDecimals ? 0 : 2,
+  const sourceSymbol = getCurrencySymbol(sourceCurrency, sourceCurrency);
+  const sourceZeroDecimals = sourceCurrency === 'JPY';
+  const sourceFormatted = numericPrice.toLocaleString(sourceCurrency === 'INR' ? 'en-IN' : 'en-US', {
+    minimumFractionDigits: sourceZeroDecimals || Number.isInteger(numericPrice) ? 0 : 2,
+    maximumFractionDigits: sourceZeroDecimals ? 0 : 2,
   });
 
-  return `${converted.converted ? '≈ ' : ''}${symbol}${formatted}/mo`;
+  // Show the provider/API price in its source currency. DialNexa's final billed
+  // rental can include margin/taxes, so a converted local "final" price is misleading.
+  if (localCurrency === sourceCurrency) {
+    return `${sourceSymbol}${sourceFormatted}/mo`;
+  }
+
+  const converted = convertCurrencyAmount(numericPrice, sourceCurrency, localCurrency, rates);
+  if (!converted.converted) {
+    return `${sourceSymbol}${sourceFormatted}/mo`;
+  }
+
+  const localSymbol = getCurrencySymbol(localCurrency, localCurrency);
+  const localZeroDecimals = localCurrency === 'JPY';
+  const localFormatted = converted.amount.toLocaleString(localCurrency === 'INR' ? 'en-IN' : 'en-US', {
+    minimumFractionDigits: localZeroDecimals || Number.isInteger(converted.amount) ? 0 : 2,
+    maximumFractionDigits: localZeroDecimals ? 0 : 2,
+  });
+
+  return `${sourceSymbol}${sourceFormatted}/mo (≈ ${localSymbol}${localFormatted})`;
 }

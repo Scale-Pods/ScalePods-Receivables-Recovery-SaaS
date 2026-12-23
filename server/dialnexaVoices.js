@@ -5,10 +5,12 @@
  * auditioning never persists anything: the key and the chosen voice are only
  * written at finalize time (see callCredentials.js).
  *
- * Voices are loaded from `/v1/voices/s2s` so the dashboard previews and selects
- * the real speech-to-speech voices used by DialNexa. Sample/recording URLs from
- * the response are passed through as `previewUrl` and played directly; when a
- * voice has no sample the UI says so instead of playing a generic browser voice.
+ * Voices are loaded from `/v1/voices` (standard TTS voices compatible with the
+ * Cascaded agents this app provisions). Speech-to-speech voices from
+ * `/v1/voices/s2s` are deliberately excluded because DialNexa rejects them on
+ * Cascaded agents. When a voice includes a sample/recording URL it is passed
+ * through as `previewUrl` and played directly; otherwise the UI says so instead
+ * of playing a generic browser voice.
  */
 
 import {
@@ -18,7 +20,8 @@ import {
 } from './aiCredentials.js';
 
 export const DIALNEXA_API_BASE = 'https://api.dialnexa.com';
-export const DIALNEXA_VOICES_PATH = '/v1/voices/s2s';
+export const DIALNEXA_VOICES_PATH = '/v1/voices';
+export const DIALNEXA_VOICES_PAGE_LIMIT = 50;
 
 function text(...values) {
   for (const value of values) {
@@ -189,7 +192,7 @@ async function requestDialnexaVoices(base, path, key) {
   return payload;
 }
 
-/** Fetch speech-to-speech voices from DialNexa for preview and selection. */
+/** Fetch standard (Cascaded-compatible) voices from DialNexa for preview and selection. */
 export async function fetchDialnexaVoices(apiKey, { env = process.env } = {}) {
   const key = text(apiKey);
   if (!key) {
@@ -197,13 +200,43 @@ export async function fetchDialnexaVoices(apiKey, { env = process.env } = {}) {
   }
 
   const base = text(env?.DIALNEXA_API_BASE) || DIALNEXA_API_BASE;
-  const payload = await requestDialnexaVoices(base, DIALNEXA_VOICES_PATH, key);
-  const voices = normalizeDialnexaVoiceList(payload);
+  const voices = [];
+  const seen = new Set();
+
+  for (let page = 1; page <= 10; page += 1) {
+    const path = `${DIALNEXA_VOICES_PATH}?page=${page}&limit=${DIALNEXA_VOICES_PAGE_LIMIT}`;
+    const payload = await requestDialnexaVoices(base, path, key);
+    const batch = normalizeDialnexaVoiceList(payload);
+    for (const voice of batch) {
+      if (seen.has(voice.id)) continue;
+      seen.add(voice.id);
+      voices.push(voice);
+    }
+    if (batch.length < DIALNEXA_VOICES_PAGE_LIMIT) break;
+  }
+
   return {
     voices,
     count: voices.length,
-    source: 's2s',
+    source: 'standard',
   };
+}
+
+/**
+ * Resolve a voice ID against the standard (Cascaded-compatible) catalogue.
+ * If the saved/selected voice is from `/v1/voices/s2s`, fall back to a standard
+ * voice (preferring ElevenLabs or Cartesia) so agent provisioning succeeds.
+ */
+export async function resolveCompatibleDialnexaVoice(apiKey, voiceId, { env = process.env } = {}) {
+  const { voices } = await fetchDialnexaVoices(apiKey, { env });
+  const wanted = text(voiceId);
+  const exact = voices.find((voice) => voice.id === wanted);
+  if (exact) return { voice: exact, replaced: false, voices };
+  const preferred = voices.find((voice) =>
+    ['elevenlabs', 'cartesia'].includes(String(voice.provider || '').toLowerCase())
+  );
+  const fallback = preferred || voices[0] || null;
+  return { voice: fallback, replaced: Boolean(fallback), voices };
 }
 
 /** Decrypt and return the account's saved DialNexa API key, or '' if none. */

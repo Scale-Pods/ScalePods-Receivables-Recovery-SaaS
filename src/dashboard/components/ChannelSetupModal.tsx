@@ -697,6 +697,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const [aiKeyHint, setAiKeyHint] = useState('');
   const [callKeyHint, setCallKeyHint] = useState('');
   const [callKeyValidated, setCallKeyValidated] = useState(false);
+  const [callKeyError, setCallKeyError] = useState('');
   const [callVoice, setCallVoice] = useState<DialnexaVoice | null>(null);
   const [savedCallVoice, setSavedCallVoice] = useState<DialnexaVoice | null>(null);
   const [callVoices, setCallVoices] = useState<DialnexaVoice[]>([]);
@@ -740,6 +741,8 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const [showVoicePicker, setShowVoicePicker] = useState(false);
   const [callAgentId, setCallAgentId] = useState(() => String(setup.values.call?.agentId || ''));
   const [savedCallAgentId, setSavedCallAgentId] = useState('');
+  const [savedFollowupAgentId, setSavedFollowupAgentId] = useState('');
+  const [savedReminderAgentId, setSavedReminderAgentId] = useState('');
   const [callAgentName, setCallAgentName] = useState(() => String(setup.values.call?.agentName || ''));
   const [callAgentVersion, setCallAgentVersion] = useState(() =>
     String(setup.values.call?.agentVersion || '')
@@ -759,6 +762,8 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const [agentRingSeconds, setAgentRingSeconds] = useState('20');
   const [agentMaxDurationSeconds, setAgentMaxDurationSeconds] = useState('600');
   const [isPublishingAgent, setIsPublishingAgent] = useState(false);
+  const [isProvisioningAgents, setIsProvisioningAgents] = useState(false);
+  const [provisionError, setProvisionError] = useState('');
   const agentListRequestRef = useRef(0);
   const agentDetailRequestRef = useRef(0);
 
@@ -984,12 +989,15 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
             ''
         );
 
-        // The server only stores the agent id. When it changes, drop the
-        // browser-local name/version/voice and let the loaded list refill them.
-        const savedAgentId = String(data.agentId || '').trim();
+        // The server stores followup/reminder agent IDs (and legacy agentId).
+        const savedFollowupId = String(data.followupAgentId || '').trim();
+        const savedReminderId = String(data.reminderAgentId || '').trim();
+        const savedAgentId = String(data.agentId || savedFollowupId || savedReminderId || '').trim();
         const localAgentId = String(setup.values.call?.agentId || '').trim();
         const replaceAgent = savedAgentId !== localAgentId;
         setSavedCallAgentId(savedAgentId);
+        setSavedFollowupAgentId(savedFollowupId);
+        setSavedReminderAgentId(savedReminderId);
         if (replaceAgent) {
           setCallAgentId(savedAgentId);
           setCallAgentName('');
@@ -1584,6 +1592,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       setPhoneKycRequired(false);
       setOwnedNumbersChecked(true);
       setCallKeyValidated(true);
+      setCallKeyError('');
 
       if (!silent) {
         if (numbers.length) {
@@ -1606,6 +1615,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
         error instanceof Error ? error.message : 'Could not check DialNexa phone numbers.';
       if (/kyc|verification/i.test(message)) setPhoneKycRequired(true);
       if (apiKey || !callKeyHint) setCallKeyValidated(false);
+      setCallKeyError(message);
       if (!silent) {
         onToast?.('warning', 'Key validation failed', message);
       }
@@ -1618,6 +1628,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   // New key entry means the key must be validated again (first-time guided flow).
   useEffect(() => {
     setCallKeyValidated(false);
+    setCallKeyError('');
   }, [enteredCallKey]);
 
   // As soon as a usable DialNexa key is present, check the workspace's own
@@ -1892,6 +1903,8 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     resetAgentBrowser();
     clearCallAgentSelection();
     setSavedCallAgentId('');
+    setSavedFollowupAgentId('');
+    setSavedReminderAgentId('');
     setShowNumberPicker(false);
     setShowVoicePicker(false);
     lastCheckedCallKeyRef.current = '';
@@ -2279,6 +2292,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       const promptsUnchanged =
         callReminderPrompt === savedCallReminderPrompt &&
         callFollowupPrompt === savedCallFollowupPrompt;
+      const hasProvisionedAgents = Boolean(savedFollowupAgentId) && Boolean(savedReminderAgentId);
       const unchanged =
         !apiKey &&
         Boolean(callKeyHint) &&
@@ -2286,7 +2300,8 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
         savedCallVoice?.id === callVoice.id &&
         savedNumber === phoneNumber &&
         savedCallAgentId === selectedAgent &&
-        promptsUnchanged;
+        promptsUnchanged &&
+        hasProvisionedAgents;
 
       if (unchanged && isConnected) {
         normalizedValues.apiKey = '';
@@ -2335,6 +2350,8 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
             keyHint?: string;
             voice?: DialnexaVoice;
             agentId?: string;
+            followupAgentId?: string;
+            reminderAgentId?: string;
             reminderPrompt?: string;
             followupPrompt?: string;
             webhookSent?: boolean;
@@ -2357,7 +2374,12 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
           // The browser never keeps the plaintext DialNexa key.
           normalizedValues.apiKey = '';
           setCallKeyHint(data.keyHint || callKeyHint);
-          setSavedCallAgentId(String(data.agentId || callAgentId || '').trim());
+          const nextFollowupAgentId = String(data.followupAgentId || '').trim();
+          const nextReminderAgentId = String(data.reminderAgentId || '').trim();
+          const nextAgentId = String(data.agentId || nextFollowupAgentId || nextReminderAgentId || callAgentId || '').trim();
+          setSavedCallAgentId(nextAgentId);
+          if (nextFollowupAgentId) setSavedFollowupAgentId(nextFollowupAgentId);
+          if (nextReminderAgentId) setSavedReminderAgentId(nextReminderAgentId);
           const savedReminder =
             typeof data.reminderPrompt === 'string' ? data.reminderPrompt : callReminderPrompt;
           const savedFollowup =
@@ -2414,10 +2436,10 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
           } else if (data.webhookSent === false) {
             onToast?.(
               'warning',
-              'Voice finalized, webhook not reached',
+              'Voice finalized, agent setup incomplete',
               `${sync.warning ? `${sync.warning} ` : ''}${
                 data.webhookError ||
-                'The key and voice are saved on your account but the calling workflow was not notified.'
+                'The key and voice were saved, but the in-code agent provisioning did not complete.'
               }`
             );
           } else if (sync.warning) {
@@ -2436,7 +2458,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
             onToast?.(
               'success',
               `${activeChannel.name} connected`,
-              `${finalizedVoice.name} will call from ${phoneNumber} and the workflow was notified.`
+              `${finalizedVoice.name} will call from ${phoneNumber} and both receivables agents are ready.`
             );
           }
         } catch (error) {
@@ -2475,6 +2497,60 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     }
   };
 
+  /** Fallback: create/reuse the two receivables agents directly from code. */
+  const handleProvisionAgents = async () => {
+    const phoneNumber = selectedCallNumber.trim() || String(setup.values.call?.phoneNumber || '').trim();
+    if (!callVoice || !phoneNumber) {
+      onToast?.('warning', 'Setup incomplete', 'Choose a calling number and voice first.');
+      return;
+    }
+    setIsProvisioningAgents(true);
+    setProvisionError('');
+    try {
+      const response = await fetch('/api/dialnexa-agents', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          uid: customerUid,
+          email: customerEmail,
+          apiKey: enteredCallKey.trim() || undefined,
+          action: 'provision',
+          voiceId: callVoice.id,
+          callingNumber: phoneNumber,
+          reminderPrompt: callReminderPrompt,
+          followupPrompt: callFollowupPrompt,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.success) {
+        throw new Error(data.error || `Agent provisioning failed (HTTP ${response.status}).`);
+      }
+      if (data.followupAgentId) setSavedFollowupAgentId(String(data.followupAgentId));
+      if (data.reminderAgentId) setSavedReminderAgentId(String(data.reminderAgentId));
+      if (data.resolvedVoice) {
+        const compatibleVoice = normalizeVoicePayload(data.resolvedVoice);
+        if (compatibleVoice) {
+          setCallVoice(compatibleVoice);
+          setSavedCallVoice(compatibleVoice);
+        }
+      }
+      const firstAgent = String(data.followupAgentId || data.reminderAgentId || '').trim();
+      if (firstAgent) setSavedCallAgentId(firstAgent);
+      if (data.warnings?.length) setProvisionError(String(data.warnings.join(' ')));
+      onToast?.(
+        'success',
+        'Receivables agents ready',
+        `FollowUp and Reminder agents are published and share ${phoneNumber}.`
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not provision the agents.';
+      setProvisionError(message);
+      onToast?.('warning', 'Agent setup incomplete', message);
+    } finally {
+      setIsProvisioningAgents(false);
+    }
+  };
+
   const handleDisconnect = async () => {
     if (activeChannel.id === 'ai') {
       try {
@@ -2510,6 +2586,8 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       resetAgentBrowser();
       clearCallAgentSelection();
       setSavedCallAgentId('');
+    setSavedFollowupAgentId('');
+    setSavedReminderAgentId('');
       setShowNumberPicker(false);
       setShowVoicePicker(false);
       lastCheckedCallKeyRef.current = '';
@@ -2915,7 +2993,9 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                       Validate DialNexa key
                     </span>
                     <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
-                      Check that this key works before choosing a voice and prompt.
+                      {isCheckingOwnedNumbers
+                        ? 'Checking your key and workspace numbers…'
+                        : 'Paste your key and we’ll validate it here before choosing a voice and prompt.'}
                     </p>
                   </div>
                   <button
@@ -2928,6 +3008,17 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                     {isCheckingOwnedNumbers ? 'Validating…' : 'Validate key'}
                   </button>
                 </div>
+                {isCheckingOwnedNumbers && (
+                  <div className="mt-2 flex items-center gap-2 rounded-lg border border-indigo-200 bg-white/80 px-2.5 py-2 text-[10px] text-indigo-700 dark:border-indigo-900/60 dark:bg-zinc-900/60 dark:text-indigo-300">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                    <span>Validating DialNexa key…</span>
+                  </div>
+                )}
+                {!isCheckingOwnedNumbers && callKeyError && (
+                  <div className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-[10px] text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300">
+                    {callKeyError}
+                  </div>
+                )}
                 {enteredCallKey.trim().length > 0 && enteredCallKey.trim().length < 16 && (
                   <p className="mt-2 text-[10px] text-amber-700 dark:text-amber-400">Enter the full DialNexa API key to validate it.</p>
                 )}
@@ -3017,9 +3108,36 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                   </div>
                 )}
 
+                {callVoice && selectedCallNumber && (!savedFollowupAgentId || !savedReminderAgentId) && (
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-2 text-[11px] text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300">
+                    <div className="min-w-0 flex-1">
+                      <span className="block font-semibold">
+                        {isProvisioningAgents ? 'Creating receivables agents…' : 'Receivables agents not ready'}
+                      </span>
+                      <span className="block text-[10px] opacity-80">
+                        {provisionError ||
+                          'Create the FollowUp and Reminder agents and enable shared outbound on this number.'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleProvisionAgents()}
+                      disabled={isProvisioningAgents}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {isProvisioningAgents ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Bot className="h-3.5 w-3.5" />
+                      )}
+                      {isProvisioningAgents ? 'Creating…' : 'Create / retry agents'}
+                    </button>
+                  </div>
+                )}
+
                 {(!callPhoneNumbers.length || showNumberPicker) && (
                   <>
-                <div className="mt-2.5 grid grid-cols-2 gap-1.5 sm:grid-cols-[minmax(0,7rem)_minmax(0,7rem)_minmax(0,1fr)]">
+                <div className="mt-2.5 grid grid-cols-1 gap-1.5 sm:grid-cols-[minmax(0,7rem)_minmax(0,7rem)_minmax(0,1fr)]">
                   <CustomSelect
                     ariaLabel="Phone number country"
                     value={phoneCountry}
@@ -3087,10 +3205,10 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                       const targetCurrency = COUNTRY_CURRENCY[option.countryISO] || sourceCurrency;
                       const rawPrice = Number(String(option.price ?? '').replace(/,/g, ''));
                       const priceTitle =
-                        option.price &&
-                        targetCurrency !== sourceCurrency &&
-                        Number.isFinite(rawPrice)
-                          ? `Approx. converted from ${sourceCurrency} ${rawPrice.toFixed(2)}/mo at live FX rates`
+                        option.price && Number.isFinite(rawPrice)
+                          ? targetCurrency !== sourceCurrency
+                            ? `Provider rate: ${sourceCurrency} ${rawPrice.toFixed(2)}/mo. Final DialNexa billing may include margin/taxes.`
+                            : `Provider rate. Final DialNexa billing may include margin/taxes.`
                           : undefined;
                       const details = [
                         option.countryISO,
@@ -3227,6 +3345,9 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
 
                 {(!callVoice || showVoicePicker) && callVoices.length > 0 && (
                   <>
+                    <p className="mt-2 text-[10px] text-zinc-500 dark:text-zinc-400">
+                      Showing standard DialNexa voices compatible with Cascaded agents (ElevenLabs, Cartesia, etc.).
+                    </p>
                     <div className="relative mt-2.5">
                       <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
                       <input
@@ -3613,7 +3734,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                                         />
                                       </div>
 
-                                      <div className="grid grid-cols-3 gap-1.5">
+                                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
                                         {[
                                           { id: 'silence', label: 'Silence (15–30s)', value: agentSilenceSeconds, set: setAgentSilenceSeconds },
                                           { id: 'ring', label: 'Ring (10–30s)', value: agentRingSeconds, set: setAgentRingSeconds },

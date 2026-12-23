@@ -7,6 +7,7 @@ import {
   formatE164PhoneNumber,
   isValidE164PhoneNumber,
   placeDialnexaCall,
+  provisionDialnexaReceivablesAgents,
   resolveAgentPatchTarget,
   sanitizeAgentConfig,
   sanitizeBoostedKeywords,
@@ -224,6 +225,99 @@ test('placeDialnexaCall sends E.164 phone_number, phone_number_id, dynamic_varia
       metadata: { entity_id: '42', customer_uid: 'tenant_1' },
     });
     assert.equal(result.callId, 'call_123');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('provisionDialnexaReceivablesAgents mirrors the n8n two-agent flow', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  let createdCount = 0;
+  globalThis.fetch = async (url, init) => {
+    const path = new URL(url).pathname;
+    const method = init.method || 'GET';
+    const body = init.body ? JSON.parse(init.body) : null;
+    calls.push({ path, method, body });
+
+    if (path === '/v1/agents' && method === 'GET') {
+      return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    }
+    if (path === '/v1/agents' && method === 'POST') {
+      createdCount += 1;
+      return new Response(JSON.stringify({ data: { id: `agent_created_${createdCount}` } }), { status: 200 });
+    }
+    if (path.startsWith('/v1/organization-phone-numbers') && method === 'GET') {
+      return new Response(
+        JSON.stringify({ data: { items: [{ id: 'ph_1', phone_number: '918031278415', country_iso: '91' }] } }),
+        { status: 200 }
+      );
+    }
+    return new Response(JSON.stringify({ success: true }), { status: 200 });
+  };
+
+  try {
+    const result = await provisionDialnexaReceivablesAgents(
+      'dn_key',
+      {
+        voiceId: 'voice_1',
+        callingNumber: '+91 80312 78415',
+        followupPrompt: 'Followup script',
+        reminderPrompt: 'Reminder script',
+        webhookUrl: 'https://example.com/webhook',
+        webhookSecret: 'secret',
+      },
+      { env: {} }
+    );
+
+    assert.equal(result.followupAgentId, 'agent_created_1');
+    assert.equal(result.reminderAgentId, 'agent_created_2');
+    assert.equal(result.phoneNumberId, 'ph_1');
+    assert.equal(result.callerId, '918031278415');
+    assert.deepEqual(result.warnings, []);
+
+    const creates = calls.filter((call) => call.path === '/v1/agents' && call.method === 'POST');
+    assert.equal(creates.length, 2);
+    assert.equal(creates[0].body.title, 'Receivables FollowUp Agent');
+    assert.equal(creates[1].body.title, 'Receivables Reminder Agent');
+    for (const create of creates) {
+      assert.equal(create.body.version_title, 'Version 0');
+      assert.equal(create.body.agent_type, 'Single_Prompt_Agent');
+      assert.equal(create.body.pipeline_type, 'Cascaded');
+      assert.equal(create.body.timezone, 'Asia/Kolkata');
+      assert.equal(create.body.voice_id, 'voice_1');
+      assert.equal(create.body.llm_id, 'llm_meqtu4wm4xh2c6');
+      assert.equal(create.body.transcriber_id, 'trs_tr0soniox001xx');
+      assert.ok(create.body.system_prompt_text);
+      assert.ok(create.body.welcome_message.includes('{{company}}'));
+      assert.ok(create.body.prompt_text);
+      assert.equal(create.body.end_call_on_silence_sec, 15);
+      assert.equal(create.body.max_call_duration_sec, 900);
+      assert.equal(create.body.llm_temperature, 0.4);
+      assert.equal(create.body.voicemail_detection, true);
+      assert.equal(create.body.hangup_on_voicemail, true);
+      assert.equal(create.body.answering_machine_handling_enabled, true);
+      assert.equal(create.body.post_call_analysis.length, 3);
+      assert.equal('conversation_start_type' in create.body, false);
+      assert.equal('is_published' in create.body, false);
+    }
+
+    const assignments = calls.filter((call) => call.method === 'POST' && call.path.endsWith('/phone-numbers'));
+    assert.equal(assignments.length, 2);
+    assert.deepEqual(assignments[0].body, { phone_number_id: 'ph_1', direction: 'outbound', move: true });
+
+    const publishes = calls.filter(
+      (call) => call.method === 'PATCH' && /^\/v1\/agents\/agent_created_\d+$/.test(call.path) && call.body?.is_published === true
+    );
+    assert.equal(publishes.length, 2);
+
+    const sharedOutbound = calls.find((call) => call.path === '/v1/organization-phone-numbers/ph_1/shared-outbound');
+    assert.ok(sharedOutbound);
+    assert.deepEqual(sharedOutbound.body, { enabled: true });
+
+    const webhooks = calls.filter((call) => call.path === '/v1/user-webhooks' && call.method === 'POST');
+    assert.equal(webhooks.length, 2);
+    assert.deepEqual(webhooks[0].body.events, ['call.completed']);
   } finally {
     globalThis.fetch = originalFetch;
   }

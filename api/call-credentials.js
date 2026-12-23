@@ -130,6 +130,16 @@ export default async function handler(req, res, env = process.env) {
       payload.callAgentId ??
       payload.agent_id ??
       payload.call_agent_id;
+    const followupAgentId =
+      payload.followupAgentId ??
+      payload.followup_agent_id ??
+      payload.callAgentFollowup ??
+      payload.call_agent_followup;
+    const reminderAgentId =
+      payload.reminderAgentId ??
+      payload.reminder_agent_id ??
+      payload.callAgentReminder ??
+      payload.call_agent_reminder;
     const reminderPrompt =
       payload.reminderPrompt ??
       payload.reminder_prompt ??
@@ -163,6 +173,8 @@ export default async function handler(req, res, env = process.env) {
         phoneNumber,
         voice,
         agentId,
+        followupAgentId,
+        reminderAgentId,
         reminderPrompt,
         followupPrompt,
       });

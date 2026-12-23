@@ -6,6 +6,7 @@ import {
   fetchDialnexaVoices,
   normalizeDialnexaVoice,
   normalizeDialnexaVoiceList,
+  resolveCompatibleDialnexaVoice,
 } from '../server/dialnexaVoices.js';
 
 test('normalizeDialnexaVoice keeps the public voice fields and optional sample', () => {
@@ -71,7 +72,7 @@ test('normalizeDialnexaVoice resolves nested and alternate sample URL fields', (
   );
 });
 
-test('fetchDialnexaVoices requests /v1/voices/s2s with the bearer key', async () => {
+test('fetchDialnexaVoices requests standard /v1/voices (Cascaded-compatible) with the bearer key', async () => {
   const originalFetch = globalThis.fetch;
   let captured;
 
@@ -85,13 +86,37 @@ test('fetchDialnexaVoices requests /v1/voices/s2s with the bearer key', async ()
 
   try {
     const result = await fetchDialnexaVoices('  dn_test_key  ', { env: {} });
-    assert.equal(DIALNEXA_VOICES_PATH, '/v1/voices/s2s');
-    assert.equal(captured.url, `https://api.dialnexa.com${DIALNEXA_VOICES_PATH}`);
+    assert.equal(DIALNEXA_VOICES_PATH, '/v1/voices');
+    assert.equal(captured.url, `https://api.dialnexa.com${DIALNEXA_VOICES_PATH}?page=1&limit=50`);
     assert.equal(captured.init.headers.Authorization, 'Bearer dn_test_key');
     assert.equal(captured.init.method, 'GET');
     assert.equal(result.count, 1);
-    assert.equal(result.source, 's2s');
+    assert.equal(result.source, 'standard');
     assert.equal(result.voices[0].name, 'Meera');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('fetchDialnexaVoices paginates the standard catalogue and deduplicates', async () => {
+  const originalFetch = globalThis.fetch;
+  const urls = [];
+  globalThis.fetch = async (url) => {
+    urls.push(url);
+    const page = new URL(url).searchParams.get('page');
+    const rows =
+      page === '1'
+        ? Array.from({ length: 50 }, (_, i) => ({ id: `v_${i}`, name: `Voice ${i}` }))
+        : page === '2'
+          ? [{ id: 'v_49', name: 'Voice 49' }, { id: 'v_50', name: 'Voice 50' }]
+          : [];
+    return new Response(JSON.stringify(rows), { status: 200 });
+  };
+
+  try {
+    const result = await fetchDialnexaVoices('dn_key', { env: {} });
+    assert.deepEqual(urls.map((u) => new URL(u).searchParams.get('page')), ['1', '2']);
+    assert.equal(result.count, 51);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -120,4 +145,31 @@ test('fetchDialnexaVoices requires a key before making a request', async () => {
     fetchDialnexaVoices('   ', { env: {} }),
     (error) => error.status === 400 && /Enter the DialNexa API key/i.test(error.message)
   );
+});
+
+test('resolveCompatibleDialnexaVoice keeps standard voices and replaces s2s voice ids', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify([
+        { id: 'voice_fish', name: 'Kavya', provider: 'fish' },
+        { id: 'voice_cart', name: 'Meera', provider: 'cartesia' },
+      ]),
+      { status: 200 }
+    );
+
+  try {
+    const exact = await resolveCompatibleDialnexaVoice('dn_key', 'voice_fish', { env: {} });
+    assert.equal(exact.replaced, false);
+    assert.equal(exact.voice.id, 'voice_fish');
+
+    const replaced = await resolveCompatibleDialnexaVoice('dn_key', 'voice_fab6a55bc22246', {
+      env: {},
+    });
+    assert.equal(replaced.replaced, true);
+    assert.equal(replaced.voice.id, 'voice_cart');
+    assert.equal(replaced.voice.provider, 'cartesia');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

@@ -29,9 +29,16 @@ import {
   updateDialnexaAgent,
 } from '../server/dialnexaAgents.js';
 import {
+  assignDialnexaAgentPhoneNumber,
   createDialnexaAgent,
+  enableDialnexaSharedOutbound,
+  provisionDialnexaReceivablesAgents,
   syncAndPublishDialnexaAgent,
 } from '../server/dialnexaClient.js';
+import {
+  findCredentialRow,
+  getCredentialsSupabaseClient,
+} from '../server/aiCredentials.js';
 
 const FULL_CONFIG_KEYS = [
   'config',
@@ -65,10 +72,32 @@ const FULL_CONFIG_KEYS = [
   'title',
   'name',
   'description',
+  'phone_number_id',
+  'phoneNumberId',
 ];
 
 function hasFullConfig(payload) {
   return FULL_CONFIG_KEYS.some((key) => payload[key] !== undefined);
+}
+
+async function maybeAssignPhoneNumber(key, agentId, payload, env) {
+  const phoneNumberId = String(payload.phone_number_id ?? payload.phoneNumberId ?? '').trim();
+  if (!agentId || !phoneNumberId) return null;
+
+  // Enable shared outbound so multiple agents (e.g. reminder + followup) can use the same number.
+  try {
+    await enableDialnexaSharedOutbound(key, phoneNumberId, { env });
+  } catch (error) {
+    console.warn('dialnexa-agents: could not enable shared outbound:', error?.message || error);
+  }
+
+  await assignDialnexaAgentPhoneNumber(
+    key,
+    agentId,
+    { phoneNumberId, direction: 'outbound', move: true },
+    { env }
+  );
+  return { phoneNumberId, direction: 'outbound' };
 }
 
 function setCorsHeaders(res) {
@@ -182,6 +211,56 @@ export default async function handler(req, res, env = process.env) {
       if (action === 'create') {
         const config = payload.config && typeof payload.config === 'object' ? payload.config : payload;
         const result = await createDialnexaAgent(key, config, { env });
+        const assignment = await maybeAssignPhoneNumber(key, result.agent?.id, payload, env).catch((error) => {
+          console.warn('dialnexa-agents: phone assignment failed:', error?.message || error);
+          return null;
+        });
+        sendJson(res, 200, { success: true, ...result, ...(assignment ? { phoneAssignment: assignment } : {}) });
+        return;
+      }
+
+      if (action === 'provision') {
+        const result = await provisionDialnexaReceivablesAgents(
+          key,
+          {
+            ...payload,
+            voiceId: payload.voiceId ?? payload.voice_id ?? payload.voice?.id,
+            callingNumber: payload.callingNumber ?? payload.phoneNumber ?? payload.phone_number,
+            phoneNumberId: payload.phoneNumberId ?? payload.phone_number_id,
+            followupPrompt: payload.followupPrompt ?? payload.call_followupprompt ?? payload.callFollowupPrompt,
+            reminderPrompt: payload.reminderPrompt ?? payload.call_reminderprompt ?? payload.callReminderPrompt,
+            welcomeMessage: payload.welcomeMessage ?? payload.welcome_message,
+            systemPromptText: payload.systemPromptText ?? payload.system_prompt_text,
+            webhookUrl: payload.webhookUrl ?? payload.webhook_url,
+            webhookSecret: payload.webhookSecret ?? payload.webhook_secret,
+          },
+          { env }
+        );
+
+        // Persist agent IDs like the n8n flow (but never store plaintext key).
+        try {
+          const supabase = getCredentialsSupabaseClient(env);
+          if (supabase) {
+            const row = await findCredentialRow(supabase, { uid, email });
+            if (row?.id) {
+              const update = {
+                ...(result.followupAgentId ? { call_agent_followup: result.followupAgentId } : {}),
+                ...(result.reminderAgentId ? { call_agent_reminder: result.reminderAgentId } : {}),
+                ...(result.resolvedVoice ? { call_voice: result.resolvedVoice } : {}),
+              };
+              if (Object.keys(update).length) {
+                const { error } = await supabase.from('Credentials').update(update).eq('id', row.id);
+                if (error) {
+                  // Columns may not exist in older schemas; non-fatal.
+                  console.warn('dialnexa-agents: could not persist provisioned agent IDs:', error.message);
+                }
+              }
+            }
+          }
+        } catch (persistError) {
+          console.warn('dialnexa-agents: could not persist provisioned agent IDs:', persistError?.message || persistError);
+        }
+
         sendJson(res, 200, { success: true, ...result });
         return;
       }
@@ -193,7 +272,11 @@ export default async function handler(req, res, env = process.env) {
         }
         const config = payload.config && typeof payload.config === 'object' ? payload.config : payload;
         const result = await syncAndPublishDialnexaAgent(key, agentId, config, { env });
-        sendJson(res, 200, { success: true, ...result });
+        const assignment = await maybeAssignPhoneNumber(key, agentId, payload, env).catch((error) => {
+          console.warn('dialnexa-agents: phone assignment failed:', error?.message || error);
+          return null;
+        });
+        sendJson(res, 200, { success: true, ...result, ...(assignment ? { phoneAssignment: assignment } : {}) });
         return;
       }
 
@@ -233,7 +316,11 @@ export default async function handler(req, res, env = process.env) {
       if (action === 'publish' || action === 'sync' || hasFullConfig(payload)) {
         const config = payload.config && typeof payload.config === 'object' ? payload.config : payload;
         const result = await syncAndPublishDialnexaAgent(key, agentId, config, { env });
-        sendJson(res, 200, { success: true, ...result });
+        const assignment = await maybeAssignPhoneNumber(key, agentId, payload, env).catch((error) => {
+          console.warn('dialnexa-agents: phone assignment failed:', error?.message || error);
+          return null;
+        });
+        sendJson(res, 200, { success: true, ...result, ...(assignment ? { phoneAssignment: assignment } : {}) });
         return;
       }
 

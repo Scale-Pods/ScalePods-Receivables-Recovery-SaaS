@@ -135,9 +135,10 @@ reports `webhookSent: false` and the UI shows a warning. Accounts that already
 have a saved key can finalize a voice without re-entering the key (`GET
 /api/dialnexa-voices` loads the catalogue with the stored key).
 
-Standard `/v1/voices` entries do not include preview audio, so the browser uses
-an approximate speech preview and labels it as such. If DialNexa returns a
-`recording` sample URL, that audio is played instead.
+Standard `/v1/voices` (Cascaded-compatible voices) usually do not include
+preview audio, so the UI says no sample is available instead of playing a
+generic browser voice. If DialNexa returns a `recording` sample URL, that audio
+is played instead.
 
 ### DialNexa KYC and existing numbers
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { notifyAiCredentialsUpdated } from '../../lib/aiCredentials';
@@ -9,6 +9,12 @@ import { supabase } from '../../lib/supabase';
 import { fetchLiveExchangeRates } from '../../lib/fxRates';
 import { BASELINE_RATES, COUNTRY_CURRENCY, DIALNEXA_BASE_CURRENCY, formatPhoneNumberMonthlyPrice } from '../../lib/phoneNumberPricing';
 import { EmailIntegrationCard } from './EmailIntegrationCard';
+import DialNexaConnectCard, {
+  DialNexaAgentSteps,
+  DialNexaKeyHelpCard,
+  DialNexaVerifiedNode,
+  type DialNexaSetupStep,
+} from './DialNexaConnectCard';
 import {
   X,
   Sparkles,
@@ -36,11 +42,198 @@ import {
   Cpu,
 } from 'lucide-react';
 import { WhatsAppLogo } from '../../components/WhatsAppLogo';
+import { WhatsAppIntegrationCard } from './WhatsAppIntegrationCard';
+import type { WhatsAppIntegration } from '../lib/whatsappIntegration';
 import { MorphOrbInput } from '@/components/ui/ai-thiking-orb-and-input';
 
 type ChannelId = 'ai' | 'call' | 'email' | 'whatsapp';
 
+const DIALNEXA_APP_URL = 'https://app.dialnexa.com/';
 const DIALNEXA_KYC_URL = 'https://app.dialnexa.com/dashboard/workspace/telephony?tab=kyc';
+const CALL_SETUP_ROTATION_MS = 10_000;
+const CALL_FLOW_STEPS: Array<{ id: 'number' | 'voice' | 'prompt'; label: string }> = [
+  { id: 'number', label: 'Calling number' },
+  { id: 'voice', label: 'Calling voice' },
+  { id: 'prompt', label: 'Call prompts' },
+];
+
+/**
+ * Single Voice Calls onboarding card that alternates between KYC instructions
+ * and setup requirements every 10 seconds. Hovering/focusing pauses rotation;
+ * scrolling, swiping or clicking the tabs switches slides manually.
+ */
+function CallSetupRotatingCard({
+  phoneKycRequired,
+  isCheckingOwnedNumbers,
+  onCheckKyc,
+  filledRequiredCount,
+  requiredFieldsCount,
+  requirements,
+  isConnected,
+}: {
+  phoneKycRequired: boolean;
+  isCheckingOwnedNumbers: boolean;
+  onCheckKyc: () => void;
+  filledRequiredCount: number;
+  requiredFieldsCount: number;
+  requirements: string[];
+  isConnected: boolean;
+}) {
+  const [slide, setSlide] = useState<0 | 1>(0);
+  const [paused, setPaused] = useState(false);
+  const wheelLockRef = useRef(0);
+  const touchStartYRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (paused) return;
+    const timer = window.setInterval(
+      () => setSlide((current) => (current === 0 ? 1 : 0)),
+      CALL_SETUP_ROTATION_MS
+    );
+    return () => window.clearInterval(timer);
+  }, [paused]);
+
+  const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {
+    if (Math.abs(event.deltaY) < 12) return;
+    const now = Date.now();
+    if (now - wheelLockRef.current < 450) return;
+    wheelLockRef.current = now;
+    setSlide((current) =>
+      event.deltaY > 0 ? (current === 0 ? 1 : 0) : current === 1 ? 0 : 1
+    );
+  };
+
+  const handleTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
+    touchStartYRef.current = event.touches[0]?.clientY ?? null;
+  };
+
+  const handleTouchEnd = (event: React.TouchEvent<HTMLDivElement>) => {
+    const start = touchStartYRef.current;
+    touchStartYRef.current = null;
+    if (start === null) return;
+    const delta = start - (event.changedTouches[0]?.clientY ?? start);
+    if (Math.abs(delta) < 30) return;
+    setSlide((current) => (delta > 0 ? (current === 0 ? 1 : 0) : current === 1 ? 0 : 1));
+  };
+
+  return (
+    <div
+      className="mt-3 rounded-lg border border-amber-300/70 bg-amber-50/70 p-2.5 dark:border-amber-500/40 dark:bg-amber-950/20"
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      onFocus={() => setPaused(true)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setPaused(false);
+      }}
+      onWheel={handleWheel}
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex min-w-0 items-center gap-1.5 text-[10px] font-bold text-amber-900 dark:text-amber-200">
+          <ShieldCheck className="h-3 w-3 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span className="truncate">
+            {slide === 0 ? 'Complete DialNexa KYC first' : 'Setup requirements'}
+          </span>
+        </span>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            aria-label="Show KYC instructions"
+            onClick={() => setSlide(0)}
+            className={`h-1 cursor-pointer rounded-full transition-all ${
+              slide === 0 ? 'w-3.5 bg-amber-600' : 'w-1 bg-amber-300 dark:bg-amber-800'
+            }`}
+          />
+          <button
+            type="button"
+            aria-label="Show setup requirements"
+            onClick={() => setSlide(1)}
+            className={`h-1 cursor-pointer rounded-full transition-all ${
+              slide === 1 ? 'w-3.5 bg-purple-500' : 'w-1 bg-amber-300 dark:bg-amber-800'
+            }`}
+          />
+        </div>
+      </div>
+
+      <div className="relative mt-1.5 overflow-hidden sm:min-h-[112px]">
+        <div
+          className={`transition-all duration-300 ease-out ${
+            slide === 0
+              ? 'translate-y-0 opacity-100'
+              : 'pointer-events-none absolute inset-0 -translate-y-1 opacity-0'
+          }`}
+          aria-hidden={slide !== 0}
+        >
+          <p className="text-[10px] leading-snug text-amber-800 dark:text-amber-300/90">
+            {phoneKycRequired
+              ? 'DialNexa needs approved telephony KYC before it will release numbers for this workspace.'
+              : 'Log in to DialNexa and finish telephony KYC. Outbound numbers stay locked until KYC is approved.'}
+          </p>
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            <a
+              href={DIALNEXA_KYC_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2 py-1 text-[10px] font-semibold text-white transition-colors hover:bg-amber-700"
+            >
+              Open DialNexa KYC
+              <ExternalLink className="h-2.5 w-2.5" />
+            </a>
+            <button
+              type="button"
+              onClick={onCheckKyc}
+              disabled={isCheckingOwnedNumbers}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-amber-300 bg-white px-2 py-1 text-[10px] font-semibold text-amber-700 transition-colors hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-300 dark:hover:bg-amber-950/40"
+            >
+              {isCheckingOwnedNumbers ? (
+                <Loader2 className="h-2.5 w-2.5 animate-spin" />
+              ) : (
+                <RefreshCw className="h-2.5 w-2.5" />
+              )}
+              {isCheckingOwnedNumbers ? 'Checking…' : "I've completed KYC"}
+            </button>
+          </div>
+          <p className="mt-1.5 text-[9px] leading-snug text-amber-700 dark:text-amber-300/80">
+            Once KYC is approved, copy an API key from DialNexa Settings → API Keys and paste it in
+            Connection details below. We will then check whether your workspace already has a number
+            before offering a new one.
+          </p>
+        </div>
+
+        <div
+          className={`transition-all duration-300 ease-out ${
+            slide === 1
+              ? 'translate-y-0 opacity-100'
+              : 'pointer-events-none absolute inset-0 translate-y-1 opacity-0'
+          }`}
+          aria-hidden={slide !== 1}
+        >
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <span className="font-mono text-[9px] text-zinc-500 dark:text-zinc-400">
+              {filledRequiredCount}/{requiredFieldsCount} required fields
+            </span>
+          </div>
+          <ul className="space-y-0.5">
+            {requirements.map((requirement) => (
+              <li
+                key={requirement}
+                className="flex items-start gap-1.5 text-[10px] leading-snug text-zinc-600 dark:text-zinc-400"
+              >
+                <CheckCircle2
+                  className={`mt-0.5 h-2.5 w-2.5 shrink-0 ${
+                    isConnected ? 'text-emerald-500' : 'text-zinc-300 dark:text-zinc-600'
+                  }`}
+                />
+                <span>{requirement}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 interface ChannelField {
   key: string;
@@ -739,6 +932,9 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const lastFetchedAgentsKeyRef = useRef('');
   const [showNumberPicker, setShowNumberPicker] = useState(false);
   const [showVoicePicker, setShowVoicePicker] = useState(false);
+  const [callNumberConfirmed, setCallNumberConfirmed] = useState(false);
+  const [callFocus, setCallFocus] = useState<'key' | 'number' | 'voice' | 'prompt' | null>(null);
+  const loadedVoicesForStepRef = useRef('');
   const [callAgentId, setCallAgentId] = useState(() => String(setup.values.call?.agentId || ''));
   const [savedCallAgentId, setSavedCallAgentId] = useState('');
   const [savedFollowupAgentId, setSavedFollowupAgentId] = useState('');
@@ -876,8 +1072,48 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const enteredCallKey = String(setup.values.call?.apiKey || '').trim();
   const hasCallKey = Boolean(enteredCallKey || callKeyHint);
   const callKeyReady = Boolean(callKeyHint) || callKeyValidated;
-  const isFirstTimeCallSetup = !callKeyHint && !savedCallVoice;
   const selectedCallNumber = callPhoneNumber || callPhoneNumbers[0] || '';
+  const callPhase: 'key' | 'number' | 'voice' | 'prompt' =
+    !callKeyReady || callFocus === 'key'
+      ? 'key'
+      : callFocus === 'number' || !callNumberConfirmed
+        ? 'number'
+        : callFocus === 'voice' || !callVoice
+          ? 'voice'
+          : 'prompt';
+
+  const handleWhatsAppIntegrationChange = useCallback((integration: WhatsAppIntegration | null) => {
+    const active = Boolean(integration?.status === 'active' && integration?.phone_number_id);
+    setSetup((prev) => {
+      const wasConnected = prev.connected.includes('whatsapp');
+      const prevValues: Record<string, string> = prev.values.whatsapp || {};
+      const nextWhatsappValues: Record<string, string> = active
+        ? {
+            ...prevValues,
+            businessAccountId: integration?.waba_id || '',
+            phoneNumberId: integration?.phone_number_id || '',
+            webhookVerifyToken: prevValues.webhookVerifyToken || 'meta_shared_webhook',
+          }
+        : {};
+      // Avoid a state update (and localStorage write) when nothing changed.
+      if (
+        wasConnected === active &&
+        (!active ||
+          (String(prevValues.businessAccountId || '') === String(nextWhatsappValues.businessAccountId || '') &&
+            String(prevValues.phoneNumberId || '') === String(nextWhatsappValues.phoneNumberId || '')))
+      ) {
+        return prev;
+      }
+      const next: ChannelSetupState = {
+        values: { ...prev.values, whatsapp: nextWhatsappValues },
+        connected: active
+          ? wasConnected ? prev.connected : [...prev.connected, 'whatsapp']
+          : prev.connected.filter((id) => id !== 'whatsapp'),
+      };
+      persist(next);
+      return next;
+    });
+  }, []);
 
   const handleEmailIntegrationChange = (integration: EmailIntegration | null) => {
     setSetup((prev) => {
@@ -981,6 +1217,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
         const numbers = normalizeSavedPhoneNumbers(data.phoneNumbers);
         const preferredNumber = String(data.phoneNumber || '').trim();
         setCallPhoneNumbers(numbers);
+        setCallNumberConfirmed(numbers.length > 0);
         setCallPhoneNumber(
           (current) =>
             (preferredNumber && numbers.includes(preferredNumber) ? preferredNumber : '') ||
@@ -1266,6 +1503,22 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       setIsLoadingVoices(false);
     }
   };
+
+  // Voices load on their own once a number is connected, and again if the
+  // voice step is reopened to pick a different one.
+  useEffect(() => {
+    if (activeId !== 'call') return;
+    if (!callKeyReady || !callNumberConfirmed || !selectedCallNumber) return;
+    if (callFocus === 'number') return;
+    if (callVoice && callFocus !== 'voice') return;
+
+    const token = `${selectedCallNumber}:${callFocus || 'next'}`;
+    if (loadedVoicesForStepRef.current === token) return;
+    loadedVoicesForStepRef.current = token;
+    void handleLoadVoices();
+    // handleLoadVoices closes over the latest key and is intentionally not a dependency.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId, callKeyReady, callNumberConfirmed, selectedCallNumber, callFocus, callVoice]);
 
   const handleLoadAgents = async ({ silent = false }: { silent?: boolean } = {}) => {
     const keyField = activeChannel.fields.find((field) => field.key === 'apiKey');
@@ -1592,6 +1845,9 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       setPhoneKycRequired(false);
       setOwnedNumbersChecked(true);
       setCallKeyValidated(true);
+      // Key verified: move it into the right-hand flowchart node and open the
+      // next step immediately (no extra "continue" click).
+      if (!silent) setCallFocus(null);
       setCallKeyError('');
 
       if (!silent) {
@@ -1631,9 +1887,9 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     setCallKeyError('');
   }, [enteredCallKey]);
 
-  // As soon as a usable DialNexa key is present, check the workspace's own
-  // numbers first. If one exists the purchase step is skipped; if not, the
-  // number search below becomes the "get a new number" option.
+  // As soon as a usable DialNexa key is pasted, validate it automatically and
+  // check the workspace's own numbers. If one exists the purchase step is
+  // skipped; if not, the number search below becomes the "get a new number" option.
   useEffect(() => {
     if (activeId !== 'call') return;
 
@@ -1650,8 +1906,9 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
 
     const timer = window.setTimeout(() => {
       lastCheckedCallKeyRef.current = key;
-      void checkOwnedNumbers(enteredCallKey, { silent: true });
-    }, enteredCallKey ? 900 : 0);
+      // Pasted keys validate with feedback; saved-key hydration stays silent.
+      void checkOwnedNumbers(enteredCallKey, { silent: !enteredCallKey });
+    }, enteredCallKey ? 450 : 0);
 
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1838,6 +2095,8 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
         }));
       }
       setShowNumberPicker(false);
+      setCallNumberConfirmed(true);
+      setCallFocus(null);
       setCallPhoneOptions((current) =>
         current.filter((number) => number.phoneNumber !== option.phoneNumber)
       );
@@ -1895,8 +2154,15 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     stopVoicePreview();
     setVoicePreviewNote('');
     setCallKeyHint('');
+    setCallKeyValidated(false);
+    setCallKeyError('');
+    setCallFocus(null);
+    setCallVoice(null);
+    setSavedCallVoice(null);
     setCallVoices([]);
     setCallVoiceQuery('');
+    setCallPhoneNumbers([]);
+    setCallPhoneNumber('');
     setCallPhoneOptions([]);
     setOwnedNumbersChecked(false);
     setPhoneKycRequired(false);
@@ -1907,6 +2173,9 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     setSavedReminderAgentId('');
     setShowNumberPicker(false);
     setShowVoicePicker(false);
+    setCallNumberConfirmed(false);
+    setCallFocus(null);
+    loadedVoicesForStepRef.current = '';
     lastCheckedCallKeyRef.current = '';
     lastFetchedAgentsKeyRef.current = '';
 
@@ -1956,6 +2225,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const chooseCallVoice = (voice: DialnexaVoice) => {
     setCallVoice(voice);
     setShowVoicePicker(false);
+    setCallFocus(null);
   };
 
   const handleFieldChange = (field: ChannelField, value: string) => {
@@ -2359,6 +2629,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
             webhookError?: string;
             agentCreated?: boolean;
             webhookMessage?: string;
+            agentSyncWarnings?: string[];
           } = {};
           try {
             data = raw ? (JSON.parse(raw) as typeof data) : {};
@@ -2402,6 +2673,12 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
           setVoicePreviewNote('');
 
           const sync = await syncAgentVoice();
+          const promptSyncWarning = Array.isArray(data.agentSyncWarnings)
+            ? String(data.agentSyncWarnings.join(' ')).trim()
+            : '';
+          if (promptSyncWarning) {
+            sync.warning = [sync.warning, promptSyncWarning].filter(Boolean).join(' ');
+          }
           const agentCreated =
             data.agentCreated === true ||
             /successfully\s+created\s+an\s+agent/i.test(String(data.webhookMessage || ''));
@@ -2577,19 +2854,29 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
         // Clear locally even if the server is unreachable.
       }
       setCallKeyHint('');
+      setCallKeyValidated(false);
+      setCallKeyError('');
+      setCallFocus(null);
       setCallVoice(null);
       setSavedCallVoice(null);
       setCallVoices([]);
       setCallVoiceQuery('');
+      setCallPhoneNumbers([]);
+      setCallPhoneNumber('');
+      setCallPhoneOptions([]);
+      setIsCheckingOwnedNumbers(false);
       setOwnedNumbersChecked(false);
       setPhoneKycRequired(false);
       resetAgentBrowser();
       clearCallAgentSelection();
       setSavedCallAgentId('');
-    setSavedFollowupAgentId('');
-    setSavedReminderAgentId('');
+      setSavedFollowupAgentId('');
+      setSavedReminderAgentId('');
       setShowNumberPicker(false);
       setShowVoicePicker(false);
+      setCallNumberConfirmed(false);
+      setCallFocus(null);
+      loadedVoicesForStepRef.current = '';
       lastCheckedCallKeyRef.current = '';
       lastFetchedAgentsKeyRef.current = '';
       stopVoicePreview();
@@ -2600,7 +2887,10 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       ...setup,
       values:
         activeChannel.id === 'call'
-          ? { ...setup.values, call: stripCallAgentValues(setup.values.call || {}) }
+          ? {
+              ...setup.values,
+              call: { ...stripCallAgentValues(setup.values.call || {}), apiKey: '' },
+            }
           : setup.values,
       connected: setup.connected.filter((id) => id !== activeChannel.id),
     };
@@ -2613,11 +2903,62 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     );
   };
 
+  const callApiKeyField = CHANNELS.find((channel) => channel.id === 'call')?.fields.find(
+    (field) => field.key === 'apiKey'
+  );
+
+  const canCreateCallAgents =
+    callKeyReady &&
+    Boolean(callVoice) &&
+    Boolean(selectedCallNumber) &&
+    (!savedFollowupAgentId || !savedReminderAgentId);
+
+  const agentSetupSteps: DialNexaSetupStep[] = [
+    {
+      label: 'DialNexa key verified',
+      detail: callKeyHint ? `Saved key ${callKeyHint}` : 'Workspace authenticated',
+      state: callKeyReady ? 'done' : 'pending',
+    },
+    {
+      label: 'Calling number ready',
+      detail: selectedCallNumber || 'Choose an outbound number next',
+      state: selectedCallNumber ? 'done' : 'pending',
+    },
+    {
+      label: 'Cascaded voice selected',
+      detail: callVoice ? `${callVoice.name} · ${callVoice.provider}` : 'Pick a compatible voice next',
+      state: callVoice ? 'done' : 'pending',
+    },
+    {
+      label: 'Receivables FollowUp Agent',
+      detail: savedFollowupAgentId || 'Publishes with your follow-up prompt',
+      state: savedFollowupAgentId ? 'done' : 'pending',
+    },
+    {
+      label: 'Receivables Reminder Agent',
+      detail: savedReminderAgentId || 'Publishes with your reminder prompt',
+      state: savedReminderAgentId ? 'done' : 'pending',
+    },
+    {
+      label: 'Shared outbound & webhook enabled',
+      detail:
+        savedFollowupAgentId && savedReminderAgentId
+          ? provisionError || 'Both agents share the calling number'
+          : 'Enabled when agents are provisioned',
+      state:
+        savedFollowupAgentId && savedReminderAgentId
+          ? provisionError
+            ? 'error'
+            : 'done'
+          : 'pending',
+    },
+  ];
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-md animate-in fade-in duration-200 sm:p-4">
       <div className="relative my-auto flex h-[min(860px,94vh)] max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white text-zinc-900 shadow-2xl dark:border-purple-500/30 dark:bg-[#090A10] dark:text-zinc-100">
         {/* Header */}
-        <div className="flex shrink-0 items-center justify-between border-b border-zinc-200 bg-zinc-50 px-5 py-4 dark:border-zinc-800 dark:bg-[#0D0E16] sm:px-6">
+        <div className="flex shrink-0 items-center justify-between border-b border-zinc-200 bg-zinc-50 px-4 py-3.5 dark:border-zinc-800 dark:bg-[#0D0E16] sm:px-6 sm:py-4">
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-tr from-purple-600 to-indigo-600 text-white">
               <ShieldCheck className="h-4 w-4" />
@@ -2641,7 +2982,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
 
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
           {/* Channel selector */}
-          <div className="shrink-0 border-b border-zinc-200 p-3 dark:border-zinc-800 md:w-64 md:border-b-0 md:border-r">
+          <div className="shrink-0 border-b border-zinc-200 p-3 dark:border-zinc-800 md:w-52 md:border-b-0 md:border-r lg:w-64">
             <div className="mb-2 flex items-center justify-between px-1">
               <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                 Channels
@@ -2664,7 +3005,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                     if (channel.id === 'call' && callKeyHint) return true;
                   }
                   return isFieldFilled(field, channelValues);
-                }) && (channel.id !== 'call' || Boolean(callVoice));
+                }) && (channel.id !== 'call' || Boolean(callVoice)) && channel.id !== 'whatsapp';
 
                 return (
                   <button
@@ -2713,14 +3054,14 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
             <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 p-2.5 text-[10px] leading-relaxed text-amber-800 dark:text-amber-300">
               <Lock className="mt-0.5 h-3 w-3 shrink-0" />
               <span>
-                AI and DialNexa secrets are encrypted on the server. Email and WhatsApp setup stays
-                in this browser.
+                AI, DialNexa and WhatsApp credentials are encrypted/stored on the server. Email
+                setup stays in this browser.
               </span>
             </div>
           </div>
 
           {/* Active channel setup */}
-          <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
+          <div className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto p-3 sm:p-5">
             <div className="flex flex-col gap-3 border-b border-zinc-200 pb-4 dark:border-zinc-800 sm:flex-row sm:items-start sm:justify-between">
               <div className="flex items-start gap-3">
                 <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${activeChannel.iconWrapClass}`}>
@@ -2746,58 +3087,6 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
               </span>
             </div>
 
-            {/* DialNexa KYC onboarding for Voice Calls */}
-            {activeChannel.id === 'call' && (!hasCallKey || phoneKycRequired) && (
-              <div className="mt-4 rounded-xl border border-amber-300/70 bg-amber-50 p-3.5 dark:border-amber-500/40 dark:bg-amber-950/20">
-                <div className="flex items-start gap-2.5">
-                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                  <div className="min-w-0">
-                    <span className="flex items-center gap-1.5 text-[11px] font-bold text-amber-900 dark:text-amber-200">
-                      Complete DialNexa KYC first
-                    </span>
-                    <p className="mt-1 text-[11px] leading-relaxed text-amber-800 dark:text-amber-300/90">
-                      {phoneKycRequired
-                        ? 'DialNexa needs approved telephony KYC before it will release numbers for this workspace.'
-                        : 'Log in to DialNexa and finish telephony KYC. Outbound numbers stay locked until KYC is approved.'}
-                    </p>
-                    <div className="mt-2 flex flex-wrap items-center gap-2">
-                      <a
-                        href={DIALNEXA_KYC_URL}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-amber-700"
-                      >
-                        Open DialNexa KYC
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                      {hasCallKey && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void checkOwnedNumbers();
-                          }}
-                          disabled={isCheckingOwnedNumbers}
-                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-amber-700 transition-colors hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-300 dark:hover:bg-amber-950/40"
-                        >
-                          {isCheckingOwnedNumbers ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : (
-                            <RefreshCw className="h-3 w-3" />
-                          )}
-                          {isCheckingOwnedNumbers ? 'Checking…' : "I've completed KYC"}
-                        </button>
-                      )}
-                    </div>
-                    <p className="mt-2 text-[10px] leading-relaxed text-amber-700 dark:text-amber-300/80">
-                      Once KYC is approved, copy an API key from DialNexa Settings → API Keys and
-                      paste it in Connection details below. We will then check whether your workspace
-                      already has a number before offering a new one.
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )}
-
             {/* Google Workspace OAuth Mailbox Card (Email Channel) */}
             {activeChannel.id === 'email' && (
               <div className="mt-4">
@@ -2809,8 +3098,20 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
               </div>
             )}
 
-            {/* Requirements */}
-            {activeChannel.id !== 'email' && (
+            {/* Meta Embedded Signup Card (WhatsApp Channel) */}
+            {activeChannel.id === 'whatsapp' && (
+              <div className="mt-4">
+                <WhatsAppIntegrationCard
+                  customerUid={customerUid}
+                  customerEmail={customerEmail}
+                  onToast={onToast}
+                  onIntegrationChange={handleWhatsAppIntegrationChange}
+                />
+              </div>
+            )}
+
+            {/* Requirements (other channels) */}
+            {activeChannel.id !== 'email' && activeChannel.id !== 'call' && activeChannel.id !== 'whatsapp' && (
             <div className="mt-4 rounded-xl border border-zinc-200 bg-zinc-50 p-3.5 dark:border-zinc-800 dark:bg-[#0E0F16]">
               <div className="mb-2 flex items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 text-[11px] font-bold text-zinc-800 dark:text-zinc-200">
@@ -2837,8 +3138,175 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
             </div>
             )}
 
+            {/* Voice Calls: KYC card, API key card, then right-hand flowchart node */}
+            {activeChannel.id === 'call' && (callKeyReady || phoneKycRequired) && (
+              <CallSetupRotatingCard
+                phoneKycRequired={phoneKycRequired}
+                isCheckingOwnedNumbers={isCheckingOwnedNumbers}
+                onCheckKyc={() => void checkOwnedNumbers()}
+                filledRequiredCount={filledRequiredCount}
+                requiredFieldsCount={requiredFields.length}
+                requirements={activeChannel.requirements}
+                isConnected={isConnected}
+              />
+            )}
+
+            {activeChannel.id === 'call' && callPhase === 'key' && (
+              <div className="my-auto flex flex-col py-3">
+                <div className="mt-3 grid grid-cols-1 items-start gap-3 lg:grid-cols-[minmax(0,440px)_minmax(0,1fr)] xl:grid-cols-[minmax(0,1fr)_minmax(0,440px)_minmax(0,1fr)]">
+                  <div
+                    className={`min-w-0 xl:col-span-1 xl:col-start-2 ${
+                      !hasCallKey ? 'lg:col-start-1' : 'lg:col-span-2'
+                    }`}
+                  >
+                    <DialNexaConnectCard
+                      apiKey={enteredCallKey}
+                      onApiKeyChange={(value) => {
+                        if (callApiKeyField) handleFieldChange(callApiKeyField, value);
+                      }}
+                      onOpenKyc={() => window.open(DIALNEXA_KYC_URL, '_blank', 'noopener,noreferrer')}
+                      hasSavedKey={Boolean(callKeyHint)}
+                      isChecking={isCheckingOwnedNumbers}
+                      error={callKeyError}
+                      kycRequired={phoneKycRequired || /kyc/i.test(callKeyError)}
+                    />
+                    {callKeyHint && (
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 px-1 text-[10px] text-zinc-500 dark:text-zinc-400">
+                        <span>Encrypted key ending in {callKeyHint} is saved on your account.</span>
+                        <button
+                          type="button"
+                          onClick={handleRemoveCallKey}
+                          disabled={isRemovingCallKey}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-rose-200 px-2 py-0.5 font-semibold text-rose-600 transition-colors hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-rose-800 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                        >
+                          {isRemovingCallKey ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3 w-3" />
+                          )}
+                          Remove saved key
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  {!hasCallKey && (
+                    <div className="min-w-0 justify-self-end lg:col-start-2 xl:col-start-3">
+                      <DialNexaKeyHelpCard
+                        onOpenDialNexa={() =>
+                          window.open(DIALNEXA_APP_URL, '_blank', 'noopener,noreferrer')
+                        }
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {activeChannel.id === 'call' && callKeyReady && callPhase !== 'key' && (
+              <motion.div
+                key="call-flowchart"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+                className="mt-4 flex flex-col gap-3 lg:flex-row lg:items-stretch"
+              >
+                <div className="min-w-0 flex-1 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3 dark:border-indigo-900/50 dark:bg-indigo-950/20">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-[11px] font-bold text-zinc-800 dark:text-zinc-200">
+                      <span className="flex h-4 w-4 items-center justify-center rounded-full bg-indigo-600 text-[9px] font-bold text-white">
+                        {callPhase === 'number' ? '1' : callPhase === 'voice' ? '2' : '3'}
+                      </span>
+                      {callPhase === 'number'
+                        ? 'Calling number'
+                        : callPhase === 'voice'
+                          ? 'Calling voice'
+                          : 'Call prompts'}
+                    </span>
+                    <span className="font-mono text-[9px] uppercase tracking-widest text-emerald-600 dark:text-emerald-400">
+                      Next step open
+                    </span>
+                  </div>
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1">
+                    {CALL_FLOW_STEPS.map((step, index) => {
+                      const done =
+                        step.id === 'number'
+                          ? callNumberConfirmed && Boolean(selectedCallNumber)
+                          : step.id === 'voice'
+                            ? Boolean(callVoice)
+                            : isConnected;
+                      const active = callPhase === step.id;
+                      const reachable =
+                        step.id === 'number' ||
+                        (step.id === 'voice' && callNumberConfirmed && Boolean(selectedCallNumber)) ||
+                        (step.id === 'prompt' &&
+                          callNumberConfirmed &&
+                          Boolean(selectedCallNumber) &&
+                          Boolean(callVoice));
+                      return (
+                        <React.Fragment key={step.id}>
+                          {index > 0 && (
+                            <ChevronRight
+                              className="h-3 w-3 shrink-0 text-zinc-300 dark:text-zinc-600"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setCallFocus(step.id)}
+                            disabled={!reachable}
+                            className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                              active
+                                ? 'border-indigo-400 bg-indigo-600 text-white'
+                                : done
+                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                  : 'border-indigo-200 bg-white text-zinc-600 hover:bg-indigo-50 dark:border-indigo-900/60 dark:bg-zinc-900 dark:text-zinc-400'
+                            }`}
+                          >
+                            {done && !active && <CheckCircle2 className="h-2.5 w-2.5" />}
+                            {step.label}
+                          </button>
+                        </React.Fragment>
+                      );
+                    })}
+                  </div>
+                  <p className="mt-2 text-[10px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                    {callPhase === 'number'
+                      ? 'Pick an existing outbound number or buy a new one below to continue.'
+                      : callPhase === 'voice'
+                        ? 'Audition and select a cascaded voice below to continue.'
+                        : 'Customize your follow-up and reminder prompts, then create your agents.'}
+                  </p>
+                </div>
+                <div
+                  className="hidden items-center justify-center text-indigo-300 dark:text-indigo-700 lg:flex"
+                  aria-hidden="true"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </div>
+                <motion.div
+                  key="dialnexa-verified-node"
+                  initial={{ opacity: 0, x: 24 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
+                  className="w-full shrink-0 lg:w-52 xl:w-56"
+                >
+                  <DialNexaVerifiedNode
+                    keyHint={callKeyHint}
+                    isChecking={isCheckingOwnedNumbers}
+                    onEditKey={() => {
+                      lastCheckedCallKeyRef.current = '';
+                      setCallKeyError('');
+                      setCallFocus('key');
+                    }}
+                    onRemoveKey={callKeyHint ? handleRemoveCallKey : undefined}
+                    isRemovingKey={isRemovingCallKey}
+                  />
+                </motion.div>
+              </motion.div>
+            )}
+
             {/* Credentials */}
-            {activeChannel.id !== 'email' && (
+            {activeChannel.id !== 'email' && activeChannel.id !== 'call' && activeChannel.id !== 'whatsapp' && (
             <div className="mt-4">
               <div className="mb-2 flex items-center justify-between">
                 <span className="text-[11px] font-bold text-zinc-800 dark:text-zinc-200">Connection details</span>
@@ -2984,47 +3452,6 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
             </div>
             )}
 
-            {activeChannel.id === 'call' && isFirstTimeCallSetup && hasCallKey && !callKeyReady && (
-              <div className="mt-4 rounded-xl border border-amber-200/70 bg-amber-50/40 p-3.5 dark:border-amber-900/50 dark:bg-amber-950/20">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <span className="flex items-center gap-1.5 text-[11px] font-bold text-zinc-800 dark:text-zinc-200">
-                      <span className="flex h-4 w-4 items-center justify-center rounded-full bg-amber-500 text-[9px] font-bold text-white">1</span>
-                      Validate DialNexa key
-                    </span>
-                    <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
-                      {isCheckingOwnedNumbers
-                        ? 'Checking your key and workspace numbers…'
-                        : 'Paste your key and we’ll validate it here before choosing a voice and prompt.'}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void checkOwnedNumbers(enteredCallKey, { silent: false })}
-                    disabled={isCheckingOwnedNumbers || enteredCallKey.trim().length < 16}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
-                  >
-                    {isCheckingOwnedNumbers ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-                    {isCheckingOwnedNumbers ? 'Validating…' : 'Validate key'}
-                  </button>
-                </div>
-                {isCheckingOwnedNumbers && (
-                  <div className="mt-2 flex items-center gap-2 rounded-lg border border-indigo-200 bg-white/80 px-2.5 py-2 text-[10px] text-indigo-700 dark:border-indigo-900/60 dark:bg-zinc-900/60 dark:text-indigo-300">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
-                    <span>Validating DialNexa key…</span>
-                  </div>
-                )}
-                {!isCheckingOwnedNumbers && callKeyError && (
-                  <div className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-[10px] text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300">
-                    {callKeyError}
-                  </div>
-                )}
-                {enteredCallKey.trim().length > 0 && enteredCallKey.trim().length < 16 && (
-                  <p className="mt-2 text-[10px] text-amber-700 dark:text-amber-400">Enter the full DialNexa API key to validate it.</p>
-                )}
-              </div>
-            )}
-
             {activeChannel.id === 'call' && hasCallKey && callKeyReady && (
               <div className="mt-4 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3.5 dark:border-indigo-900/50 dark:bg-indigo-950/20">
                 <div className="flex flex-wrap items-start justify-between gap-2">
@@ -3103,36 +3530,29 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                       onClick={() => setShowNumberPicker(true)}
                       className="shrink-0 cursor-pointer rounded-md border border-emerald-300 bg-white px-2 py-1 text-[10px] font-semibold text-emerald-700 transition-colors hover:bg-emerald-50 dark:border-emerald-800 dark:bg-zinc-900 dark:text-emerald-300 dark:hover:bg-emerald-950/60"
                     >
-                      Replace
+                      Buy new
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCallNumberConfirmed(true);
+                        setCallFocus(null);
+                        setShowNumberPicker(false);
+                      }}
+                      className="shrink-0 cursor-pointer rounded-md bg-emerald-600 px-2 py-1 text-[10px] font-semibold text-white transition-colors hover:bg-emerald-700"
+                    >
+                      Use this number
                     </button>
                   </div>
                 )}
 
                 {callVoice && selectedCallNumber && (!savedFollowupAgentId || !savedReminderAgentId) && (
-                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-2 text-[11px] text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300">
-                    <div className="min-w-0 flex-1">
-                      <span className="block font-semibold">
-                        {isProvisioningAgents ? 'Creating receivables agents…' : 'Receivables agents not ready'}
-                      </span>
-                      <span className="block text-[10px] opacity-80">
-                        {provisionError ||
-                          'Create the FollowUp and Reminder agents and enable shared outbound on this number.'}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleProvisionAgents()}
-                      disabled={isProvisioningAgents}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
-                    >
-                      {isProvisioningAgents ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Bot className="h-3.5 w-3.5" />
-                      )}
-                      {isProvisioningAgents ? 'Creating…' : 'Create / retry agents'}
-                    </button>
-                  </div>
+                  <DialNexaAgentSteps
+                    steps={agentSetupSteps}
+                    error={provisionError}
+                    isProvisioning={isProvisioningAgents}
+                    onProvision={() => void handleProvisionAgents()}
+                  />
                 )}
 
                 {(!callPhoneNumbers.length || showNumberPicker) && (
@@ -3273,7 +3693,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
               </div>
             )}
 
-            {activeChannel.id === 'call' && hasCallKey && callKeyReady && callPhoneNumbers.length > 0 && Boolean(selectedCallNumber) && (
+            {activeChannel.id === 'call' && callPhase === 'voice' && (
               <div className="mt-4 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3.5 dark:border-indigo-900/50 dark:bg-indigo-950/20">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -3795,7 +4215,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
               </div>
             )}
 
-            {activeChannel.id === 'call' && (!isFirstTimeCallSetup || callKeyReady) && (
+            {activeChannel.id === 'call' && callPhase === 'prompt' && (
               <motion.div
                 key="call-prompt-card"
                 initial={{ opacity: 0, y: 10, scale: 0.98 }}
@@ -3810,12 +4230,31 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                       Call prompts
                     </span>
                     <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
-                      Default prompts are loaded from Miscellaneous. Customize with AI (uses your connected AI key) then Save.
+                      Default prompts are loaded from Miscellaneous. AI customize changes only tone/wording (adds content if asked) and keeps all {'{{variables}}'} unchanged. Save to update the agent.
                     </p>
                   </div>
-                  <span className="shrink-0 rounded-full border border-zinc-200 bg-white px-2 py-0.5 text-[9px] font-semibold text-zinc-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400">
-                    AI editable
-                  </span>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCallFocus('number');
+                        setShowNumberPicker(false);
+                      }}
+                      className="cursor-pointer text-[10px] font-semibold text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                    >
+                      Change number
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCallFocus('voice');
+                        setShowVoicePicker(true);
+                      }}
+                      className="cursor-pointer text-[10px] font-semibold text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                    >
+                      Change voice
+                    </button>
+                  </div>
                 </div>
 
                 <div className="mt-3 space-y-3">
@@ -3863,7 +4302,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                             <Sparkles className="h-3 w-3" />
                             {aiPromptTarget === item.key && aiCapsuleOpen ? 'Close AI' : 'AI customize'}
                           </button>
-                          <span className="text-[9px] text-zinc-400 dark:text-zinc-500">{item.value.length}/12000</span>
+                          <span className="text-[9px] text-zinc-400 dark:text-zinc-500">Total: {item.value.length} / 12000 chars</span>
                         </div>
                       </div>
 
@@ -3953,7 +4392,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
             )}
 
             {/* Channel actions */}
-            {activeChannel.id !== 'email' && (
+            {activeChannel.id !== 'email' && activeChannel.id !== 'whatsapp' && (
             <div className="mt-5 flex flex-col-reverse gap-2 border-t border-zinc-200 pt-4 dark:border-zinc-800 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 {isConnected ? (
@@ -3964,27 +4403,29 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                     <Unplug className="h-3.5 w-3.5" />
                     Disconnect
                   </button>
-                ) : (
+                ) : activeChannel.id !== 'call' ? (
                   <span className="text-[10px] text-zinc-400 dark:text-zinc-500">
                     Save to make this channel available to sequences.
                   </span>
-                )}
+                ) : null}
               </div>
 
-              <button
-                onClick={handleSave}
-                disabled={isSaving}
-                className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-600 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-purple-600/25 transition-all hover:opacity-95 hover:shadow-purple-600/35 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                <Save className="h-3.5 w-3.5" />
-                {isSaving
-                  ? 'Saving…'
-                  : isConnected
-                    ? 'Save changes'
-                    : activeChannel.id === 'call'
-                      ? 'Finalize & connect'
-                      : 'Save & connect'}
-              </button>
+              {(activeChannel.id !== 'call' || isConnected || canCreateCallAgents) && (
+                <button
+                  onClick={handleSave}
+                  disabled={isSaving}
+                  className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-600 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-purple-600/25 transition-all hover:opacity-95 hover:shadow-purple-600/35 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  {isSaving
+                    ? 'Saving…'
+                    : isConnected
+                      ? 'Save changes'
+                      : activeChannel.id === 'call'
+                        ? 'Create agent'
+                        : 'Save & connect'}
+                </button>
+              )}
             </div>
             )}
           </div>
@@ -3995,12 +4436,6 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
           <span className="text-[10px] text-zinc-500 dark:text-zinc-400">
             {connectedCount === 4 ? 'All channels connected.' : `${4 - connectedCount} channel${4 - connectedCount === 1 ? '' : 's'} still need setup.`}
           </span>
-          <button
-            onClick={onClose}
-            className="cursor-pointer rounded-lg bg-zinc-900 px-4 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 dark:bg-white dark:text-zinc-900"
-          >
-            Done
-          </button>
         </div>
       </div>
     </div>

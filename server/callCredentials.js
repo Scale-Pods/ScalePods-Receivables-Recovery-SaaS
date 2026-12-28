@@ -28,7 +28,7 @@ import {
   parseCallPhoneNumbers,
   preferCallPhoneNumber,
 } from './dialnexaPhoneNumbers.js';
-import { provisionDialnexaReceivablesAgents } from './dialnexaClient.js';
+import { provisionDialnexaReceivablesAgents, syncAndPublishDialnexaAgent } from './dialnexaClient.js';
 
 // Optional legacy n8n webhook. Agent provisioning is handled in-code; only call
 // this when explicitly configured.
@@ -539,6 +539,48 @@ export async function saveCallCredentials(
     webhook = { sent: false, error: '', agentCreated: false, message: '', skipped: true };
   }
 
+  // If agents already exist, push saved prompt changes to DialNexa too.
+  const agentSync = { updated: false, warnings: [] };
+  if (!shouldProvision) {
+    const followupId = text(savedRow?.call_agent_followup);
+    const reminderId = text(savedRow?.call_agent_reminder);
+    const syncJobs = [];
+    if (hasFollowupPrompt && followupId) {
+      syncJobs.push(
+        syncAndPublishDialnexaAgent(
+          plainKey,
+          followupId,
+          { system_prompt_text: normalizedFollowupPrompt, prompt_text: normalizedFollowupPrompt },
+          { env }
+        )
+          .then(() => ({ which: 'followup', ok: true }))
+          .catch((error) => ({ which: 'followup', ok: false, error }))
+      );
+    }
+    if (hasReminderPrompt && reminderId) {
+      syncJobs.push(
+        syncAndPublishDialnexaAgent(
+          plainKey,
+          reminderId,
+          { system_prompt_text: normalizedReminderPrompt, prompt_text: normalizedReminderPrompt },
+          { env }
+        )
+          .then(() => ({ which: 'reminder', ok: true }))
+          .catch((error) => ({ which: 'reminder', ok: false, error }))
+      );
+    }
+    if (syncJobs.length) {
+      const results = await Promise.all(syncJobs);
+      agentSync.updated = results.some((r) => r.ok);
+      agentSync.warnings = results
+        .filter((r) => !r.ok)
+        .map((r) => `${r.which} agent prompt was not updated: ${r.error?.message || r.error}`);
+      if (agentSync.warnings.length) {
+        console.warn('call-credentials: agent prompt sync warnings:', agentSync.warnings.join(' | '));
+      }
+    }
+  }
+
   const savedFollowupAgentId = hasFollowupAgentSelection
     ? selectedFollowupAgentId
     : text(savedRow?.call_agent_followup);
@@ -569,6 +611,8 @@ export async function saveCallCredentials(
     webhookError: String(webhook.error || ''),
     agentCreated: Boolean(webhook.agentCreated),
     webhookMessage: String(webhook.message || ''),
+    agentSyncUpdated: agentSync.updated,
+    agentSyncWarnings: agentSync.warnings,
     provisioned: provisioned
       ? {
           followupAgentId: provisioned.followupAgentId || '',

@@ -19,6 +19,13 @@ import customerPortalHandler from './api/customer-portal.js'
 import exchangeRatesHandler from './api/exchange-rates.js'
 import authLoginHandler from './api/auth-login.js'
 import authProfileHandler from './api/auth-profile.js'
+import whatsappConfigHandler from './api/whatsapp-config.js'
+import whatsappEmbeddedSignupHandler from './api/whatsapp-embedded-signup.js'
+import whatsappIntegrationHandler from './api/whatsapp-integration.js'
+import whatsappWebhookHandler from './api/whatsapp-webhook.js'
+import whatsappTemplatesHandler from './api/whatsapp-templates.js'
+import whatsappPaymentHandler from './api/whatsapp-payment.js'
+import whatsappSendHandler from './api/whatsapp-send.js'
 
 function googleTokenExchangePlugin(env: Record<string, string>): Plugin {
   return {
@@ -383,6 +390,32 @@ function authProfilePlugin(env: Record<string, string>): Plugin {
   }
 }
 
+function whatsappPlugin(env: Record<string, string>): Plugin {
+  const routes: Record<string, (req: any, res: any, env: Record<string, string>) => Promise<void>> = {
+    '/api/whatsapp-config': whatsappConfigHandler,
+    '/api/whatsapp-embedded-signup': whatsappEmbeddedSignupHandler,
+    '/api/whatsapp-integration': whatsappIntegrationHandler,
+    '/api/whatsapp-webhook': whatsappWebhookHandler,
+    '/api/whatsapp-templates': whatsappTemplatesHandler,
+    '/api/whatsapp-payment': whatsappPaymentHandler,
+    '/api/whatsapp-send': whatsappSendHandler,
+  }
+
+  const register = (server: { middlewares: { use: (path: string, fn: (req: any, res: any) => Promise<void>) => void } }) => {
+    for (const [path, handler] of Object.entries(routes)) {
+      server.middlewares.use(path, async (req, res) => {
+        await handler(req, res, env)
+      })
+    }
+  }
+
+  return {
+    name: 'whatsapp-dev-middleware',
+    configureServer: register,
+    configurePreviewServer: register,
+  }
+}
+
 function invoiceWorkflowPlugin(env: Record<string, string>): Plugin {
   const routes: Record<string, ReturnType<typeof createInvoiceWorkflowHandler>> = {
     '/api/invoice-extract': createInvoiceWorkflowHandler('extract'),
@@ -420,7 +453,7 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
 
   return {
-    plugins: [react(), googleTokenExchangePlugin(env), planLimitsPlugin(env), aiChatPlugin(env), aiCredentialsPlugin(env), callCredentialsPlugin(env), callPromptsPlugin(env), aiModelsPlugin(env), dialnexaVoicesPlugin(env), dialnexaPhoneNumbersPlugin(env), dialnexaAgentsPlugin(env), dialnexaTestCallPlugin(env), dialnexaCallPlugin(env), voiceWebhookPlugin(env), chatImagePlugin(), exchangeRatesPlugin(env), authLoginPlugin(env), authProfilePlugin(env), invoiceWorkflowPlugin(env)],
+    plugins: [react(), googleTokenExchangePlugin(env), planLimitsPlugin(env), aiChatPlugin(env), aiCredentialsPlugin(env), callCredentialsPlugin(env), callPromptsPlugin(env), aiModelsPlugin(env), dialnexaVoicesPlugin(env), dialnexaPhoneNumbersPlugin(env), dialnexaAgentsPlugin(env), dialnexaTestCallPlugin(env), dialnexaCallPlugin(env), voiceWebhookPlugin(env), chatImagePlugin(), exchangeRatesPlugin(env), authLoginPlugin(env), authProfilePlugin(env), whatsappPlugin(env), invoiceWorkflowPlugin(env)],
     resolve: {
       alias: [
         // Keep generated/copied UI primitives at the requested root-level /components/ui path.

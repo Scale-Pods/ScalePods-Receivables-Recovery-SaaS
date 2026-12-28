@@ -1,19 +1,18 @@
 import React from 'react';
-import { 
-  X, 
-  CheckCircle2, 
-  Clock, 
-  FileCheck, 
-  AlertTriangle, 
-  MessageSquare, 
-  PhoneCall, 
-  Mail, 
-  Send, 
-  PauseCircle, 
-  PlayCircle, 
-  Lock,
+import {
+  X,
+  CheckCircle2,
+  Clock,
+  FileCheck,
+  AlertTriangle,
+  MessageSquare,
+  PhoneCall,
+  Mail,
+  Send,
+  PauseCircle,
+  PlayCircle,
   ExternalLink,
-  SlidersHorizontal
+  SlidersHorizontal,
 } from 'lucide-react';
 import { 
   Invoice, 
@@ -48,15 +47,11 @@ interface TimelineDrawerProps {
 export const TimelineDrawer: React.FC<TimelineDrawerProps> = ({
   invoice,
   customer,
-  planTier,
   onClose,
   onMarkPaid,
   onViewProof,
-  onAnswerTicket,
-  onInspectRisk,
   onApproveSettlement,
 }) => {
-  const isFreePlan = planTier === 'free';
   const isPaid = invoice?.status === 'paid' || invoice?.currentStage === 'Done';
 
   const getTimelineIcon = (type: string, title = '') => {
@@ -181,29 +176,15 @@ export const TimelineDrawer: React.FC<TimelineDrawerProps> = ({
           </button>
         </div>
 
-        {/* Free Plan Lock */}
-        {isFreePlan ? (
-          <div className="flex-1 p-6 flex flex-col items-center justify-center text-center">
-            <div className="w-10 h-10 rounded-xl bg-zinc-800 text-white flex items-center justify-center mb-3">
-              <Lock className="w-4 h-4" />
-            </div>
-            <h4 className="text-sm font-semibold text-zinc-900 dark:text-white mb-1">
-              Customer Profiles & Audit Timelines are included in Basic & above
-            </h4>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-sm mb-4">
-              Switch plan to Basic, Growth, or Enterprise in the top header to inspect full timeline history and wire files.
-            </p>
-          </div>
-        ) : (
-          <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-            {/* Sequence column: stays on the left of the invoice details on desktop. */}
-            {outreachFlow && (
-              <aside className="max-h-[45vh] w-full shrink-0 overflow-y-auto border-b border-slate-200 bg-slate-50/80 p-4 dark:border-zinc-800 dark:bg-zinc-950/40 lg:max-h-none lg:w-[340px] lg:border-b-0 lg:border-r">
-                <InvoiceOutreachFlow flow={outreachFlow} invoice={invoice} />
-              </aside>
-            )}
+        <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+          {/* Sequence column: stays on the left of the invoice details on desktop. */}
+          {outreachFlow && (
+            <aside className="max-h-[45vh] w-full shrink-0 overflow-y-auto border-b border-slate-200 bg-slate-50/80 p-4 dark:border-zinc-800 dark:bg-zinc-950/40 lg:max-h-none lg:w-[340px] lg:border-b-0 lg:border-r">
+              <InvoiceOutreachFlow flow={outreachFlow} invoice={invoice} />
+            </aside>
+          )}
 
-            <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5 text-xs">
+          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5 text-xs">
             {/* Overview Card */}
             <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/80 dark:bg-zinc-900/40 p-4 flex items-center justify-between shadow-xs">
               <div>
@@ -396,9 +377,8 @@ export const TimelineDrawer: React.FC<TimelineDrawerProps> = ({
                 </div>
               )}
             </div>
-            </div>
           </div>
-        )}
+        </div>
 
         <div className="p-4 border-t border-slate-200 dark:border-zinc-800 flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400 bg-slate-50/50 dark:bg-[#101014]">
           <span className="font-mono">Autonomous Engine</span>

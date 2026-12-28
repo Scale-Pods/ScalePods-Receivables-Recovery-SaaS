@@ -6,8 +6,11 @@ import {
   buildCallWebhookPayload,
   normalizeCallVoice,
   parseStoredCallVoice,
+  saveCallCredentials,
   shouldNotifyCallWebhook,
 } from '../server/callCredentials.js';
+import { encryptAiKey } from '../server/aiCredentials.js';
+import { startFakeSupabase } from './fakeSupabase.mjs';
 
 const FINAL_VOICE = {
   id: 'voice_a81fccdc55954d',
@@ -137,4 +140,74 @@ test('legacy n8n webhook is opt-in only (agent provisioning is in-code)', () => 
   assert.equal(DEFAULT_CALL_WEBHOOK_URL, '');
   assert.equal(shouldNotifyCallWebhook({}), false);
   assert.equal(shouldNotifyCallWebhook({ N8N_CALL_WEBHOOK_URL: 'https://example.com/webhook' }), true);
+});
+
+test('saveCallCredentials pushes customized prompts to the existing DialNexa agents', async () => {
+  const fake = await startFakeSupabase();
+  const env = { ...fake.env, AI_CREDENTIALS_SECRET: 'prompt-encryption-secret' };
+  const { createClient } = await import('@supabase/supabase-js');
+  const supabase = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  await supabase.from('Credentials').insert([
+    {
+      uid: 'tenant_prompt_sync',
+      'Email': 'prompt-sync@example.com',
+      call_key: encryptAiKey('dn_tenant_key', env),
+      call_voice: FINAL_VOICE,
+      'Call_PhNo': '+919900000000',
+      call_agent_followup: 'agent_followup',
+      call_agent_reminder: 'agent_reminder',
+      call_reminderprompt: 'Old reminder {{company}}',
+      call_followupprompt: 'Old followup {{company}}',
+    },
+  ]);
+
+  const originalFetch = globalThis.fetch;
+  const patches = [];
+  globalThis.fetch = async (url, init) => {
+    if (!String(url).startsWith('https://api.dialnexa.com')) return originalFetch(url, init);
+    if (init.method === 'GET') {
+      return new Response(
+        JSON.stringify({ data: { id: 'agent', current_version_number: '2' } }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    patches.push({ url, body: JSON.parse(init.body) });
+    return new Response(JSON.stringify({ data: { id: 'agent' } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+
+  try {
+    const result = await saveCallCredentials(env, {
+      uid: 'tenant_prompt_sync',
+      apiKey: 'dn_tenant_key',
+      voice: FINAL_VOICE,
+      phoneNumber: '+919900000000',
+      reminderPrompt: 'Warmer reminder for {{company}}',
+      followupPrompt: 'Warmer followup for {{company}}',
+    });
+
+    assert.equal(result.agentSyncUpdated, true);
+    assert.deepEqual(result.agentSyncWarnings, []);
+    assert.equal(patches.length, 2);
+    const byAgent = Object.fromEntries(
+      patches.map((patch) => [new URL(patch.url).pathname.split('/').pop(), patch.body])
+    );
+    assert.equal(
+      byAgent.agent_followup.system_prompt_text,
+      'Warmer followup for {{company}}'
+    );
+    assert.equal(byAgent.agent_followup.prompt_text, 'Warmer followup for {{company}}');
+    assert.equal(
+      byAgent.agent_reminder.system_prompt_text,
+      'Warmer reminder for {{company}}'
+    );
+    assert.equal(byAgent.agent_reminder.prompt_text, 'Warmer reminder for {{company}}');
+  } finally {
+    globalThis.fetch = originalFetch;
+    await fake.close();
+  }
 });

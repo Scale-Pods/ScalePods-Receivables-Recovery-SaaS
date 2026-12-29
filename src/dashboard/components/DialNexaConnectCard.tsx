@@ -188,7 +188,7 @@ export function DialNexaKeyHelpCard({ onOpenDialNexa }: { onOpenDialNexa: () => 
   }
 
   return (
-    <div className="w-full overflow-hidden rounded-xl border border-zinc-200 bg-white/90 shadow-sm dark:border-zinc-800 dark:bg-[#12131D]/90 lg:w-52 xl:w-48">
+    <div className="w-full overflow-hidden rounded-xl border border-zinc-200 bg-white/90 shadow-sm dark:border-zinc-800 dark:bg-[#12131D]/90 lg:w-48">
       <div className="flex items-center justify-between gap-2 border-b border-zinc-200/80 px-2.5 py-2 dark:border-zinc-800">
         <span className="flex min-w-0 items-center gap-1.5 text-[10px] font-semibold text-zinc-700 dark:text-zinc-200">
           <KeyRound className="h-3 w-3 shrink-0 text-indigo-500" />
@@ -311,12 +311,12 @@ export default function DialNexaConnectCard({
   const [showKey, setShowKey] = useState(false);
 
   return (
-    <div className="group relative mx-auto w-full max-w-md overflow-hidden rounded-2xl border border-zinc-200 bg-gradient-to-b from-white to-zinc-50/60 p-3.5 backdrop-blur-xl dark:border-zinc-800 dark:from-[#12131D] dark:to-[#0D0E15]/60 sm:p-5">
+    <div className="group relative mx-auto w-full max-w-md overflow-hidden rounded-2xl border border-zinc-200 bg-gradient-to-b from-white to-zinc-50/60 p-3 backdrop-blur-xl dark:border-zinc-800 dark:from-[#12131D] dark:to-[#0D0E15]/60 sm:p-4">
       <div className="pointer-events-none absolute -top-10 -right-10 h-24 w-24 rounded-full bg-indigo-500/10 blur-2xl transition-colors duration-500 group-hover:bg-indigo-500/15" />
       <div className="pointer-events-none absolute -bottom-10 -left-10 h-24 w-24 rounded-full bg-indigo-500/5 blur-2xl" />
 
-      <div className="relative flex flex-col items-center gap-3">
-        <div className="relative flex h-24 w-24 items-center justify-center sm:h-28 sm:w-28">
+      <div className="relative flex flex-col items-center gap-2">
+        <div className="relative flex h-20 w-20 items-center justify-center sm:h-24 sm:w-24">
           <div
             className="pointer-events-none absolute inset-0 animate-spin rounded-full border border-dashed border-indigo-400/30"
             style={{ animationDuration: '60s' }}
@@ -330,7 +330,7 @@ export default function DialNexaConnectCard({
             style={{ animationDuration: '3s' }}
           />
           <div
-            className={`h-[4.5rem] w-[4.5rem] overflow-hidden rounded-full transition-all duration-500 sm:h-20 sm:w-20 ${
+            className={`h-16 w-16 overflow-hidden rounded-full transition-all duration-500 sm:h-20 sm:w-20 ${
               isChecking ? 'scale-100' : 'scale-95'
             }`}
           >

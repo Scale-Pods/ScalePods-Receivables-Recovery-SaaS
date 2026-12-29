@@ -135,10 +135,14 @@ reports `webhookSent: false` and the UI shows a warning. Accounts that already
 have a saved key can finalize a voice without re-entering the key (`GET
 /api/dialnexa-voices` loads the catalogue with the stored key).
 
-Standard `/v1/voices` (Cascaded-compatible voices) usually do not include
-preview audio, so the UI says no sample is available instead of playing a
-generic browser voice. If DialNexa returns a `recording` sample URL, that audio
-is played instead.
+Standard `/v1/voices` rows omit sample URLs for API keys, so pressing **Play**
+calls `POST /api/dialnexa-voices` with `{ action: "preview", voiceId }`. The
+server resolves the voice's real DialNexa sample MP3 from existing agents'
+embedded voice objects (or a temporary unpublished draft agent that is deleted
+immediately), downloads those MP3 bytes (some providers serve them as
+`text/plain` + `nosniff`), and streams them back as `audio/mpeg`. The browser
+plays them from an `audio/mpeg` blob URL cached in memory — never browser
+`speechSynthesis`, never S2S voices — and auditioning never saves credentials.
 
 ### DialNexa KYC and existing numbers
 

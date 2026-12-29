@@ -4,6 +4,10 @@
  */
 import { getCredentialsSupabaseClient, findCredentialRow, loadAiCredentials } from './aiCredentials.js';
 import { requestModelText } from './aiProvider.js';
+import {
+  applyAgentIdentityToPrompt,
+  sanitizeAgentName,
+} from '../src/lib/agentIdentity.mjs';
 
 function text(...values) {
   for (const value of values) {
@@ -105,8 +109,12 @@ export async function getSavedCallPrompts(env, { uid, email } = {}) {
   }
 }
 
-export async function customizeCallPrompt(env, { uid, email, which, currentPrompt, instruction } = {}) {
+export async function customizeCallPrompt(
+  env,
+  { uid, email, which, currentPrompt, instruction, agentName } = {}
+) {
   const kind = which === 'followup' ? 'followup' : 'reminder';
+  const personaName = sanitizeAgentName(agentName);
   const base = String(currentPrompt || '').trim();
   const change = String(instruction || '').trim();
 
@@ -123,11 +131,15 @@ export async function customizeCallPrompt(env, { uid, email, which, currentPromp
     ? `Keep every template variable/placeholder EXACTLY as written and keep the same count: ${variables.join(', ')}. Do not remove, rename, translate, reformat, or change any {{...}} variable.`
     : 'There are no template variables; do not invent {{...}} placeholders.';
 
+  const identityRule = personaName
+    ? `The assistant's persona name is "${personaName}". Wherever the script names the assistant (greetings, self-introductions, voicemail), use "${personaName}" and never any other assistant name.`
+    : '';
+
   const system = `You rewrite voice-call scripts for a receivables recovery assistant.
 Return ONLY the revised script text. No explanations, no markdown fences, no preamble.
 Apply ONLY the requested change (tone, way of speaking, wording, or adding content requested by the user).
 Do not remove existing information unless the user explicitly asked to remove it.
-${variableRule}`;
+${personaName ? `${identityRule}\n` : ''}${variableRule}`;
 
   const buildPrompt = (extra = '') => `Script type: ${kind} call
 Current script:
@@ -153,15 +165,20 @@ ${extra}Rewrite the script with ONLY that change applied. Keep all {{...}} varia
       }) || ''
     ).trim();
 
-  let cleaned = await run();
+  const applyIdentity = (value) =>
+    personaName ? applyAgentIdentityToPrompt(value, { name: personaName }) : value;
+
+  let cleaned = applyIdentity(await run());
   if (!cleaned) throw new Error('The AI returned an empty prompt. Try again.');
 
   try {
     return assertVariablesPreserved(base, cleaned);
   } catch (error) {
     // One repair attempt: ask the model to restore the exact variables.
-    cleaned = await run(
-      `The previous draft changed template variables. Restore every original {{...}} variable exactly as in the current script. Missing/changed variables: ${extractTemplateTokens(base).join(', ')}.\n`
+    cleaned = applyIdentity(
+      await run(
+        `The previous draft changed template variables. Restore every original {{...}} variable exactly as in the current script. Missing/changed variables: ${extractTemplateTokens(base).join(', ')}.\n`
+      )
     );
     if (!cleaned) throw error;
     return assertVariablesPreserved(base, cleaned);

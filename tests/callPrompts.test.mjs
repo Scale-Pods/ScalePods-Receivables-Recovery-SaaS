@@ -127,3 +127,40 @@ test('customizeCallPrompt rejects output that still changes variables after repa
     await fake.close();
   }
 });
+
+test('customizeCallPrompt enforces agentName identity on AI output without touching {{...}} variables', async () => {
+  const { fake, env } = await setupAiCredentials();
+  const baseWithSia =
+    'You are Sia. Say "Hello, this is Sia from {{company}} about {{invoice_number}} for {{amount}} due on {{due_date}}. Can I speak with {{party_name}}?"';
+  const aiDraft =
+    'You are Sia. Warmly say "Hi, this is Sia from {{company}} regarding invoice {{invoice_number}} of {{amount}} due {{due_date}} — may I speak with {{party_name}}?"';
+  const stub = stubOpenAi([aiDraft]);
+
+  try {
+    const result = await customizeCallPrompt(env, {
+      uid: 'tenant_prompt',
+      which: 'followup',
+      currentPrompt: baseWithSia,
+      instruction: 'Make the greeting warmer',
+      agentName: 'Ananya',
+    });
+
+    assert.equal(result.includes('You are Ananya.'), true);
+    assert.equal(result.includes('this is Ananya from {{company}}'), true);
+    assert.equal(/\bSia\b/.test(result), false);
+    for (const token of [
+      '{{company}}',
+      '{{invoice_number}}',
+      '{{amount}}',
+      '{{due_date}}',
+      '{{party_name}}',
+    ]) {
+      assert.ok(result.includes(token), `missing ${token}`);
+    }
+    assert.equal(stub.prompts.length, 1);
+    assert.match(stub.prompts[0], /persona name is .*Ananya/);
+  } finally {
+    stub.restore();
+    await fake.close();
+  }
+});

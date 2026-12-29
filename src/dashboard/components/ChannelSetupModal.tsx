@@ -40,21 +40,44 @@ import {
   Mic,
   Globe,
   Cpu,
+  User,
 } from 'lucide-react';
 import { WhatsAppLogo } from '../../components/WhatsAppLogo';
 import { WhatsAppIntegrationCard } from './WhatsAppIntegrationCard';
 import type { WhatsAppIntegration } from '../lib/whatsappIntegration';
+import type { AllowedSetupChannels, SetupChannelId } from '../../lib/setupChannels.mjs';
 import { MorphOrbInput } from '@/components/ui/ai-thiking-orb-and-input';
+import {
+  DEFAULT_AGENT_NAME,
+  applyAgentIdentityToPrompt,
+  cleanAgentNameInput,
+  filterVoicesByGender,
+  inferAgentNameGender,
+  normalizeVoiceGender,
+  pickVoiceForGender,
+  sanitizeAgentName,
+} from '../../lib/agentIdentity.mjs';
 
-type ChannelId = 'ai' | 'call' | 'email' | 'whatsapp';
+type ChannelId = SetupChannelId;
+
+const ALL_CHANNELS_ALLOWED: AllowedSetupChannels = {
+  ai: true,
+  call: true,
+  email: true,
+  whatsapp: true,
+};
 
 const DIALNEXA_APP_URL = 'https://app.dialnexa.com/';
 const DIALNEXA_KYC_URL = 'https://app.dialnexa.com/dashboard/workspace/telephony?tab=kyc';
 const CALL_SETUP_ROTATION_MS = 10_000;
-const CALL_FLOW_STEPS: Array<{ id: 'number' | 'voice' | 'prompt'; label: string }> = [
+type CallAgentVoiceKind = 'reminder' | 'followup';
+type CallPhase = 'key' | 'number' | CallAgentVoiceKind;
+type CallFocus = CallPhase | null;
+
+const CALL_FLOW_STEPS: Array<{ id: 'number' | CallAgentVoiceKind; label: string }> = [
   { id: 'number', label: 'Calling number' },
-  { id: 'voice', label: 'Calling voice' },
-  { id: 'prompt', label: 'Call prompts' },
+  { id: 'reminder', label: 'Reminder name & voice' },
+  { id: 'followup', label: 'FollowUp name & voice' },
 ];
 
 /**
@@ -118,7 +141,7 @@ function CallSetupRotatingCard({
 
   return (
     <div
-      className="mt-3 rounded-lg border border-amber-300/70 bg-amber-50/70 p-2.5 dark:border-amber-500/40 dark:bg-amber-950/20"
+      className="mt-2.5 rounded-lg border border-amber-300/70 bg-amber-50/70 p-2.5 dark:border-amber-500/40 dark:bg-amber-950/20"
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
       onFocus={() => setPaused(true)}
@@ -156,7 +179,7 @@ function CallSetupRotatingCard({
         </div>
       </div>
 
-      <div className="relative mt-1.5 overflow-hidden sm:min-h-[112px]">
+      <div className="relative mt-1.5 overflow-hidden min-h-[92px]">
         <div
           className={`transition-all duration-300 ease-out ${
             slide === 0
@@ -483,6 +506,9 @@ const AgentFact: React.FC<{ label: string; value?: string; sub?: string }> = ({
 interface ChannelSetupModalProps {
   customerUid?: string;
   customerEmail?: string;
+  /** Channels permitted by the account's plan tier; hidden ones cannot be connected. */
+  allowedChannels?: AllowedSetupChannels;
+  onOpenUpgrade?: () => void;
   onClose: () => void;
   onToast?: (type: 'success' | 'warning' | 'info', title: string, message?: string) => void;
 }
@@ -587,7 +613,7 @@ const CHANNELS: ChannelDefinition[] = [
     requirements: [
       'DialNexa workspace with a published voice agent',
       'Organization API key from Settings → API Keys',
-      'Preview and finalize the voice used for outbound calls',
+      'Name each agent and pick a matching voice (male or female)',
       'Verified KYC and an outbound number enabled for India',
       'TRAI-compliant calling hours (9 AM – 7 PM IST)',
     ],
@@ -882,23 +908,61 @@ const loadSetup = (customerUid: string): ChannelSetupState => {
 export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   customerUid = 'local_user',
   customerEmail = '',
+  allowedChannels = ALL_CHANNELS_ALLOWED,
+  onOpenUpgrade,
   onClose,
   onToast,
 }) => {
+  const visibleChannels = useMemo(
+    () => CHANNELS.filter((channel) => allowedChannels[channel.id] !== false),
+    [allowedChannels]
+  );
   const [setup, setSetup] = useState<ChannelSetupState>(() => loadSetup(customerUid));
-  const [activeId, setActiveId] = useState<ChannelId>('ai');
+  const [activeId, setActiveId] = useState<ChannelId>(() => visibleChannels[0]?.id || 'ai');
   const [aiKeyHint, setAiKeyHint] = useState('');
   const [callKeyHint, setCallKeyHint] = useState('');
   const [callKeyValidated, setCallKeyValidated] = useState(false);
   const [callKeyError, setCallKeyError] = useState('');
-  const [callVoice, setCallVoice] = useState<DialnexaVoice | null>(null);
-  const [savedCallVoice, setSavedCallVoice] = useState<DialnexaVoice | null>(null);
+  const [followupVoice, setFollowupVoice] = useState<DialnexaVoice | null>(null);
+  const [reminderVoice, setReminderVoice] = useState<DialnexaVoice | null>(null);
+  const [savedFollowupVoice, setSavedFollowupVoice] = useState<DialnexaVoice | null>(null);
+  const [savedReminderVoice, setSavedReminderVoice] = useState<DialnexaVoice | null>(null);
+  const [reminderAgentName, setReminderAgentName] = useState('');
+  const [followupAgentName, setFollowupAgentName] = useState('');
+  const [savedReminderAgentName, setSavedReminderAgentName] = useState('');
+  const [savedFollowupAgentName, setSavedFollowupAgentName] = useState('');
+  const [reminderVoiceGender, setReminderVoiceGender] = useState<'female' | 'male'>('female');
+  const [followupVoiceGender, setFollowupVoiceGender] = useState<'female' | 'male'>('female');
+  const [reminderVoiceAutoMatched, setReminderVoiceAutoMatched] = useState(true);
+  const [followupVoiceAutoMatched, setFollowupVoiceAutoMatched] = useState(true);
+  const appliedPromptNamesRef = useRef<{ reminder: string; followup: string }>({
+    reminder: DEFAULT_AGENT_NAME,
+    followup: DEFAULT_AGENT_NAME,
+  });
+  const defaultPromptsRef = useRef<{ reminder: string; followup: string }>({
+    reminder: '',
+    followup: '',
+  });
+  const agentPrefsRef = useRef({
+    reminderName: '',
+    followupName: '',
+    reminderGender: 'female' as 'female' | 'male',
+    followupGender: 'female' as 'female' | 'male',
+    reminderAuto: true,
+    followupAuto: true,
+  });
+  const updateAgentPrefs = (patch: Partial<typeof agentPrefsRef.current>) => {
+    agentPrefsRef.current = { ...agentPrefsRef.current, ...patch };
+  };
   const [callVoices, setCallVoices] = useState<DialnexaVoice[]>([]);
   const [callVoiceQuery, setCallVoiceQuery] = useState('');
   const [isLoadingVoices, setIsLoadingVoices] = useState(false);
   const [previewingVoiceId, setPreviewingVoiceId] = useState<string | null>(null);
+  const [previewLoadingVoiceId, setPreviewLoadingVoiceId] = useState<string | null>(null);
   const [voicePreviewNote, setVoicePreviewNote] = useState('');
   const voiceAudioRef = useRef<HTMLAudioElement | null>(null);
+  const voicePreviewRequestRef = useRef(0);
+  const voicePreviewBlobCacheRef = useRef<Map<string, string>>(new Map());
   const [isSavingAi, setIsSavingAi] = useState(false);
   const [isSavingCall, setIsSavingCall] = useState(false);
   const [callReminderPrompt, setCallReminderPrompt] = useState('');
@@ -931,9 +995,10 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const lastCheckedCallKeyRef = useRef('');
   const lastFetchedAgentsKeyRef = useRef('');
   const [showNumberPicker, setShowNumberPicker] = useState(false);
-  const [showVoicePicker, setShowVoicePicker] = useState(false);
+  const [editingVoiceFor, setEditingVoiceFor] = useState<CallAgentVoiceKind | null>(null);
+  const [showAgentBrowser, setShowAgentBrowser] = useState(false);
   const [callNumberConfirmed, setCallNumberConfirmed] = useState(false);
-  const [callFocus, setCallFocus] = useState<'key' | 'number' | 'voice' | 'prompt' | null>(null);
+  const [callFocus, setCallFocus] = useState<CallFocus>(null);
   const loadedVoicesForStepRef = useRef('');
   const [callAgentId, setCallAgentId] = useState(() => String(setup.values.call?.agentId || ''));
   const [savedCallAgentId, setSavedCallAgentId] = useState('');
@@ -958,8 +1023,6 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   const [agentRingSeconds, setAgentRingSeconds] = useState('20');
   const [agentMaxDurationSeconds, setAgentMaxDurationSeconds] = useState('600');
   const [isPublishingAgent, setIsPublishingAgent] = useState(false);
-  const [isProvisioningAgents, setIsProvisioningAgents] = useState(false);
-  const [provisionError, setProvisionError] = useState('');
   const agentListRequestRef = useRef(0);
   const agentDetailRequestRef = useRef(0);
 
@@ -1063,24 +1126,40 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     return () => { cancelled = true; };
   }, []);
 
-  const activeChannel = CHANNELS.find((channel) => channel.id === activeId) || CHANNELS[0];
+  const activeChannel =
+    visibleChannels.find((channel) => channel.id === activeId) || visibleChannels[0] || CHANNELS[0];
   const ActiveIcon = activeChannel.icon;
   const activeValues = setup.values[activeChannel.id] || {};
   const isConnected = setup.connected.includes(activeChannel.id);
-  const connectedCount = setup.connected.length;
+  const visibleIds = useMemo(() => new Set(visibleChannels.map((channel) => channel.id)), [visibleChannels]);
+  const connectedCount = setup.connected.filter((id) => visibleIds.has(id)).length;
+  const hasLockedChannels = visibleChannels.length < CHANNELS.length;
+  const serverStoredChannelNames = (['ai', 'call', 'whatsapp'] as const)
+    .filter((id) => visibleIds.has(id))
+    .map((id) => (id === 'ai' ? 'AI' : id === 'call' ? 'DialNexa' : 'WhatsApp'));
+
+  useEffect(() => {
+    if (activeChannel.id !== activeId) setActiveId(activeChannel.id);
+  }, [activeChannel.id, activeId]);
   const isSaving = isSavingAi || isSavingCall;
   const enteredCallKey = String(setup.values.call?.apiKey || '').trim();
   const hasCallKey = Boolean(enteredCallKey || callKeyHint);
   const callKeyReady = Boolean(callKeyHint) || callKeyValidated;
   const selectedCallNumber = callPhoneNumber || callPhoneNumbers[0] || '';
-  const callPhase: 'key' | 'number' | 'voice' | 'prompt' =
+  const reminderIdentityReady = Boolean(sanitizeAgentName(reminderAgentName)) && Boolean(reminderVoice);
+  const followupIdentityReady = Boolean(sanitizeAgentName(followupAgentName)) && Boolean(followupVoice);
+  const callPhase: CallPhase =
     !callKeyReady || callFocus === 'key'
       ? 'key'
-      : callFocus === 'number' || !callNumberConfirmed
+      : callFocus === 'number' || !callNumberConfirmed || !selectedCallNumber
         ? 'number'
-        : callFocus === 'voice' || !callVoice
-          ? 'voice'
-          : 'prompt';
+        : callFocus === 'reminder' || callFocus === 'followup'
+          ? callFocus
+          : !reminderIdentityReady
+            ? 'reminder'
+            : !followupIdentityReady
+              ? 'followup'
+              : 'reminder';
 
   const handleWhatsAppIntegrationChange = useCallback((integration: WhatsAppIntegration | null) => {
     const active = Boolean(integration?.status === 'active' && integration?.phone_number_id);
@@ -1247,9 +1326,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
         setSavedCallFollowupPrompt(loadedFollowupPrompt);
         // Prefill with saved value; if none, keep default (loaded from Miscellaneous).
         if (loadedReminderPrompt.trim()) setCallReminderPrompt(loadedReminderPrompt);
-        else setCallReminderPrompt((prev) => prev || '');
         if (loadedFollowupPrompt.trim()) setCallFollowupPrompt(loadedFollowupPrompt);
-        else setCallFollowupPrompt((prev) => prev || '');
         const withSavedAgent = (previousCall: Record<string, string>) =>
           replaceAgent
             ? {
@@ -1259,6 +1336,27 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
             : previousCall;
 
         if (!data.hasKey) {
+          setFollowupVoice(null);
+          setReminderVoice(null);
+          setSavedFollowupVoice(null);
+          setSavedReminderVoice(null);
+          setReminderAgentName('');
+          setFollowupAgentName('');
+          setSavedReminderAgentName('');
+          setSavedFollowupAgentName('');
+          setReminderVoiceGender('female');
+          setFollowupVoiceGender('female');
+          setReminderVoiceAutoMatched(true);
+          setFollowupVoiceAutoMatched(true);
+          appliedPromptNamesRef.current = { reminder: DEFAULT_AGENT_NAME, followup: DEFAULT_AGENT_NAME };
+          updateAgentPrefs({
+            reminderName: '',
+            followupName: '',
+            reminderGender: 'female',
+            followupGender: 'female',
+            reminderAuto: true,
+            followupAuto: true,
+          });
           setSetup((prev) => ({
             ...prev,
             values: {
@@ -1273,10 +1371,68 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
         }
 
         setCallKeyHint(typeof data.keyHint === 'string' ? data.keyHint : '');
-        const voice = normalizeVoicePayload(data.voice);
-        setSavedCallVoice(voice);
-        setCallVoice(voice);
-        if (voice) setCallVoices([voice]);
+        const legacyVoice = normalizeVoicePayload(data.voice);
+        const nextFollowupVoice =
+          normalizeVoicePayload(data.followupVoice) ||
+          normalizeVoicePayload(data.voices?.followup) ||
+          legacyVoice;
+        const nextReminderVoice =
+          normalizeVoicePayload(data.reminderVoice) ||
+          normalizeVoicePayload(data.voices?.reminder) ||
+          legacyVoice;
+        setSavedFollowupVoice(nextFollowupVoice);
+        setSavedReminderVoice(nextReminderVoice);
+        setFollowupVoice(nextFollowupVoice);
+        setReminderVoice(nextReminderVoice);
+        const storedReminderName = String(
+          data.reminderAgentName ?? data.agentNames?.reminder ?? ''
+        );
+        const storedFollowupName = String(
+          data.followupAgentName ?? data.agentNames?.followup ?? ''
+        );
+        const nextReminderName = sanitizeAgentName(storedReminderName) || DEFAULT_AGENT_NAME;
+        const nextFollowupName = sanitizeAgentName(storedFollowupName) || DEFAULT_AGENT_NAME;
+        const nextReminderGender =
+          inferAgentNameGender(nextReminderName) ||
+          normalizeVoiceGender(nextReminderVoice?.gender) ||
+          'female';
+        const nextFollowupGender =
+          inferAgentNameGender(nextFollowupName) ||
+          normalizeVoiceGender(nextFollowupVoice?.gender) ||
+          'female';
+        setReminderAgentName(nextReminderName);
+        setFollowupAgentName(nextFollowupName);
+        setSavedReminderAgentName(nextReminderName);
+        setSavedFollowupAgentName(nextFollowupName);
+        setReminderVoiceGender(nextReminderGender);
+        setFollowupVoiceGender(nextFollowupGender);
+        setReminderVoiceAutoMatched(!nextReminderVoice);
+        setFollowupVoiceAutoMatched(!nextFollowupVoice);
+        appliedPromptNamesRef.current = { reminder: nextReminderName, followup: nextFollowupName };
+        updateAgentPrefs({
+          reminderName: nextReminderName,
+          followupName: nextFollowupName,
+          reminderGender: nextReminderGender,
+          followupGender: nextFollowupGender,
+          reminderAuto: !nextReminderVoice,
+          followupAuto: !nextFollowupVoice,
+        });
+        if (!loadedReminderPrompt.trim() && defaultPromptsRef.current.reminder) {
+          setCallReminderPrompt(
+            applyAgentIdentityToPrompt(defaultPromptsRef.current.reminder, { name: nextReminderName })
+          );
+        }
+        if (!loadedFollowupPrompt.trim() && defaultPromptsRef.current.followup) {
+          setCallFollowupPrompt(
+            applyAgentIdentityToPrompt(defaultPromptsRef.current.followup, { name: nextFollowupName })
+          );
+        }
+        setCallVoices(
+          [nextFollowupVoice, nextReminderVoice].filter(
+            (voice, index, all): voice is DialnexaVoice =>
+              Boolean(voice) && all.findIndex((other) => other?.id === voice?.id) === index
+          )
+        );
         setSetup((prev) => {
           const previousCall = prev.values.call || {};
           const chosenNumber =
@@ -1342,6 +1498,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
   }, [callAgents, callAgentId, callAgentName, callAgentVersion, callAgentVoiceId]);
 
   function stopVoicePreview() {
+    voicePreviewRequestRef.current += 1;
     if (voiceAudioRef.current) {
       voiceAudioRef.current.onended = null;
       voiceAudioRef.current.onerror = null;
@@ -1350,39 +1507,36 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       voiceAudioRef.current = null;
     }
     setPreviewingVoiceId(null);
+    setPreviewLoadingVoiceId(null);
   }
 
   useEffect(() => {
+    const blobCache = voicePreviewBlobCacheRef.current;
     return () => {
+      voicePreviewRequestRef.current += 1;
       if (voiceAudioRef.current) {
+        voiceAudioRef.current.onended = null;
+        voiceAudioRef.current.onerror = null;
         voiceAudioRef.current.pause();
         voiceAudioRef.current.src = '';
+        voiceAudioRef.current = null;
       }
+      for (const objectUrl of blobCache.values()) {
+        URL.revokeObjectURL(objectUrl);
+      }
+      blobCache.clear();
     };
   }, []);
 
-  const previewVoice = (voice: DialnexaVoice) => {
-    if (previewingVoiceId === voice.id) {
-      stopVoicePreview();
-      setVoicePreviewNote('');
-      return;
-    }
-
-    stopVoicePreview();
-
-    if (!voice.previewUrl) {
-      setVoicePreviewNote(
-        `DialNexa did not include a sample for ${voice.name}. Select it to use this voice on calls.`
-      );
-      return;
-    }
-
-    const audio = new Audio(voice.previewUrl);
+  const playVoiceSampleAudio = (voice: DialnexaVoice, audioUrl: string, requestToken: number) => {
+    if (requestToken !== voicePreviewRequestRef.current) return;
+    const audio = new Audio(audioUrl);
     voiceAudioRef.current = audio;
+    setPreviewLoadingVoiceId(null);
     setPreviewingVoiceId(voice.id);
     setVoicePreviewNote(`Playing the DialNexa sample for ${voice.name}.`);
     const stop = () => {
-      voiceAudioRef.current = null;
+      if (voiceAudioRef.current === audio) voiceAudioRef.current = null;
       setPreviewingVoiceId((current) => (current === voice.id ? null : current));
     };
     audio.onended = stop;
@@ -1394,6 +1548,75 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       stop();
       setVoicePreviewNote(`Could not play the DialNexa sample for ${voice.name}.`);
     });
+  };
+
+  const previewVoice = async (voice: DialnexaVoice) => {
+    if (previewingVoiceId === voice.id || previewLoadingVoiceId === voice.id) {
+      stopVoicePreview();
+      setVoicePreviewNote('');
+      return;
+    }
+
+    stopVoicePreview();
+    const requestToken = voicePreviewRequestRef.current;
+    setVoicePreviewNote('');
+
+    const cachedObjectUrl = voicePreviewBlobCacheRef.current.get(voice.id);
+    if (cachedObjectUrl) {
+      playVoiceSampleAudio(voice, cachedObjectUrl, requestToken);
+      return;
+    }
+
+    const keyField = activeChannel.fields.find((field) => field.key === 'apiKey');
+    const apiKey = keyField ? getFieldValue(keyField).trim() : '';
+    if (!apiKey && !callKeyHint) {
+      setVoicePreviewNote('Add or connect your DialNexa API key to hear this voice.');
+      return;
+    }
+
+    setPreviewLoadingVoiceId(voice.id);
+    setVoicePreviewNote(`Loading the DialNexa sample for ${voice.name}…`);
+
+    try {
+      const response = await fetch('/api/dialnexa-voices', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'preview',
+          voiceId: voice.id,
+          uid: customerUid,
+          email: customerEmail,
+          ...(apiKey ? { apiKey } : {}),
+        }),
+      });
+      if (!response.ok) {
+        const raw = await response.text().catch(() => '');
+        let message = '';
+        try {
+          const parsed = raw ? (JSON.parse(raw) as { error?: string }) : {};
+          message = String(parsed.error || '').trim();
+        } catch {
+          message = raw.slice(0, 200);
+        }
+        throw new Error(message || `Could not load a sample for ${voice.name}.`);
+      }
+
+      const arrayBuffer = await response.arrayBuffer();
+      if (requestToken !== voicePreviewRequestRef.current) return;
+      if (!arrayBuffer.byteLength) {
+        throw new Error(`DialNexa returned an empty sample for ${voice.name}.`);
+      }
+
+      const objectUrl = URL.createObjectURL(new Blob([arrayBuffer], { type: 'audio/mpeg' }));
+      voicePreviewBlobCacheRef.current.set(voice.id, objectUrl);
+      playVoiceSampleAudio(voice, objectUrl, requestToken);
+    } catch (error) {
+      if (requestToken !== voicePreviewRequestRef.current) return;
+      setPreviewLoadingVoiceId(null);
+      setVoicePreviewNote(
+        error instanceof Error ? error.message : `Could not play a sample for ${voice.name}.`
+      );
+    }
   };
 
   const getFieldValue = (field: ChannelField): string => {
@@ -1482,9 +1705,16 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
         : [];
 
       setCallVoices(voices);
-      setCallVoice((current) =>
-        current ? voices.find((voice) => voice.id === current.id) || null : null
-      );
+      const pickForAgent = (current: DialnexaVoice | null, which: CallAgentVoiceKind) => {
+        if (!voices.length) return current;
+        const prefs = agentPrefsRef.current;
+        const gender = which === 'reminder' ? prefs.reminderGender : prefs.followupGender;
+        const auto = which === 'reminder' ? prefs.reminderAuto : prefs.followupAuto;
+        if (current && !auto) return voices.find((voice) => voice.id === current.id) || current;
+        return pickVoiceForGender(voices, gender) || current;
+      };
+      setFollowupVoice((current) => pickForAgent(current, 'followup'));
+      setReminderVoice((current) => pickForAgent(current, 'reminder'));
 
       if (!voices.length) {
         onToast?.(
@@ -1504,21 +1734,25 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     }
   };
 
-  // Voices load on their own once a number is connected, and again if the
-  // voice step is reopened to pick a different one.
+  // Voices load on their own once a number is confirmed and an agent voice step
+  // opens, and again when reopening that agent's voice picker.
   useEffect(() => {
     if (activeId !== 'call') return;
     if (!callKeyReady || !callNumberConfirmed || !selectedCallNumber) return;
-    if (callFocus === 'number') return;
-    if (callVoice && callFocus !== 'voice') return;
+    if (callPhase !== 'reminder' && callPhase !== 'followup') return;
 
-    const token = `${selectedCallNumber}:${callFocus || 'next'}`;
+    const activeVoice = callPhase === 'reminder' ? reminderVoice : followupVoice;
+    const pickerOpen = editingVoiceFor === callPhase;
+    if (activeVoice && !pickerOpen && callVoices.length) return;
+
+    const keyToken = enteredCallKey || callKeyHint || '__saved__';
+    const token = `${keyToken}:${selectedCallNumber}:${callPhase}:${pickerOpen ? 'picker' : 'auto'}:${activeVoice ? 'has' : 'none'}:${callVoices.length ? 'loaded' : 'empty'}`;
     if (loadedVoicesForStepRef.current === token) return;
     loadedVoicesForStepRef.current = token;
     void handleLoadVoices();
     // handleLoadVoices closes over the latest key and is intentionally not a dependency.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeId, callKeyReady, callNumberConfirmed, selectedCallNumber, callFocus, callVoice]);
+  }, [activeId, callKeyReady, callNumberConfirmed, selectedCallNumber, callPhase, reminderVoice, followupVoice, editingVoiceFor, callVoices.length, enteredCallKey, callKeyHint]);
 
   const handleLoadAgents = async ({ silent = false }: { silent?: boolean } = {}) => {
     const keyField = activeChannel.fields.find((field) => field.key === 'apiKey');
@@ -1737,6 +1971,19 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
         .filter((term, index, all) => all.findIndex((other) => other.toLowerCase() === term.toLowerCase()) === index)
         .slice(0, 100);
 
+      const isFollowupTarget =
+        agentDetail.id === savedFollowupAgentId || agentDetail.name === 'Receivables FollowUp Agent';
+      const isReminderTarget =
+        agentDetail.id === savedReminderAgentId || agentDetail.name === 'Receivables Reminder Agent';
+      const publishVoice = isFollowupTarget ? followupVoice : isReminderTarget ? reminderVoice : null;
+      const publishPersonaName = isFollowupTarget
+        ? sanitizeAgentName(followupAgentName)
+        : isReminderTarget
+          ? sanitizeAgentName(reminderAgentName)
+          : '';
+      const publishWelcome = publishPersonaName
+        ? applyAgentIdentityToPrompt(agentWelcomeMessage, { name: publishPersonaName })
+        : agentWelcomeMessage;
       const response = await fetch('/api/dialnexa-agents', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -1746,12 +1993,12 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
           apiKey,
           action: 'publish',
           id: agentDetail.id,
-          welcome_message: agentWelcomeMessage.slice(0, 240),
+          welcome_message: publishWelcome.slice(0, 240),
           boosted_keywords: keywords,
           end_call_on_silence_sec: Number(agentSilenceSeconds) || 20,
           ring_duration_sec: Number(agentRingSeconds) || 20,
           max_call_duration_sec: Number(agentMaxDurationSeconds) || 600,
-          ...(callVoice?.id ? { voice_id: callVoice.id } : {}),
+          ...(publishVoice?.id ? { voice_id: publishVoice.id } : {}),
           is_published: true,
         }),
       });
@@ -2108,9 +2355,8 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
         `${boughtNumber || option.phoneNumber} was bought and saved to your Voice Calls setup.`
       );
 
-      // The voice card only appears after a number exists; populate it with the
-      // catalogue once so the next step is ready.
-      if (!callVoice && !callVoices.length) void handleLoadVoices();
+      // The agent voice cards load the catalogue once they open.
+      if ((!reminderVoice || !followupVoice) && !callVoices.length) void handleLoadVoices();
     } catch (error) {
       const message =
         error instanceof Error ? error.message : 'Check the DialNexa key and try again.';
@@ -2157,8 +2403,27 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     setCallKeyValidated(false);
     setCallKeyError('');
     setCallFocus(null);
-    setCallVoice(null);
-    setSavedCallVoice(null);
+    setFollowupVoice(null);
+    setReminderVoice(null);
+    setSavedFollowupVoice(null);
+    setSavedReminderVoice(null);
+    setReminderAgentName('');
+    setFollowupAgentName('');
+    setSavedReminderAgentName('');
+    setSavedFollowupAgentName('');
+    setReminderVoiceGender('female');
+    setFollowupVoiceGender('female');
+    setReminderVoiceAutoMatched(true);
+    setFollowupVoiceAutoMatched(true);
+    appliedPromptNamesRef.current = { reminder: DEFAULT_AGENT_NAME, followup: DEFAULT_AGENT_NAME };
+    updateAgentPrefs({
+      reminderName: '',
+      followupName: '',
+      reminderGender: 'female',
+      followupGender: 'female',
+      reminderAuto: true,
+      followupAuto: true,
+    });
     setCallVoices([]);
     setCallVoiceQuery('');
     setCallPhoneNumbers([]);
@@ -2172,7 +2437,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     setSavedFollowupAgentId('');
     setSavedReminderAgentId('');
     setShowNumberPicker(false);
-    setShowVoicePicker(false);
+    setEditingVoiceFor(null);
     setCallNumberConfirmed(false);
     setCallFocus(null);
     loadedVoicesForStepRef.current = '';
@@ -2221,11 +2486,101 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     }
   };
 
-  /** Finalize a voice and retract the catalogue to its summary. */
-  const chooseCallVoice = (voice: DialnexaVoice) => {
-    setCallVoice(voice);
-    setShowVoicePicker(false);
-    setCallFocus(null);
+  /** Pick a voice for one agent and reveal that agent's prompt. */
+  const chooseAgentVoice = (which: CallAgentVoiceKind, voice: DialnexaVoice) => {
+    if (which === 'reminder') setReminderVoice(voice);
+    else setFollowupVoice(voice);
+    if (which === 'reminder') setReminderVoiceAutoMatched(false);
+    else setFollowupVoiceAutoMatched(false);
+    const voiceGender = normalizeVoiceGender(voice.gender);
+    if (voiceGender) {
+      if (which === 'reminder') setReminderVoiceGender(voiceGender);
+      else setFollowupVoiceGender(voiceGender);
+    }
+    updateAgentPrefs(
+      which === 'reminder'
+        ? { reminderAuto: false, ...(voiceGender ? { reminderGender: voiceGender } : {}) }
+        : { followupAuto: false, ...(voiceGender ? { followupGender: voiceGender } : {}) }
+    );
+    setEditingVoiceFor(null);
+    setCallVoiceQuery('');
+    stopVoicePreview();
+    setVoicePreviewNote('');
+    setCallFocus(which);
+  };
+
+  /** Name one agent: rewrite its persona identity everywhere in the prompt and match voice gender. */
+  const handleAgentNameChange = (which: CallAgentVoiceKind, raw: string) => {
+    const nextInput = cleanAgentNameInput(raw);
+    const prevInput = which === 'reminder' ? reminderAgentName : followupAgentName;
+    const nextClean = sanitizeAgentName(nextInput);
+
+    if (which === 'reminder') setReminderAgentName(nextInput);
+    else setFollowupAgentName(nextInput);
+    updateAgentPrefs(which === 'reminder' ? { reminderName: nextInput } : { followupName: nextInput });
+
+    if (!nextClean) return;
+
+    const previousApplied = appliedPromptNamesRef.current[which];
+    const rewritePrompt = (value: string) =>
+      value
+        ? applyAgentIdentityToPrompt(value, {
+            name: nextClean,
+            previousNames: [previousApplied, prevInput, DEFAULT_AGENT_NAME].filter(Boolean),
+          }).slice(0, 12000)
+        : value;
+    if (which === 'reminder') setCallReminderPrompt((prev) => rewritePrompt(prev));
+    else setCallFollowupPrompt((prev) => rewritePrompt(prev));
+    appliedPromptNamesRef.current = { ...appliedPromptNamesRef.current, [which]: nextClean };
+
+    const inferred = inferAgentNameGender(nextClean);
+    if (!inferred) return;
+
+    const currentVoice = which === 'reminder' ? reminderVoice : followupVoice;
+    const currentAuto = which === 'reminder' ? reminderVoiceAutoMatched : followupVoiceAutoMatched;
+    if (which === 'reminder') setReminderVoiceGender(inferred);
+    else setFollowupVoiceGender(inferred);
+    updateAgentPrefs(which === 'reminder' ? { reminderGender: inferred } : { followupGender: inferred });
+
+    if (!currentVoice || currentAuto) {
+      if (which === 'reminder') setReminderVoiceAutoMatched(true);
+      else setFollowupVoiceAutoMatched(true);
+      updateAgentPrefs(which === 'reminder' ? { reminderAuto: true } : { followupAuto: true });
+      const picked = pickVoiceForGender(callVoices, inferred);
+      if (picked) {
+        if (which === 'reminder') setReminderVoice(picked);
+        else setFollowupVoice(picked);
+      }
+    }
+  };
+
+  /** Explicit Female/Male override: filter voices and switch to a matching voice if needed. */
+  const handleAgentGenderSelect = (which: CallAgentVoiceKind, gender: 'female' | 'male') => {
+    if (which === 'reminder') setReminderVoiceGender(gender);
+    else setFollowupVoiceGender(gender);
+    updateAgentPrefs(which === 'reminder' ? { reminderGender: gender } : { followupGender: gender });
+
+    const currentVoice = which === 'reminder' ? reminderVoice : followupVoice;
+    if (!currentVoice || normalizeVoiceGender(currentVoice.gender) !== gender) {
+      if (which === 'reminder') setReminderVoiceAutoMatched(true);
+      else setFollowupVoiceAutoMatched(true);
+      updateAgentPrefs(which === 'reminder' ? { reminderAuto: true } : { followupAuto: true });
+      const picked = pickVoiceForGender(callVoices, gender);
+      if (picked) {
+        if (which === 'reminder') setReminderVoice(picked);
+        else setFollowupVoice(picked);
+      }
+      if (!callVoices.length && !isLoadingVoices && callKeyReady) void handleLoadVoices();
+    }
+  };
+
+  const switchCallFocus = (target: CallFocus) => {
+    setCallFocus(target);
+    setEditingVoiceFor(null);
+    setCallVoiceQuery('');
+    setAiCapsuleOpen(false);
+    setAiPromptTarget(null);
+    setAiPromptError('');
   };
 
   const handleFieldChange = (field: ChannelField, value: string) => {
@@ -2235,10 +2590,18 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       setCallVoices([]);
       setCallPhoneOptions([]);
       resetAgentBrowser();
+      loadedVoicesForStepRef.current = '';
+      setEditingVoiceFor(null);
       // A new key may belong to a different workspace, so drop any fetched
-      // selection. Clearing the field falls back to the saved voice.
+      // selection. Clearing the field falls back to the saved voices.
       clearCallAgentSelection();
-      setCallVoice(value.trim() ? null : savedCallVoice);
+      setFollowupVoice(value.trim() ? null : savedFollowupVoice);
+      setReminderVoice(value.trim() ? null : savedReminderVoice);
+      if (value.trim()) {
+        setReminderVoiceAutoMatched(true);
+        setFollowupVoiceAutoMatched(true);
+        updateAgentPrefs({ reminderAuto: true, followupAuto: true });
+      }
     }
 
     setSetup((prev) => {
@@ -2276,11 +2639,29 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
         if (cancelled || !data?.success) return;
         const defReminder = String(data.defaults?.reminder || '');
         const defFollowup = String(data.defaults?.followup || '');
+        defaultPromptsRef.current = { reminder: defReminder, followup: defFollowup };
         setDefaultReminderPrompt(defReminder);
         setDefaultFollowupPrompt(defFollowup);
+        const prefs = agentPrefsRef.current;
+        const reminderName = sanitizeAgentName(prefs.reminderName);
+        const followupName = sanitizeAgentName(prefs.followupName);
+        const identifiedDefReminder = reminderName
+          ? applyAgentIdentityToPrompt(defReminder, { name: reminderName })
+          : defReminder;
+        const identifiedDefFollowup = followupName
+          ? applyAgentIdentityToPrompt(defFollowup, { name: followupName })
+          : defFollowup;
         // If no saved/custom prompt exists yet, prefill with default from Miscellaneous.
-        setCallReminderPrompt((prev) => (prev.trim() ? prev : defReminder));
-        setCallFollowupPrompt((prev) => (prev.trim() ? prev : defFollowup));
+        setCallReminderPrompt((prev) =>
+          prev.trim()
+            ? prev
+            : identifiedDefReminder
+        );
+        setCallFollowupPrompt((prev) =>
+          prev.trim()
+            ? prev
+            : identifiedDefFollowup
+        );
       })
       .catch(() => {});
     return () => { cancelled = true; };
@@ -2322,6 +2703,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
           which,
           currentPrompt,
           instruction: change,
+          agentName: sanitizeAgentName(which === 'reminder' ? reminderAgentName : followupAgentName),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -2329,7 +2711,12 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
         throw new Error(data?.error || 'Could not customize the prompt.');
       }
 
-      const updated = String(data.prompt).slice(0, 12000);
+      const personaName = sanitizeAgentName(which === 'reminder' ? reminderAgentName : followupAgentName);
+      const rawUpdated = String(data.prompt);
+      const updated = (personaName ? applyAgentIdentityToPrompt(rawUpdated, { name: personaName }) : rawUpdated).slice(
+        0,
+        12000
+      );
       if (which === 'reminder') setCallReminderPrompt(updated);
       else setCallFollowupPrompt(updated);
       setAiPromptFlash(which);
@@ -2338,7 +2725,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       onToast?.(
         'success',
         'Prompt updated',
-        'Review the AI-customized prompt, then click Save & connect.'
+        'Review the AI-customized prompt, then click Create agent or Save changes.'
       );
       return updated;
     } catch (err: any) {
@@ -2475,127 +2862,58 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
         return;
       }
 
-      if (!callVoice) {
+      if (!reminderVoice || !followupVoice) {
         onToast?.(
           'warning',
-          'Select a calling voice',
-          'Load the DialNexa voices and finalize one before connecting Voice Calls.'
+          'Choose a voice for each agent',
+          !reminderVoice
+            ? 'Choose a voice for the Reminder agent before creating agents.'
+            : 'Choose a voice for the FollowUp agent before creating agents.'
         );
+        setCallFocus(!reminderVoice ? 'reminder' : 'followup');
+        return;
+      }
+
+      const cleanReminderName = sanitizeAgentName(reminderAgentName);
+      const cleanFollowupName = sanitizeAgentName(followupAgentName);
+      if (!cleanReminderName || !cleanFollowupName) {
+        onToast?.(
+          'warning',
+          'Name each agent',
+          !cleanReminderName
+            ? 'Give the Reminder agent a name so it can introduce itself with a matching voice.'
+            : 'Give the FollowUp agent a name so it can introduce itself with a matching voice.'
+        );
+        setCallFocus(!cleanReminderName ? 'reminder' : 'followup');
         return;
       }
 
       normalizedValues.phoneNumber = phoneNumber;
 
-      const agentVersionText = String(callAgentVersion || '').trim();
-      const agentVersionNumber = Number(agentVersionText);
-      const agentVoiceTarget = String(callVoice.id || '').trim();
-      const agentVoiceNeedsUpdate =
-        Boolean(callAgentId) &&
-        Boolean(agentVoiceTarget) &&
-        agentVersionText !== '' &&
-        Number.isInteger(agentVersionNumber) &&
-        agentVersionNumber >= 0 &&
-        agentVoiceTarget !== callAgentVoiceId;
-      const agentLabel = callAgentName || callAgentId;
-
-      // DialNexa keeps phone numbers outside an agent version, so only the
-      // chosen voice is patched onto the agent's current draft.
-      const syncAgentVoice = async (): Promise<{ updated: boolean; warning?: string }> => {
-        if (!agentVoiceNeedsUpdate) return { updated: false };
-
-        try {
-          const response = await fetch('/api/dialnexa-agents', {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              uid: customerUid,
-              email: customerEmail,
-              apiKey,
-              id: callAgentId,
-              version_number: agentVersionNumber,
-              voice_id: agentVoiceTarget,
-            }),
-          });
-          const raw = await response.text().catch(() => '');
-          let data: { success?: boolean; error?: string } = {};
-          try {
-            data = raw ? (JSON.parse(raw) as typeof data) : {};
-          } catch {
-            data = { error: raw.slice(0, 200) || `Request failed (${response.status}).` };
-          }
-          if (!response.ok || !data.success) {
-            throw new Error(
-              data.error || `Could not update the agent voice (HTTP ${response.status}).`
-            );
-          }
-
-          setCallAgentVoiceId(agentVoiceTarget);
-          normalizedValues.agentVoiceId = agentVoiceTarget;
-
-          const voicePatch = {
-            voice: callVoice.name,
-            voiceId: agentVoiceTarget,
-            voiceProvider: callVoice.provider,
-            voiceGender: callVoice.gender,
-            voiceAccent: callVoice.accent,
-            voicePreviewUrl: callVoice.previewUrl,
-          };
-          setCallAgents((current) =>
-            current.map((entry) => (entry.id === callAgentId ? { ...entry, ...voicePatch } : entry))
-          );
-          setAgentDetail((current) =>
-            current && current.id === callAgentId ? { ...current, ...voicePatch } : current
-          );
-
-          return { updated: true };
-        } catch (error) {
-          return {
-            updated: false,
-            warning:
-              error instanceof Error ? error.message : 'Could not update the agent voice.',
-          };
-        }
-      };
-
       const savedNumber = String(setup.values.call?.phoneNumber || '').trim();
-      const selectedAgent = String(callAgentId || '').trim();
       const promptsUnchanged =
         callReminderPrompt === savedCallReminderPrompt &&
         callFollowupPrompt === savedCallFollowupPrompt;
+      const namesUnchanged =
+        savedReminderAgentName === cleanReminderName && savedFollowupAgentName === cleanFollowupName;
       const hasProvisionedAgents = Boolean(savedFollowupAgentId) && Boolean(savedReminderAgentId);
       const unchanged =
         !apiKey &&
         Boolean(callKeyHint) &&
-        Boolean(savedCallVoice) &&
-        savedCallVoice?.id === callVoice.id &&
+        savedReminderVoice?.id === reminderVoice.id &&
+        savedFollowupVoice?.id === followupVoice.id &&
         savedNumber === phoneNumber &&
-        savedCallAgentId === selectedAgent &&
         promptsUnchanged &&
+        namesUnchanged &&
         hasProvisionedAgents;
 
       if (unchanged && isConnected) {
         normalizedValues.apiKey = '';
-        setIsSavingCall(true);
-        try {
-          const sync = await syncAgentVoice();
-          if (sync.warning) {
-            onToast?.('warning', 'Agent voice not updated', sync.warning);
-          } else if (sync.updated) {
-            onToast?.(
-              'success',
-              'Agent voice updated',
-              `${agentLabel} now uses ${callVoice.name}.`
-            );
-          } else {
-            onToast?.(
-              'info',
-              'Voice Calls already connected',
-              `${callVoice.name} is already the finalized calling voice for ${phoneNumber}.`
-            );
-          }
-        } finally {
-          setIsSavingCall(false);
-        }
+        onToast?.(
+          'info',
+          'Voice Calls already connected',
+          `Reminder (${cleanReminderName}) uses ${reminderVoice.name} and FollowUp (${cleanFollowupName}) uses ${followupVoice.name} on ${phoneNumber}.`
+        );
       } else {
         setIsSavingCall(true);
         try {
@@ -2607,8 +2925,10 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
               email: customerEmail,
               apiKey,
               phoneNumber,
-              voice: callVoice,
-              agentId: callAgentId,
+              followupVoice,
+              reminderVoice,
+              followupAgentName: cleanFollowupName,
+              reminderAgentName: cleanReminderName,
               reminderPrompt: callReminderPrompt,
               followupPrompt: callFollowupPrompt,
             }),
@@ -2619,17 +2939,25 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
             error?: string;
             keyHint?: string;
             voice?: DialnexaVoice;
+            followupVoice?: DialnexaVoice;
+            reminderVoice?: DialnexaVoice;
+            voices?: { followup?: DialnexaVoice; reminder?: DialnexaVoice };
             agentId?: string;
             followupAgentId?: string;
             reminderAgentId?: string;
             reminderPrompt?: string;
             followupPrompt?: string;
+            followupAgentName?: string;
+            reminderAgentName?: string;
+            agentNames?: { followup?: string; reminder?: string };
             webhookSent?: boolean;
             webhookSkipped?: boolean;
             webhookError?: string;
             agentCreated?: boolean;
             webhookMessage?: string;
+            agentSyncUpdated?: boolean;
             agentSyncWarnings?: string[];
+            provisioned?: { warnings?: string[] } | null;
           } = {};
           try {
             data = raw ? (JSON.parse(raw) as typeof data) : {};
@@ -2649,7 +2977,10 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
           const nextReminderAgentId = String(data.reminderAgentId || '').trim();
           const nextAgentId = String(data.agentId || nextFollowupAgentId || nextReminderAgentId || callAgentId || '').trim();
           setSavedCallAgentId(nextAgentId);
-          if (nextFollowupAgentId) setSavedFollowupAgentId(nextFollowupAgentId);
+          if (nextFollowupAgentId) {
+            setSavedFollowupAgentId(nextFollowupAgentId);
+            setCallAgentId((current) => current || nextFollowupAgentId);
+          }
           if (nextReminderAgentId) setSavedReminderAgentId(nextReminderAgentId);
           const savedReminder =
             typeof data.reminderPrompt === 'string' ? data.reminderPrompt : callReminderPrompt;
@@ -2659,84 +2990,85 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
           setCallFollowupPrompt(savedFollowup);
           setSavedCallReminderPrompt(savedReminder);
           setSavedCallFollowupPrompt(savedFollowup);
-          const finalizedVoice = normalizeVoicePayload(data.voice) || callVoice;
-          setCallVoice(finalizedVoice);
-          setSavedCallVoice(finalizedVoice);
-          setShowVoicePicker(false);
+          const nextSavedReminderName =
+            sanitizeAgentName(data.reminderAgentName ?? data.agentNames?.reminder) || cleanReminderName;
+          const nextSavedFollowupName =
+            sanitizeAgentName(data.followupAgentName ?? data.agentNames?.followup) || cleanFollowupName;
+          setReminderAgentName(nextSavedReminderName);
+          setFollowupAgentName(nextSavedFollowupName);
+          setSavedReminderAgentName(nextSavedReminderName);
+          setSavedFollowupAgentName(nextSavedFollowupName);
+          appliedPromptNamesRef.current = {
+            reminder: nextSavedReminderName,
+            followup: nextSavedFollowupName,
+          };
+
+          const nextSavedFollowupVoice =
+            normalizeVoicePayload(data.followupVoice) ||
+            normalizeVoicePayload(data.voices?.followup) ||
+            followupVoice;
+          const nextSavedReminderVoice =
+            normalizeVoicePayload(data.reminderVoice) ||
+            normalizeVoicePayload(data.voices?.reminder) ||
+            reminderVoice;
+          setFollowupVoice(nextSavedFollowupVoice);
+          setReminderVoice(nextSavedReminderVoice);
+          setSavedFollowupVoice(nextSavedFollowupVoice);
+          setSavedReminderVoice(nextSavedReminderVoice);
+          setEditingVoiceFor(null);
           setShowNumberPicker(false);
-          setCallVoices((current) =>
-            current.some((voice) => voice.id === finalizedVoice.id)
-              ? current
-              : [finalizedVoice, ...current]
-          );
+          setCallVoices((current) => {
+            const next = [...current];
+            for (const voice of [nextSavedFollowupVoice, nextSavedReminderVoice]) {
+              if (!next.some((entry) => entry.id === voice.id)) next.unshift(voice);
+            }
+            return next;
+          });
           stopVoicePreview();
           setVoicePreviewNote('');
 
-          const sync = await syncAgentVoice();
-          const promptSyncWarning = Array.isArray(data.agentSyncWarnings)
-            ? String(data.agentSyncWarnings.join(' ')).trim()
+          const syncWarning = Array.isArray(data.agentSyncWarnings)
+            ? String(data.agentSyncWarnings.filter(Boolean).join(' ')).trim()
             : '';
-          if (promptSyncWarning) {
-            sync.warning = [sync.warning, promptSyncWarning].filter(Boolean).join(' ');
-          }
           const agentCreated =
             data.agentCreated === true ||
+            Boolean(nextFollowupAgentId && nextReminderAgentId && (data.webhookSent || data.webhookSkipped)) ||
             /successfully\s+created\s+an\s+agent/i.test(String(data.webhookMessage || ''));
+          const voicesSummary = `Reminder: ${nextSavedReminderName} (${nextSavedReminderVoice.name}) · FollowUp: ${nextSavedFollowupName} (${nextSavedFollowupVoice.name})`;
+          const provisioningFailed =
+            data.webhookSent === false &&
+            !data.webhookSkipped &&
+            Boolean(String(data.webhookError || '').trim()) &&
+            (!nextFollowupAgentId || !nextReminderAgentId);
 
-          if (agentCreated) {
-            onToast?.(
-              'success',
-              'Agent created',
-              `Successfully created an agent. ${finalizedVoice.name} will call from ${phoneNumber}.${sync.warning ? ` ${sync.warning}` : ''}`
-            );
-            void handleLoadAgents({ silent: true });
-          } else if (data.webhookSkipped) {
-            if (sync.warning) {
-              onToast?.(
-                'warning',
-                'Voice Calls updated, agent not updated',
-                `${finalizedVoice.name} will call from ${phoneNumber}. ${sync.warning}`
-              );
-            } else if (sync.updated) {
-              onToast?.(
-                'success',
-                'Voice Calls updated',
-                `${finalizedVoice.name} will call from ${phoneNumber}, and ${agentLabel}'s voice was updated.`
-              );
-            } else {
-              onToast?.(
-                'success',
-                'Voice Calls updated',
-                `${finalizedVoice.name} will call from ${phoneNumber}.`
-              );
-            }
-          } else if (data.webhookSent === false) {
+          if (provisioningFailed) {
             onToast?.(
               'warning',
-              'Voice finalized, agent setup incomplete',
-              `${sync.warning ? `${sync.warning} ` : ''}${
-                data.webhookError ||
-                'The key and voice were saved, but the in-code agent provisioning did not complete.'
-              }`
+              'Voices saved, agent setup incomplete',
+              `${voicesSummary}. ${syncWarning || String(data.webhookError)}`
             );
-          } else if (sync.warning) {
+          } else if (syncWarning) {
             onToast?.(
               'warning',
-              'Voice Calls connected, agent not updated',
-              `${finalizedVoice.name} will call from ${phoneNumber}. ${sync.warning}`
+              `${activeChannel.name} saved with warnings`,
+              `${voicesSummary}. ${syncWarning}`
             );
-          } else if (sync.updated) {
+          } else if (agentCreated && !isConnected) {
             onToast?.(
               'success',
-              `${activeChannel.name} connected`,
-              `${finalizedVoice.name} will call from ${phoneNumber}, and ${agentLabel}'s voice was updated.`
+              'Agents created',
+              `Both receivables agents are ready from ${phoneNumber}. ${voicesSummary}.`
             );
           } else {
             onToast?.(
               'success',
-              `${activeChannel.name} connected`,
-              `${finalizedVoice.name} will call from ${phoneNumber} and both receivables agents are ready.`
+              `${activeChannel.name} ${isConnected ? 'updated' : 'connected'}`,
+              `${voicesSummary} · calling from ${phoneNumber}.`
             );
+          }
+
+          if (nextFollowupAgentId && nextReminderAgentId) {
+            void handleLoadAgents({ silent: true });
           }
         } catch (error) {
           onToast?.(
@@ -2744,7 +3076,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
             'Voice Calls not finalized',
             error instanceof Error
               ? error.message
-              : 'Could not save the DialNexa key and calling voice.'
+              : 'Could not save the DialNexa key and agent voices.'
           );
           return;
         } finally {
@@ -2774,58 +3106,18 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
     }
   };
 
-  /** Fallback: create/reuse the two receivables agents directly from code. */
+  /** Create/retry missing receivables agents, persisting key, voices and prompts first. */
   const handleProvisionAgents = async () => {
-    const phoneNumber = selectedCallNumber.trim() || String(setup.values.call?.phoneNumber || '').trim();
-    if (!callVoice || !phoneNumber) {
-      onToast?.('warning', 'Setup incomplete', 'Choose a calling number and voice first.');
+    if (!reminderVoice || !followupVoice || !selectedCallNumber) {
+      onToast?.('warning', 'Setup incomplete', 'Choose a calling number and a voice for each agent first.');
       return;
     }
-    setIsProvisioningAgents(true);
-    setProvisionError('');
-    try {
-      const response = await fetch('/api/dialnexa-agents', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          uid: customerUid,
-          email: customerEmail,
-          apiKey: enteredCallKey.trim() || undefined,
-          action: 'provision',
-          voiceId: callVoice.id,
-          callingNumber: phoneNumber,
-          reminderPrompt: callReminderPrompt,
-          followupPrompt: callFollowupPrompt,
-        }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || !data.success) {
-        throw new Error(data.error || `Agent provisioning failed (HTTP ${response.status}).`);
-      }
-      if (data.followupAgentId) setSavedFollowupAgentId(String(data.followupAgentId));
-      if (data.reminderAgentId) setSavedReminderAgentId(String(data.reminderAgentId));
-      if (data.resolvedVoice) {
-        const compatibleVoice = normalizeVoicePayload(data.resolvedVoice);
-        if (compatibleVoice) {
-          setCallVoice(compatibleVoice);
-          setSavedCallVoice(compatibleVoice);
-        }
-      }
-      const firstAgent = String(data.followupAgentId || data.reminderAgentId || '').trim();
-      if (firstAgent) setSavedCallAgentId(firstAgent);
-      if (data.warnings?.length) setProvisionError(String(data.warnings.join(' ')));
-      onToast?.(
-        'success',
-        'Receivables agents ready',
-        `FollowUp and Reminder agents are published and share ${phoneNumber}.`
-      );
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Could not provision the agents.';
-      setProvisionError(message);
-      onToast?.('warning', 'Agent setup incomplete', message);
-    } finally {
-      setIsProvisioningAgents(false);
+    if (!sanitizeAgentName(reminderAgentName) || !sanitizeAgentName(followupAgentName)) {
+      onToast?.('warning', 'Name each agent', 'Give both the Reminder and FollowUp agents a name first.');
+      setCallFocus(!sanitizeAgentName(reminderAgentName) ? 'reminder' : 'followup');
+      return;
     }
+    await handleSave();
   };
 
   const handleDisconnect = async () => {
@@ -2857,8 +3149,27 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       setCallKeyValidated(false);
       setCallKeyError('');
       setCallFocus(null);
-      setCallVoice(null);
-      setSavedCallVoice(null);
+      setFollowupVoice(null);
+      setReminderVoice(null);
+      setSavedFollowupVoice(null);
+      setSavedReminderVoice(null);
+      setReminderAgentName('');
+      setFollowupAgentName('');
+      setSavedReminderAgentName('');
+      setSavedFollowupAgentName('');
+      setReminderVoiceGender('female');
+      setFollowupVoiceGender('female');
+      setReminderVoiceAutoMatched(true);
+      setFollowupVoiceAutoMatched(true);
+      appliedPromptNamesRef.current = { reminder: DEFAULT_AGENT_NAME, followup: DEFAULT_AGENT_NAME };
+      updateAgentPrefs({
+        reminderName: '',
+        followupName: '',
+        reminderGender: 'female',
+        followupGender: 'female',
+        reminderAuto: true,
+        followupAuto: true,
+      });
       setCallVoices([]);
       setCallVoiceQuery('');
       setCallPhoneNumbers([]);
@@ -2873,7 +3184,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       setSavedFollowupAgentId('');
       setSavedReminderAgentId('');
       setShowNumberPicker(false);
-      setShowVoicePicker(false);
+      setEditingVoiceFor(null);
       setCallNumberConfirmed(false);
       setCallFocus(null);
       loadedVoicesForStepRef.current = '';
@@ -2909,8 +3220,9 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
 
   const canCreateCallAgents =
     callKeyReady &&
-    Boolean(callVoice) &&
-    Boolean(selectedCallNumber) &&
+    Boolean(callNumberConfirmed && selectedCallNumber) &&
+    Boolean(reminderIdentityReady) &&
+    Boolean(followupIdentityReady) &&
     (!savedFollowupAgentId || !savedReminderAgentId);
 
   const agentSetupSteps: DialNexaSetupStep[] = [
@@ -2925,48 +3237,56 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
       state: selectedCallNumber ? 'done' : 'pending',
     },
     {
-      label: 'Cascaded voice selected',
-      detail: callVoice ? `${callVoice.name} · ${callVoice.provider}` : 'Pick a compatible voice next',
-      state: callVoice ? 'done' : 'pending',
+      label: 'Reminder name & voice',
+      detail: reminderIdentityReady
+        ? `${sanitizeAgentName(reminderAgentName)} · ${reminderVoice?.name}`
+        : sanitizeAgentName(reminderAgentName)
+          ? `${sanitizeAgentName(reminderAgentName)} · pick a ${reminderVoiceGender} voice`
+          : 'Name the Reminder agent and pick a voice',
+      state: reminderIdentityReady ? 'done' : 'pending',
+    },
+    {
+      label: 'FollowUp name & voice',
+      detail: followupIdentityReady
+        ? `${sanitizeAgentName(followupAgentName)} · ${followupVoice?.name}`
+        : sanitizeAgentName(followupAgentName)
+          ? `${sanitizeAgentName(followupAgentName)} · pick a ${followupVoiceGender} voice`
+          : 'Name the FollowUp agent and pick a voice',
+      state: followupIdentityReady ? 'done' : 'pending',
     },
     {
       label: 'Receivables FollowUp Agent',
-      detail: savedFollowupAgentId || 'Publishes with your follow-up prompt',
+      detail: savedFollowupAgentId || 'Publishes with its voice and follow-up prompt',
       state: savedFollowupAgentId ? 'done' : 'pending',
     },
     {
       label: 'Receivables Reminder Agent',
-      detail: savedReminderAgentId || 'Publishes with your reminder prompt',
+      detail: savedReminderAgentId || 'Publishes with its voice and reminder prompt',
       state: savedReminderAgentId ? 'done' : 'pending',
     },
     {
       label: 'Shared outbound & webhook enabled',
       detail:
         savedFollowupAgentId && savedReminderAgentId
-          ? provisionError || 'Both agents share the calling number'
+          ? 'Both agents share the calling number'
           : 'Enabled when agents are provisioned',
-      state:
-        savedFollowupAgentId && savedReminderAgentId
-          ? provisionError
-            ? 'error'
-            : 'done'
-          : 'pending',
+      state: savedFollowupAgentId && savedReminderAgentId ? 'done' : 'pending',
     },
   ];
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-md animate-in fade-in duration-200 sm:p-4">
-      <div className="relative my-auto flex h-[min(860px,94vh)] max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white text-zinc-900 shadow-2xl dark:border-purple-500/30 dark:bg-[#090A10] dark:text-zinc-100">
+      <div className="relative my-auto flex max-h-[min(720px,90vh)] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white text-zinc-900 shadow-2xl dark:border-purple-500/30 dark:bg-[#090A10] dark:text-zinc-100">
         {/* Header */}
-        <div className="flex shrink-0 items-center justify-between border-b border-zinc-200 bg-zinc-50 px-4 py-3.5 dark:border-zinc-800 dark:bg-[#0D0E16] sm:px-6 sm:py-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-tr from-purple-600 to-indigo-600 text-white">
+        <div className="flex shrink-0 items-center justify-between border-b border-zinc-200 bg-zinc-50 px-4 py-2.5 dark:border-zinc-800 dark:bg-[#0D0E16] sm:px-5 sm:py-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-tr from-purple-600 to-indigo-600 text-white">
               <ShieldCheck className="h-4 w-4" />
             </div>
             <div>
               <h3 className="text-sm font-bold text-zinc-900 dark:text-white">Outreach Channel Setup</h3>
               <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-                Configure AI, voice calls, email and WhatsApp for your recovery sequences.
+                Connect the channels included in your plan for your recovery sequences.
               </p>
             </div>
           </div>
@@ -2982,18 +3302,18 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
 
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
           {/* Channel selector */}
-          <div className="shrink-0 border-b border-zinc-200 p-3 dark:border-zinc-800 md:w-52 md:border-b-0 md:border-r lg:w-64">
-            <div className="mb-2 flex items-center justify-between px-1">
+          <div className="shrink-0 border-b border-zinc-200 p-2.5 dark:border-zinc-800 md:w-48 md:border-b-0 md:border-r lg:w-56">
+            <div className="mb-1.5 flex items-center justify-between px-1">
               <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                 Channels
               </span>
               <span className="rounded-full bg-zinc-100 px-2 py-0.5 font-mono text-[10px] text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
-                {connectedCount}/4 live
+                {connectedCount}/{visibleChannels.length} live
               </span>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 md:grid-cols-1">
-              {CHANNELS.map((channel) => {
+            <div className="grid grid-cols-2 gap-1.5 md:grid-cols-1">
+              {visibleChannels.map((channel) => {
                 const Icon = channel.icon;
                 const selected = channel.id === activeChannel.id;
                 const channelConnected = setup.connected.includes(channel.id);
@@ -3005,19 +3325,21 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                     if (channel.id === 'call' && callKeyHint) return true;
                   }
                   return isFieldFilled(field, channelValues);
-                }) && (channel.id !== 'call' || Boolean(callVoice)) && channel.id !== 'whatsapp';
+                }) &&
+                  (channel.id !== 'call' || (Boolean(reminderVoice) && Boolean(followupVoice))) &&
+                  channel.id !== 'whatsapp';
 
                 return (
                   <button
                     key={channel.id}
                     onClick={() => setActiveId(channel.id)}
-                    className={`flex w-full cursor-pointer items-center gap-2.5 rounded-xl border p-2.5 text-left transition-colors ${
+                    className={`flex w-full cursor-pointer items-center gap-2 rounded-xl border p-2 text-left transition-colors ${
                       selected
                         ? channel.activeClass
                         : 'border-zinc-200 bg-white hover:bg-zinc-50 dark:border-zinc-800 dark:bg-[#0B0C12] dark:hover:bg-zinc-900'
                     }`}
                   >
-                    <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${channel.iconWrapClass}`}>
+                    <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${channel.iconWrapClass}`}>
                       <Icon className={`h-4 w-4 ${channel.iconClass}`} />
                     </span>
 
@@ -3051,21 +3373,22 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
               })}
             </div>
 
-            <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 p-2.5 text-[10px] leading-relaxed text-amber-800 dark:text-amber-300">
+            <div className="mt-2 flex items-start gap-1.5 rounded-xl border border-amber-500/25 bg-amber-500/10 p-2 text-[10px] leading-relaxed text-amber-800 dark:text-amber-300">
               <Lock className="mt-0.5 h-3 w-3 shrink-0" />
               <span>
-                AI, DialNexa and WhatsApp credentials are encrypted/stored on the server. Email
-                setup stays in this browser.
+                {serverStoredChannelNames.length > 0 &&
+                  `${serverStoredChannelNames.join(', ')} credentials are encrypted/stored on the server.`}
+                {visibleIds.has('email') ? ' Email setup stays in this browser.' : ''}
               </span>
             </div>
           </div>
 
           {/* Active channel setup */}
-          <div className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto p-3 sm:p-5">
-            <div className="flex flex-col gap-3 border-b border-zinc-200 pb-4 dark:border-zinc-800 sm:flex-row sm:items-start sm:justify-between">
-              <div className="flex items-start gap-3">
-                <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${activeChannel.iconWrapClass}`}>
-                  <ActiveIcon className={`h-5 w-5 ${activeChannel.iconClass}`} />
+          <div className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto p-3 sm:p-4">
+            <div className="flex flex-col gap-2 border-b border-zinc-200 pb-3 dark:border-zinc-800 sm:flex-row sm:items-start sm:justify-between">
+              <div className="flex items-start gap-2.5">
+                <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${activeChannel.iconWrapClass}`}>
+                  <ActiveIcon className={`h-4 w-4 ${activeChannel.iconClass}`} />
                 </span>
                 <div>
                   <h4 className="text-sm font-bold text-zinc-900 dark:text-white">{activeChannel.name}</h4>
@@ -3089,7 +3412,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
 
             {/* Google Workspace OAuth Mailbox Card (Email Channel) */}
             {activeChannel.id === 'email' && (
-              <div className="mt-4">
+              <div className="mt-3">
                 <EmailIntegrationCard
                   customerUid={customerUid}
                   onToast={onToast}
@@ -3100,7 +3423,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
 
             {/* Meta Embedded Signup Card (WhatsApp Channel) */}
             {activeChannel.id === 'whatsapp' && (
-              <div className="mt-4">
+              <div className="mt-3">
                 <WhatsAppIntegrationCard
                   customerUid={customerUid}
                   customerEmail={customerEmail}
@@ -3112,7 +3435,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
 
             {/* Requirements (other channels) */}
             {activeChannel.id !== 'email' && activeChannel.id !== 'call' && activeChannel.id !== 'whatsapp' && (
-            <div className="mt-4 rounded-xl border border-zinc-200 bg-zinc-50 p-3.5 dark:border-zinc-800 dark:bg-[#0E0F16]">
+            <div className="mt-3 rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-[#0E0F16]">
               <div className="mb-2 flex items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 text-[11px] font-bold text-zinc-800 dark:text-zinc-200">
                   <ShieldCheck className="h-3.5 w-3.5 text-purple-500" />
@@ -3152,53 +3475,47 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
             )}
 
             {activeChannel.id === 'call' && callPhase === 'key' && (
-              <div className="my-auto flex flex-col py-3">
-                <div className="mt-3 grid grid-cols-1 items-start gap-3 lg:grid-cols-[minmax(0,440px)_minmax(0,1fr)] xl:grid-cols-[minmax(0,1fr)_minmax(0,440px)_minmax(0,1fr)]">
-                  <div
-                    className={`min-w-0 xl:col-span-1 xl:col-start-2 ${
-                      !hasCallKey ? 'lg:col-start-1' : 'lg:col-span-2'
-                    }`}
-                  >
-                    <DialNexaConnectCard
-                      apiKey={enteredCallKey}
-                      onApiKeyChange={(value) => {
-                        if (callApiKeyField) handleFieldChange(callApiKeyField, value);
-                      }}
-                      onOpenKyc={() => window.open(DIALNEXA_KYC_URL, '_blank', 'noopener,noreferrer')}
-                      hasSavedKey={Boolean(callKeyHint)}
-                      isChecking={isCheckingOwnedNumbers}
-                      error={callKeyError}
-                      kycRequired={phoneKycRequired || /kyc/i.test(callKeyError)}
-                    />
-                    {callKeyHint && (
-                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 px-1 text-[10px] text-zinc-500 dark:text-zinc-400">
-                        <span>Encrypted key ending in {callKeyHint} is saved on your account.</span>
-                        <button
-                          type="button"
-                          onClick={handleRemoveCallKey}
-                          disabled={isRemovingCallKey}
-                          className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-rose-200 px-2 py-0.5 font-semibold text-rose-600 transition-colors hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-rose-800 dark:text-rose-400 dark:hover:bg-rose-950/40"
-                        >
-                          {isRemovingCallKey ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : (
-                            <Trash2 className="h-3 w-3" />
-                          )}
-                          Remove saved key
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                  {!hasCallKey && (
-                    <div className="min-w-0 justify-self-end lg:col-start-2 xl:col-start-3">
-                      <DialNexaKeyHelpCard
-                        onOpenDialNexa={() =>
-                          window.open(DIALNEXA_APP_URL, '_blank', 'noopener,noreferrer')
-                        }
-                      />
+              <div className="my-auto flex w-full flex-col items-center justify-center gap-3 lg:flex-row">
+                <div className="w-full min-w-0 max-w-md">
+                  <DialNexaConnectCard
+                    apiKey={enteredCallKey}
+                    onApiKeyChange={(value) => {
+                      if (callApiKeyField) handleFieldChange(callApiKeyField, value);
+                    }}
+                    onOpenKyc={() => window.open(DIALNEXA_KYC_URL, '_blank', 'noopener,noreferrer')}
+                    hasSavedKey={Boolean(callKeyHint)}
+                    isChecking={isCheckingOwnedNumbers}
+                    error={callKeyError}
+                    kycRequired={phoneKycRequired || /kyc/i.test(callKeyError)}
+                  />
+                  {callKeyHint && (
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 px-1 text-[10px] text-zinc-500 dark:text-zinc-400">
+                      <span>Encrypted key ending in {callKeyHint} is saved on your account.</span>
+                      <button
+                        type="button"
+                        onClick={handleRemoveCallKey}
+                        disabled={isRemovingCallKey}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-rose-200 px-2 py-0.5 font-semibold text-rose-600 transition-colors hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-rose-800 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                      >
+                        {isRemovingCallKey ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3 w-3" />
+                        )}
+                        Remove saved key
+                      </button>
                     </div>
                   )}
                 </div>
+                {!hasCallKey && (
+                  <div className="w-full lg:w-auto">
+                    <DialNexaKeyHelpCard
+                      onOpenDialNexa={() =>
+                        window.open(DIALNEXA_APP_URL, '_blank', 'noopener,noreferrer')
+                      }
+                    />
+                  </div>
+                )}
               </div>
             )}
 
@@ -3208,19 +3525,19 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-                className="mt-4 flex flex-col gap-3 lg:flex-row lg:items-stretch"
+                className="mt-3 flex flex-col gap-3 lg:flex-row lg:items-stretch"
               >
                 <div className="min-w-0 flex-1 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3 dark:border-indigo-900/50 dark:bg-indigo-950/20">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-1.5 text-[11px] font-bold text-zinc-800 dark:text-zinc-200">
                       <span className="flex h-4 w-4 items-center justify-center rounded-full bg-indigo-600 text-[9px] font-bold text-white">
-                        {callPhase === 'number' ? '1' : callPhase === 'voice' ? '2' : '3'}
+                        {callPhase === 'number' ? '1' : callPhase === 'reminder' ? '2' : '3'}
                       </span>
                       {callPhase === 'number'
                         ? 'Calling number'
-                        : callPhase === 'voice'
-                          ? 'Calling voice'
-                          : 'Call prompts'}
+                        : callPhase === 'reminder'
+                          ? 'Reminder name, voice & prompt'
+                          : 'FollowUp name, voice & prompt'}
                     </span>
                     <span className="font-mono text-[9px] uppercase tracking-widest text-emerald-600 dark:text-emerald-400">
                       Next step open
@@ -3231,17 +3548,13 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                       const done =
                         step.id === 'number'
                           ? callNumberConfirmed && Boolean(selectedCallNumber)
-                          : step.id === 'voice'
-                            ? Boolean(callVoice)
-                            : isConnected;
+                          : step.id === 'reminder'
+                            ? reminderIdentityReady
+                            : followupIdentityReady;
                       const active = callPhase === step.id;
                       const reachable =
                         step.id === 'number' ||
-                        (step.id === 'voice' && callNumberConfirmed && Boolean(selectedCallNumber)) ||
-                        (step.id === 'prompt' &&
-                          callNumberConfirmed &&
-                          Boolean(selectedCallNumber) &&
-                          Boolean(callVoice));
+                        (callNumberConfirmed && Boolean(selectedCallNumber));
                       return (
                         <React.Fragment key={step.id}>
                           {index > 0 && (
@@ -3252,7 +3565,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                           )}
                           <button
                             type="button"
-                            onClick={() => setCallFocus(step.id)}
+                            onClick={() => switchCallFocus(step.id)}
                             disabled={!reachable}
                             className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                               active
@@ -3272,9 +3585,13 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                   <p className="mt-2 text-[10px] leading-relaxed text-zinc-500 dark:text-zinc-400">
                     {callPhase === 'number'
                       ? 'Pick an existing outbound number or buy a new one below to continue.'
-                      : callPhase === 'voice'
-                        ? 'Audition and select a cascaded voice below to continue.'
-                        : 'Customize your follow-up and reminder prompts, then create your agents.'}
+                      : callPhase === 'reminder'
+                        ? reminderIdentityReady
+                          ? `${sanitizeAgentName(reminderAgentName)} is set up as your Reminder agent. Review its prompt below, or switch to FollowUp.`
+                          : 'Name the Reminder agent and choose a male or female voice to unlock its personalized prompt.'
+                        : followupIdentityReady
+                          ? `${sanitizeAgentName(followupAgentName)} is set up as your FollowUp agent. Review its prompt below, or switch to Reminder.`
+                          : 'Name the FollowUp agent and choose a male or female voice to unlock its personalized prompt.'}
                   </p>
                 </div>
                 <div
@@ -3413,8 +3730,8 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                                     ' We are checking your DialNexa workspace for an existing number. If none is found, buy one below.'}
                                   {callKeyHint &&
                                     callPhoneNumbers.length > 0 &&
-                                    !callVoice &&
-                                    ' Load the voices below and finalize one to finish Voice Calls setup.'}
+                                    (!reminderIdentityReady || !followupIdentityReady) &&
+                                    ' Name each agent and choose a voice to finish Voice Calls setup.'}
                                 </p>
                                 <button
                                   type="button"
@@ -3452,8 +3769,8 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
             </div>
             )}
 
-            {activeChannel.id === 'call' && hasCallKey && callKeyReady && (
-              <div className="mt-4 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3.5 dark:border-indigo-900/50 dark:bg-indigo-950/20">
+            {activeChannel.id === 'call' && hasCallKey && callKeyReady && callPhase === 'number' && (
+              <div className="mt-3 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3 dark:border-indigo-900/50 dark:bg-indigo-950/20">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <span className="flex items-center gap-1.5 text-[11px] font-bold text-zinc-800 dark:text-zinc-200">
@@ -3544,15 +3861,6 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                       Use this number
                     </button>
                   </div>
-                )}
-
-                {callVoice && selectedCallNumber && (!savedFollowupAgentId || !savedReminderAgentId) && (
-                  <DialNexaAgentSteps
-                    steps={agentSetupSteps}
-                    error={provisionError}
-                    isProvisioning={isProvisioningAgents}
-                    onProvision={() => void handleProvisionAgents()}
-                  />
                 )}
 
                 {(!callPhoneNumbers.length || showNumberPicker) && (
@@ -3693,179 +4001,493 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
               </div>
             )}
 
-            {activeChannel.id === 'call' && callPhase === 'voice' && (
-              <div className="mt-4 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3.5 dark:border-indigo-900/50 dark:bg-indigo-950/20">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <span className="flex items-center gap-1.5 text-[11px] font-bold text-zinc-800 dark:text-zinc-200">
-                      <span className="flex h-4 w-4 items-center justify-center rounded-full bg-indigo-600 text-[9px] font-bold text-white">
-                        2
-                      </span>
-                      <Volume2 className="h-3.5 w-3.5 text-indigo-500" />
-                      Calling voice
-                    </span>
-                    <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
-                      {callVoice && !showVoicePicker
-                        ? 'This is the voice outbound calls will use. Change it any time.'
-                        : 'Audition voices, then finalize one. The selected number, voice, key and account details are sent to the calling workflow only when you save.'}
-                    </p>
-                  </div>
-                  {(!callVoice || showVoicePicker) && (
-                  <button
-                    type="button"
-                    onClick={handleLoadVoices}
-                    disabled={isLoadingVoices}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
+            {activeChannel.id === 'call' &&
+              (callPhase === 'reminder' || callPhase === 'followup') &&
+              (() => {
+                const agentKind: CallAgentVoiceKind = callPhase === 'followup' ? 'followup' : 'reminder';
+                const otherKind: CallAgentVoiceKind = agentKind === 'reminder' ? 'followup' : 'reminder';
+                const activeVoice = agentKind === 'reminder' ? reminderVoice : followupVoice;
+                const agentLabel = agentKind === 'reminder' ? 'Reminder' : 'FollowUp';
+                const otherLabel = otherKind === 'reminder' ? 'Reminder' : 'FollowUp';
+                const stepBadge = agentKind === 'reminder' ? '2' : '3';
+                const agentName = agentKind === 'reminder' ? reminderAgentName : followupAgentName;
+                const cleanAgentName = sanitizeAgentName(agentName);
+                const agentGender = agentKind === 'reminder' ? reminderVoiceGender : followupVoiceGender;
+                const pillVoices = filterVoicesByGender(filteredCallVoices, agentGender);
+                const promptUnlocked = Boolean(cleanAgentName) && Boolean(activeVoice);
+                const pickerOpen = !activeVoice || editingVoiceFor === agentKind;
+                const promptItem = {
+                  key: agentKind,
+                  label: `${agentLabel} prompt`,
+                  value: agentKind === 'reminder' ? callReminderPrompt : callFollowupPrompt,
+                  set: agentKind === 'reminder' ? setCallReminderPrompt : setCallFollowupPrompt,
+                  def: applyAgentIdentityToPrompt(
+                    agentKind === 'reminder' ? defaultReminderPrompt : defaultFollowupPrompt,
+                    { name: cleanAgentName || DEFAULT_AGENT_NAME }
+                  ),
+                  hint:
+                    agentKind === 'reminder'
+                      ? 'Used when placing reminder calls for overdue invoices. Syncs to the Receivables Reminder Agent.'
+                      : 'Used when placing follow-up calls after a previous reminder. Syncs to the Receivables FollowUp Agent.',
+                };
+                const previewingActive = Boolean(activeVoice && previewingVoiceId === activeVoice.id);
+                const previewLoadingActive = Boolean(
+                  activeVoice && previewLoadingVoiceId === activeVoice.id
+                );
+
+                return (
+                  <motion.div
+                    key={`call-agent-card-${agentKind}`}
+                    initial={{ opacity: 0, y: 10, scale: 0.99 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
+                    className="mt-3 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3 dark:border-indigo-900/50 dark:bg-indigo-950/20"
                   >
-                    {isLoadingVoices ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <RefreshCw className="h-3.5 w-3.5" />
-                    )}
-                    {isLoadingVoices ? 'Loading…' : callVoices.length ? 'Reload voices' : 'Load voices'}
-                  </button>
-                  )}
-                </div>
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <span className="flex items-center gap-1.5 text-[11px] font-bold text-zinc-800 dark:text-zinc-200">
+                          <span className="flex h-4 w-4 items-center justify-center rounded-full bg-indigo-600 text-[9px] font-bold text-white">
+                            {stepBadge}
+                          </span>
+                          <User className="h-3.5 w-3.5 text-indigo-500" />
+                          {agentLabel} agent name, voice &amp; prompt
+                        </span>
+                        <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
+                          Name your {agentLabel} agent and choose a male or female voice. The full prompt is rewritten to use that identity, and it unlocks once both name and voice are set.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            switchCallFocus('number');
+                            setShowNumberPicker(false);
+                          }}
+                          className="cursor-pointer text-[10px] font-semibold text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                        >
+                          Change number
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => switchCallFocus(otherKind)}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-indigo-200 bg-white px-2 py-1 text-[10px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-50 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
+                        >
+                          {otherKind === 'followup' ? 'Continue to FollowUp' : 'Back to Reminder'}
+                          <ChevronRight className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
 
-                {callVoice && (
-                  <div className="mt-2.5 flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-[11px] text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-300">
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                    <span className="min-w-0 flex-1 truncate">
-                      Selected voice: <strong>{callVoice.name}</strong>
-                      {callVoice.provider ? ` · ${callVoice.provider}` : ''}
-                      {callVoice.accent ? ` · ${callVoice.accent}` : ''}
-                    </span>
-                    {!showVoicePicker && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowVoicePicker(true);
-                          // Opening the picker fetches the latest catalogue so a
-                          // saved voice can be swapped without a second click.
-                          if (!isLoadingVoices) void handleLoadVoices();
-                        }}
-                        className="shrink-0 cursor-pointer rounded-md border border-emerald-300 bg-white px-2 py-1 text-[10px] font-semibold text-emerald-700 transition-colors hover:bg-emerald-50 dark:border-emerald-800 dark:bg-zinc-900 dark:text-emerald-300 dark:hover:bg-emerald-950/60"
-                      >
-                        Change
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                {callVoice && callAgentId && !showVoicePicker && (
-                  <p className="mt-1.5 flex items-start gap-1.5 text-[10px] leading-relaxed text-zinc-500 dark:text-zinc-400">
-                    <Bot className="mt-0.5 h-3 w-3 shrink-0 text-indigo-500" />
-                    <span>
-                      {callVoice.id === callAgentVoiceId
-                        ? `This voice already matches ${callAgentName || callAgentId}.`
-                        : `Saving updates ${callAgentName || callAgentId}'s voice to ${callVoice.name}.`}
-                    </span>
-                  </p>
-                )}
-
-                {(!callVoice || showVoicePicker) && callVoices.length > 0 && (
-                  <>
-                    <p className="mt-2 text-[10px] text-zinc-500 dark:text-zinc-400">
-                      Showing standard DialNexa voices compatible with Cascaded agents (ElevenLabs, Cartesia, etc.).
-                    </p>
-                    <div className="relative mt-2.5">
-                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+                    {/* Step A: Agent persona name + male/female voice matching */}
+                    <div className="mt-3 rounded-lg border border-indigo-200/80 bg-white/80 p-2.5 dark:border-indigo-900/60 dark:bg-zinc-900/50">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label
+                          htmlFor={`call-${agentKind}-agent-persona-name`}
+                          className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-800 dark:text-zinc-200"
+                        >
+                          <User className="h-3 w-3 text-indigo-500" />
+                          Name your {agentLabel} agent
+                        </label>
+                        <div
+                          className="inline-flex items-center rounded-md border border-zinc-200 bg-zinc-50 p-0.5 dark:border-zinc-800 dark:bg-zinc-950"
+                          role="group"
+                          aria-label={`${agentLabel} voice gender`}
+                        >
+                          {(['female', 'male'] as const).map((genderOption) => {
+                            const selected = agentGender === genderOption;
+                            return (
+                              <button
+                                key={genderOption}
+                                type="button"
+                                aria-pressed={selected}
+                                onClick={() => handleAgentGenderSelect(agentKind, genderOption)}
+                                className={`cursor-pointer rounded px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                                  selected
+                                    ? 'bg-indigo-600 text-white shadow-sm'
+                                    : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
+                                }`}
+                              >
+                                {genderOption === 'female' ? 'Female' : 'Male'}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                       <input
-                        type="search"
-                        value={callVoiceQuery}
-                        onChange={(event) => setCallVoiceQuery(event.target.value)}
-                        placeholder="Search by name, provider, gender or accent"
-                        className="w-full rounded-lg border border-zinc-200 bg-white py-1.5 pl-8 pr-3 text-[11px] text-zinc-900 outline-none transition-colors placeholder:text-zinc-400 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 dark:border-zinc-800 dark:bg-zinc-900 dark:text-white dark:placeholder:text-zinc-600"
+                        id={`call-${agentKind}-agent-persona-name`}
+                        type="text"
+                        value={agentName}
+                        maxLength={40}
+                        autoComplete="off"
+                        onChange={(event) => handleAgentNameChange(agentKind, event.target.value)}
+                        onBlur={() => {
+                          if (cleanAgentName && cleanAgentName !== agentName) {
+                            handleAgentNameChange(agentKind, cleanAgentName);
+                          }
+                        }}
+                        placeholder={
+                          agentGender === 'male'
+                            ? 'e.g. Arjun, Rohan, Vikram, Aarav'
+                            : 'e.g. Ananya, Priya, Meera, Sia'
+                        }
+                        className={`mt-2 w-full rounded-lg border bg-white px-2.5 py-1.5 text-[12px] font-semibold text-zinc-900 outline-none transition-colors placeholder:font-normal placeholder:text-zinc-400 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 dark:bg-zinc-950 dark:text-white dark:placeholder:text-zinc-600 ${
+                          cleanAgentName
+                            ? 'border-zinc-200 dark:border-zinc-800'
+                            : 'border-amber-300/80 dark:border-amber-700/60'
+                        }`}
                       />
                     </div>
 
-                    <div className="mt-2 max-h-64 space-y-1.5 overflow-y-auto pr-1">
-                      {filteredCallVoices.length === 0 ? (
-                        <p className="rounded-lg bg-zinc-100 px-2.5 py-3 text-center text-[11px] text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400">
-                          No voices match “{callVoiceQuery}”.
-                        </p>
-                      ) : (
-                        filteredCallVoices.map((voice) => {
-                          const selected = callVoice?.id === voice.id;
-                          const previewing = previewingVoiceId === voice.id;
-                          return (
-                            <div
-                              key={voice.id}
-                              className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 transition-colors ${
-                                selected
-                                  ? 'border-indigo-300 bg-indigo-50 dark:border-indigo-700 dark:bg-indigo-950/40'
-                                  : 'border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900/60'
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => previewVoice(voice)}
-                                className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-indigo-200 bg-white text-indigo-600 transition-colors hover:bg-indigo-50 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/50"
-                                aria-label={previewing ? `Stop preview of ${voice.name}` : `Preview ${voice.name}`}
-                                title={voice.previewUrl ? 'Play DialNexa sample' : 'No DialNexa sample available'}
-                              >
-                                {previewing ? <Square className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-                              </button>
+                    {activeVoice && (
+                      <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-[11px] text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-300">
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                        <span className="min-w-0 flex-1 truncate">
+                          {cleanAgentName ? (
+                            <>
+                              Speaking as <strong>{cleanAgentName}</strong> ·{' '}
+                            </>
+                          ) : (
+                            `${agentLabel} voice: `
+                          )}
+                          <strong>{activeVoice.name}</strong>
+                          {activeVoice.provider ? ` · ${activeVoice.provider}` : ''}
+                          {activeVoice.accent ? ` · ${activeVoice.accent}` : ''}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void previewVoice(activeVoice)}
+                          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-emerald-300 bg-white px-2 py-1 text-[10px] font-semibold text-emerald-700 transition-colors hover:bg-emerald-50 dark:border-emerald-800 dark:bg-zinc-900 dark:text-emerald-300 dark:hover:bg-emerald-950/60"
+                          aria-label={
+                            previewingActive
+                              ? `Stop preview of ${activeVoice.name}`
+                              : previewLoadingActive
+                                ? `Loading preview of ${activeVoice.name}`
+                                : `Preview ${activeVoice.name}`
+                          }
+                        >
+                          {previewLoadingActive ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : previewingActive ? (
+                            <Square className="h-3 w-3" />
+                          ) : (
+                            <Play className="h-3 w-3" />
+                          )}
+                          {previewLoadingActive ? 'Loading…' : previewingActive ? 'Stop' : 'Play'}
+                        </button>
+                        {!pickerOpen && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingVoiceFor(agentKind);
+                              if (!isLoadingVoices) void handleLoadVoices();
+                            }}
+                            className="shrink-0 cursor-pointer rounded-md border border-emerald-300 bg-white px-2 py-1 text-[10px] font-semibold text-emerald-700 transition-colors hover:bg-emerald-50 dark:border-emerald-800 dark:bg-zinc-900 dark:text-emerald-300 dark:hover:bg-emerald-950/60"
+                          >
+                            Change
+                          </button>
+                        )}
+                      </div>
+                    )}
 
-                              <button
-                                type="button"
-                                onClick={() => chooseCallVoice(voice)}
-                                className="min-w-0 flex-1 cursor-pointer text-left"
-                              >
-                                <span className="flex items-center gap-1.5">
-                                  <span className="truncate text-[11px] font-semibold text-zinc-900 dark:text-white">
-                                    {voice.name}
-                                  </span>
-                                  {selected && (
-                                    <Check className="h-3 w-3 shrink-0 text-indigo-600 dark:text-indigo-400" />
-                                  )}
-                                </span>
-                                <span className="mt-0.5 block truncate text-[10px] text-zinc-500 dark:text-zinc-400">
-                                  {[voice.provider, voice.gender, voice.accent].filter(Boolean).join(' · ') ||
-                                    'DialNexa voice'}
-                                </span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => chooseCallVoice(voice)}
-                                className={`shrink-0 cursor-pointer rounded-md px-2 py-1 text-[10px] font-semibold transition-colors ${
-                                  selected
-                                    ? 'bg-indigo-600 text-white'
-                                    : 'border border-zinc-200 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-white/[0.06]'
-                                }`}
-                              >
-                                {selected ? 'Selected' : 'Select'}
-                              </button>
+                    {pickerOpen && (
+                      <div className="mt-2.5">
+                        {callVoices.length > 0 && (
+                          <>
+                            <div className="relative mt-2">
+                              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+                              <input
+                                type="search"
+                                value={callVoiceQuery}
+                                onChange={(event) => setCallVoiceQuery(event.target.value)}
+                                placeholder="Search by name, provider, gender or accent"
+                                className="w-full rounded-lg border border-zinc-200 bg-white py-1.5 pl-8 pr-8 text-[11px] text-zinc-900 outline-none transition-colors placeholder:text-zinc-400 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 dark:border-zinc-800 dark:bg-zinc-900 dark:text-white dark:placeholder:text-zinc-600"
+                              />
+                              {isLoadingVoices && (
+                                <Loader2 className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin text-indigo-500" />
+                              )}
                             </div>
-                          );
-                        })
+
+                            <div className="mt-2 max-h-60 space-y-1.5 overflow-y-auto pr-1">
+                              {pillVoices.length === 0 ? (
+                                <div className="rounded-lg bg-zinc-100 px-2.5 py-3 text-center text-[11px] text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400">
+                                  <p>
+                                    {callVoiceQuery.trim()
+                                      ? `No ${agentGender} voices match “${callVoiceQuery}”.`
+                                      : `No ${agentGender} voices available.`}
+                                  </p>
+                                </div>
+                              ) : (
+                                pillVoices.map((voice) => {
+                                  const selected = activeVoice?.id === voice.id;
+                                  const previewing = previewingVoiceId === voice.id;
+                                  const previewLoading = previewLoadingVoiceId === voice.id;
+                                  return (
+                                    <div
+                                      key={voice.id}
+                                      className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 transition-colors ${
+                                        selected
+                                          ? 'border-indigo-300 bg-indigo-50 dark:border-indigo-700 dark:bg-indigo-950/40'
+                                          : 'border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900/60'
+                                      }`}
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() => void previewVoice(voice)}
+                                        className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-indigo-200 bg-white text-indigo-600 transition-colors hover:bg-indigo-50 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/50"
+                                        aria-label={
+                                          previewing
+                                            ? `Stop preview of ${voice.name}`
+                                            : previewLoading
+                                              ? `Loading preview of ${voice.name}`
+                                              : `Preview ${voice.name}`
+                                        }
+                                        title={
+                                          previewing
+                                            ? 'Stop preview'
+                                            : previewLoading
+                                              ? 'Loading DialNexa sample…'
+                                              : 'Play DialNexa sample'
+                                        }
+                                      >
+                                        {previewLoading ? (
+                                          <Loader2 className="h-3 w-3 animate-spin" />
+                                        ) : previewing ? (
+                                          <Square className="h-3 w-3" />
+                                        ) : (
+                                          <Play className="h-3 w-3" />
+                                        )}
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        onClick={() => chooseAgentVoice(agentKind, voice)}
+                                        className="min-w-0 flex-1 cursor-pointer text-left"
+                                      >
+                                        <span className="flex items-center gap-1.5">
+                                          <span className="truncate text-[11px] font-semibold text-zinc-900 dark:text-white">
+                                            {voice.name}
+                                          </span>
+                                          {selected && (
+                                            <Check className="h-3 w-3 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                                          )}
+                                        </span>
+                                        <span className="mt-0.5 block truncate text-[10px] text-zinc-500 dark:text-zinc-400">
+                                          {[voice.provider, voice.gender, voice.accent].filter(Boolean).join(' · ') ||
+                                            'DialNexa voice'}
+                                        </span>
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        onClick={() => chooseAgentVoice(agentKind, voice)}
+                                        className={`shrink-0 cursor-pointer rounded-md px-2 py-1 text-[10px] font-semibold transition-colors ${
+                                          selected
+                                            ? 'bg-indigo-600 text-white'
+                                            : 'border border-zinc-200 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-white/[0.06]'
+                                        }`}
+                                      >
+                                        {selected ? 'Selected' : `Use for ${agentLabel}`}
+                                      </button>
+                                    </div>
+                                  );
+                                })
+                              )}
+                            </div>
+                          </>
+                        )}
+
+                        {!callVoices.length && isLoadingVoices && (
+                          <p className="mt-2 flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                            <Loader2 className="h-3 w-3 animate-spin text-indigo-500" />
+                            Loading voices…
+                          </p>
+                        )}
+
+                        {!callVoices.length && !isLoadingVoices && (
+                          <p className="mt-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+                            No voices loaded yet.{' '}
+                            <button
+                              type="button"
+                              onClick={() => void handleLoadVoices()}
+                              className="cursor-pointer font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+                            >
+                              Load voices
+                            </button>
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {voicePreviewNote && (
+                      <p className="mt-2 flex items-start gap-1.5 rounded-lg bg-white/70 px-2.5 py-2 text-[10px] text-zinc-600 dark:bg-zinc-900/60 dark:text-zinc-400">
+                        <Volume2 className="mt-0.5 h-3 w-3 shrink-0 text-indigo-500" />
+                        <span>{voicePreviewNote}</span>
+                      </p>
+                    )}
+
+                    <div className="mt-3 border-t border-indigo-200/70 pt-3 dark:border-indigo-900/50">
+                      {!promptUnlocked ? (
+                        <div className="flex items-start gap-2.5 rounded-lg border border-dashed border-zinc-300 bg-white/60 px-3 py-3 dark:border-zinc-700 dark:bg-zinc-900/40">
+                          <Lock className="mt-0.5 h-4 w-4 shrink-0 text-zinc-400" />
+                          <div>
+                            <p className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-200">
+                              {!cleanAgentName && !activeVoice
+                                ? `Name your ${agentLabel} agent and choose a voice to reveal its prompt`
+                                : !cleanAgentName
+                                  ? `Give your ${agentLabel} agent a name to reveal its prompt`
+                                  : `Choose a ${agentLabel} voice to reveal its prompt`}
+                            </p>
+                            <p className="mt-0.5 text-[10px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                              Once the name and voice are set, the {agentLabel} prompt opens with every self-introduction using that agent&apos;s name. You can also set up the {otherLabel} agent first using the tabs above.
+                            </p>
+                          </div>
+                        </div>
+                      ) : (
+                        <div>
+                          <p className="mb-2.5 text-[10px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                            This agent speaks as <strong className="text-zinc-700 dark:text-zinc-200">{cleanAgentName}</strong> throughout the full prompt and greeting. AI customize changes only tone/wording (adds content if asked), keeps the {cleanAgentName} identity and keeps all {'{{variables}}'} unchanged. Saving syncs and publishes this prompt with {activeVoice?.name} to the {agentLabel} agent.
+                          </p>
+                          <div>
+                            <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                              <label htmlFor={`call-${promptItem.key}-prompt`} className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-300">
+                                {promptItem.label}
+                              </label>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    promptItem.set((promptItem.def || '').slice(0, 12000));
+                                    setAiPromptTarget(null);
+                                    setAiCapsuleOpen(false);
+                                    setAiPromptGenerating(false);
+                                    setAiPromptError('');
+                                  }}
+                                  className="cursor-pointer text-[9px] font-semibold text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                                  title="Reset to default prompt from Miscellaneous"
+                                >
+                                  Use default
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={aiPromptGenerating}
+                                  onClick={() => {
+                                    if (aiPromptTarget === promptItem.key && aiCapsuleOpen) {
+                                      setAiCapsuleOpen(false);
+                                      setAiPromptTarget(null);
+                                      setAiPromptError('');
+                                      return;
+                                    }
+                                    setAiPromptTarget(promptItem.key);
+                                    setAiCapsuleOpen(true);
+                                    setAiPromptError('');
+                                  }}
+                                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-indigo-200 bg-white px-1.5 py-0.5 text-[9px] font-semibold text-indigo-600 hover:bg-indigo-50 disabled:opacity-60 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
+                                  title="Uses your connected AI model/key"
+                                >
+                                  <Sparkles className="h-3 w-3" />
+                                  {aiPromptTarget === promptItem.key && aiCapsuleOpen ? 'Close AI' : 'AI customize'}
+                                </button>
+                                <span className="text-[9px] text-zinc-400 dark:text-zinc-500">Total: {promptItem.value.length} / 12000 chars</span>
+                              </div>
+                            </div>
+
+                            <motion.div
+                              className="relative"
+                              animate={aiPromptFlash === promptItem.key ? { scale: [1, 1.01, 1] } : { scale: 1 }}
+                              transition={{ duration: 0.35 }}
+                            >
+                              <textarea
+                                id={`call-${promptItem.key}-prompt`}
+                                value={promptItem.value}
+                                onChange={(e) => promptItem.set(e.target.value.slice(0, 12000))}
+                                rows={5}
+                                placeholder="Default prompt will load from Miscellaneous..."
+                                className={`w-full resize-y rounded-lg border bg-white px-3 py-2 text-[11px] leading-relaxed text-zinc-900 outline-none transition-all placeholder:text-zinc-400 hover:border-indigo-300 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 dark:bg-zinc-900 dark:text-white dark:placeholder:text-zinc-500 dark:hover:border-indigo-500/50 ${
+                                  aiPromptFlash === promptItem.key
+                                    ? 'border-emerald-400 ring-2 ring-emerald-400/30 dark:border-emerald-500 dark:ring-emerald-500/25'
+                                    : 'border-zinc-200 dark:border-zinc-800'
+                                }`}
+                              />
+                              <AnimatePresence>
+                                {aiPromptTarget === promptItem.key && aiPromptGenerating && (
+                                  <motion.div
+                                    key={`generating-${promptItem.key}`}
+                                    initial={{ opacity: 0, scale: 0.98 }}
+                                    animate={{ opacity: 1, scale: 1 }}
+                                    exit={{ opacity: 0, scale: 0.98 }}
+                                    transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                                    className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 rounded-lg border border-indigo-300 bg-white/90 text-center backdrop-blur-sm dark:border-indigo-500/40 dark:bg-zinc-900/90"
+                                    style={{ boxShadow: '0 0 0 1px rgba(99,102,241,.18), 0 8px 24px rgba(99,102,241,.12)' }}
+                                  >
+                                    <motion.span
+                                      animate={{ rotate: 360, scale: [1, 1.12, 1] }}
+                                      transition={{ rotate: { duration: 1.1, repeat: Infinity, ease: 'linear' }, scale: { duration: 1.2, repeat: Infinity, ease: 'easeInOut' } }}
+                                      className="flex"
+                                    >
+                                      <Sparkles className="h-4 w-4 text-indigo-500" />
+                                    </motion.span>
+                                    <span className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
+                                      Generating updated prompt…
+                                    </span>
+                                    <span className="flex items-center gap-1">
+                                      {[0, 1, 2].map((dot) => (
+                                        <motion.span
+                                          key={dot}
+                                          className="h-1 w-1 rounded-full bg-indigo-500"
+                                          animate={{ opacity: [0.25, 1, 0.25], y: [0, -2, 0] }}
+                                          transition={{ duration: 0.9, repeat: Infinity, delay: dot * 0.15 }}
+                                        />
+                                      ))}
+                                    </span>
+                                  </motion.div>
+                                )}
+                              </AnimatePresence>
+                            </motion.div>
+
+                            <AnimatePresence initial={false}>
+                              {aiPromptTarget === promptItem.key && aiCapsuleOpen && !aiPromptGenerating && (
+                                <motion.div
+                                  key={`ai-capsule-${promptItem.key}`}
+                                  initial={{ opacity: 0, y: -10, scale: 0.98 }}
+                                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                                  exit={{ opacity: 0, y: -8, scale: 0.98 }}
+                                  transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                                >
+                                  <div className="pt-1.5">
+                                    <MorphOrbInput
+                                      placeholder={`Describe the change to ${promptItem.label.toLowerCase()}...`}
+                                      onSubmit={(instruction) =>
+                                        handleAiCustomizePrompt(promptItem.key, instruction)
+                                      }
+                                    />
+                                  </div>
+                                </motion.div>
+                              )}
+                            </AnimatePresence>
+                            {aiPromptError && aiPromptTarget === promptItem.key && (
+                              <p className="mt-1 text-[10px] text-rose-600 dark:text-rose-400">
+                                {aiPromptError}
+                              </p>
+                            )}
+                            <p className="mt-1 text-[10px] text-zinc-500 dark:text-zinc-400">{promptItem.hint}</p>
+                          </div>
+                        </div>
                       )}
                     </div>
-                  </>
-                )}
+                  </motion.div>
+                );
+              })()}
 
-                {voicePreviewNote && (
-                  <p className="mt-2 flex items-start gap-1.5 rounded-lg bg-white/70 px-2.5 py-2 text-[10px] text-zinc-600 dark:bg-zinc-900/60 dark:text-zinc-400">
-                    <Volume2 className="mt-0.5 h-3 w-3 shrink-0 text-indigo-500" />
-                    <span>{voicePreviewNote}</span>
-                  </p>
-                )}
-
-                {!callVoices.length && !isLoadingVoices && (
-                  <p className="mt-2 text-[10px] text-zinc-500 dark:text-zinc-400">
-                    {(activeValues.apiKey || '').trim()
-                      ? 'Press “Load voices” to audition the DialNexa voice catalogue.'
-                      : callKeyHint
-                        ? 'Using your saved key. Load voices to audition and change the calling voice.'
-                        : 'Enter your DialNexa API key above, then load voices to audition them.'}
-                  </p>
-                )}
-              </div>
+            {activeChannel.id === 'call' && (canCreateCallAgents || isSavingCall) && (
+              <DialNexaAgentSteps
+                steps={agentSetupSteps}
+                isProvisioning={isSavingCall}
+                onProvision={canCreateCallAgents ? () => void handleProvisionAgents() : undefined}
+              />
             )}
 
-            {activeChannel.id === 'call' && hasCallKey && callKeyReady && (
-              <div className="mt-4 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3.5 dark:border-indigo-900/50 dark:bg-indigo-950/20">
+            {activeChannel.id === 'call' && hasCallKey && callKeyReady && callPhase !== 'key' && (
+              <div className="mt-3 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3 dark:border-indigo-900/50 dark:bg-indigo-950/20">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <span className="flex items-center gap-1.5 text-[11px] font-bold text-zinc-800 dark:text-zinc-200">
@@ -3873,7 +4495,7 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                       AI agents
                     </span>
                     <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
-                      Browse agents in your DialNexa workspace. Select one to use, or create one in DialNexa.
+                      Your receivables agents are created automatically. Expand to inspect workspace agents or publish guardrails.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -3883,20 +4505,33 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                       disabled={isLoadingAgents}
                       className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
                     >
-                    {isLoadingAgents ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <RefreshCw className="h-3.5 w-3.5" />
-                    )}
-                    {isLoadingAgents
-                      ? 'Loading…'
-                      : callAgents.length
-                        ? 'Reload agents'
-                        : 'Load agents'}
-                  </button>
-                </div>
+                      {isLoadingAgents ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      )}
+                      {isLoadingAgents
+                        ? 'Loading…'
+                        : callAgents.length
+                          ? 'Reload agents'
+                          : 'Load agents'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowAgentBrowser((open) => !open)}
+                      aria-expanded={showAgentBrowser}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-50 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
+                    >
+                      {showAgentBrowser ? 'Hide' : 'Browse'}
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 transition-transform ${showAgentBrowser ? 'rotate-180' : ''}`}
+                      />
+                    </button>
+                  </div>
                 </div>
 
+                {showAgentBrowser && (
+                <>
                 {callAgents.length > 0 && (
                   <>
                     <div className="relative mt-2.5">
@@ -4038,8 +4673,8 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                                     <p className="mt-2 flex items-start gap-1.5 rounded-lg bg-indigo-50 px-2 py-1.5 text-[10px] leading-relaxed text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">
                                       <PhoneCall className="mt-0.5 h-3 w-3 shrink-0" />
                                       <span>
-                                        Selected for calls. Finalizing Voice Calls updates this
-                                        agent's voice to the one you choose.
+                                        Linked for calls. Each receivables agent uses its own configured
+                                        voice; saving Voice Calls syncs its voice and prompt.
                                       </span>
                                     </p>
                                   )}
@@ -4212,188 +4847,14 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
                         : 'Enter your DialNexa API key above to load your agents.'}
                   </p>
                 )}
+                </>
+                )}
               </div>
-            )}
-
-            {activeChannel.id === 'call' && callPhase === 'prompt' && (
-              <motion.div
-                key="call-prompt-card"
-                initial={{ opacity: 0, y: 10, scale: 0.98 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-                className="mt-4 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3.5 dark:border-indigo-900/50 dark:bg-indigo-950/20"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <span className="flex items-center gap-1.5 text-[11px] font-bold text-zinc-800 dark:text-zinc-200">
-                      <Sparkles className="h-3.5 w-3.5 text-indigo-500" />
-                      Call prompts
-                    </span>
-                    <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
-                      Default prompts are loaded from Miscellaneous. AI customize changes only tone/wording (adds content if asked) and keeps all {'{{variables}}'} unchanged. Save to update the agent.
-                    </p>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCallFocus('number');
-                        setShowNumberPicker(false);
-                      }}
-                      className="cursor-pointer text-[10px] font-semibold text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
-                    >
-                      Change number
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCallFocus('voice');
-                        setShowVoicePicker(true);
-                      }}
-                      className="cursor-pointer text-[10px] font-semibold text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
-                    >
-                      Change voice
-                    </button>
-                  </div>
-                </div>
-
-                <div className="mt-3 space-y-3">
-                  {([
-                    { key: 'reminder' as const, label: 'Reminder prompt', value: callReminderPrompt, set: setCallReminderPrompt, def: defaultReminderPrompt, hint: 'Used when placing reminder calls for overdue invoices.' },
-                    { key: 'followup' as const, label: 'Follow-up prompt', value: callFollowupPrompt, set: setCallFollowupPrompt, def: defaultFollowupPrompt, hint: 'Used when placing follow-up calls after a previous reminder.' },
-                  ]).map((item) => (
-                    <div key={item.key}>
-                      <div className="mb-1 flex items-center justify-between gap-2">
-                        <label htmlFor={`call-${item.key}-prompt`} className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-300">
-                          {item.label}
-                        </label>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              item.set((item.def || '').slice(0, 12000));
-                              setAiPromptTarget(null);
-                              setAiCapsuleOpen(false);
-                              setAiPromptGenerating(false);
-                              setAiPromptError('');
-                            }}
-                            className="cursor-pointer text-[9px] font-semibold text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
-                            title="Reset to default prompt from Miscellaneous"
-                          >
-                            Use default
-                          </button>
-                          <button
-                            type="button"
-                            disabled={aiPromptGenerating}
-                            onClick={() => {
-                              if (aiPromptTarget === item.key && aiCapsuleOpen) {
-                                setAiCapsuleOpen(false);
-                                setAiPromptTarget(null);
-                                setAiPromptError('');
-                                return;
-                              }
-                              setAiPromptTarget(item.key);
-                              setAiCapsuleOpen(true);
-                              setAiPromptError('');
-                            }}
-                            className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-indigo-200 bg-white px-1.5 py-0.5 text-[9px] font-semibold text-indigo-600 hover:bg-indigo-50 disabled:opacity-60 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
-                            title="Uses your connected AI model/key"
-                          >
-                            <Sparkles className="h-3 w-3" />
-                            {aiPromptTarget === item.key && aiCapsuleOpen ? 'Close AI' : 'AI customize'}
-                          </button>
-                          <span className="text-[9px] text-zinc-400 dark:text-zinc-500">Total: {item.value.length} / 12000 chars</span>
-                        </div>
-                      </div>
-
-                      <motion.div
-                        className="relative"
-                        animate={aiPromptFlash === item.key ? { scale: [1, 1.01, 1] } : { scale: 1 }}
-                        transition={{ duration: 0.35 }}
-                      >
-                        <textarea
-                          id={`call-${item.key}-prompt`}
-                          value={item.value}
-                          onChange={(e) => item.set(e.target.value.slice(0, 12000))}
-                          rows={4}
-                          placeholder="Default prompt will load from Miscellaneous..."
-                          className={`w-full resize-y rounded-lg border bg-white px-3 py-2 text-[11px] leading-relaxed text-zinc-900 outline-none transition-all placeholder:text-zinc-400 hover:border-indigo-300 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 dark:bg-zinc-900 dark:text-white dark:placeholder:text-zinc-500 dark:hover:border-indigo-500/50 ${
-                            aiPromptFlash === item.key
-                              ? 'border-emerald-400 ring-2 ring-emerald-400/30 dark:border-emerald-500 dark:ring-emerald-500/25'
-                              : 'border-zinc-200 dark:border-zinc-800'
-                          }`}
-                        />
-                        <AnimatePresence>
-                          {aiPromptTarget === item.key && aiPromptGenerating && (
-                            <motion.div
-                              key={`generating-${item.key}`}
-                              initial={{ opacity: 0, scale: 0.98 }}
-                              animate={{ opacity: 1, scale: 1 }}
-                              exit={{ opacity: 0, scale: 0.98 }}
-                              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-                              className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 rounded-lg border border-indigo-300 bg-white/90 text-center backdrop-blur-sm dark:border-indigo-500/40 dark:bg-zinc-900/90"
-                              style={{ boxShadow: '0 0 0 1px rgba(99,102,241,.18), 0 8px 24px rgba(99,102,241,.12)' }}
-                            >
-                              <motion.span
-                                animate={{ rotate: 360, scale: [1, 1.12, 1] }}
-                                transition={{ rotate: { duration: 1.1, repeat: Infinity, ease: 'linear' }, scale: { duration: 1.2, repeat: Infinity, ease: 'easeInOut' } }}
-                                className="flex"
-                              >
-                                <Sparkles className="h-4 w-4 text-indigo-500" />
-                              </motion.span>
-                              <span className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
-                                Generating updated prompt…
-                              </span>
-                              <span className="flex items-center gap-1">
-                                {[0, 1, 2].map((dot) => (
-                                  <motion.span
-                                    key={dot}
-                                    className="h-1 w-1 rounded-full bg-indigo-500"
-                                    animate={{ opacity: [0.25, 1, 0.25], y: [0, -2, 0] }}
-                                    transition={{ duration: 0.9, repeat: Infinity, delay: dot * 0.15 }}
-                                  />
-                                ))}
-                              </span>
-                            </motion.div>
-                          )}
-                        </AnimatePresence>
-                      </motion.div>
-
-                      <AnimatePresence initial={false}>
-                        {aiPromptTarget === item.key && aiCapsuleOpen && !aiPromptGenerating && (
-                          <motion.div
-                            key={`ai-capsule-${item.key}`}
-                            initial={{ opacity: 0, y: -10, scale: 0.98 }}
-                            animate={{ opacity: 1, y: 0, scale: 1 }}
-                            exit={{ opacity: 0, y: -8, scale: 0.98 }}
-                            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-                          >
-                            <div className="pt-1.5">
-                              <MorphOrbInput
-                                placeholder={`Describe the change to ${item.label.toLowerCase()}...`}
-                                onSubmit={(instruction) =>
-                                  handleAiCustomizePrompt(item.key, instruction)
-                                }
-                              />
-                            </div>
-                          </motion.div>
-                        )}
-                      </AnimatePresence>
-                      {aiPromptError && aiPromptTarget === item.key && (
-                        <p className="mt-1 text-[10px] text-rose-600 dark:text-rose-400">
-                          {aiPromptError}
-                        </p>
-                      )}
-                      <p className="mt-1 text-[10px] text-zinc-500 dark:text-zinc-400">{item.hint}</p>
-                    </div>
-                  ))}
-                </div>
-              </motion.div>
             )}
 
             {/* Channel actions */}
             {activeChannel.id !== 'email' && activeChannel.id !== 'whatsapp' && (
-            <div className="mt-5 flex flex-col-reverse gap-2 border-t border-zinc-200 pt-4 dark:border-zinc-800 sm:flex-row sm:items-center sm:justify-between">
+            <div className="mt-3 flex flex-col-reverse gap-2 border-t border-zinc-200 pt-3 dark:border-zinc-800 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 {isConnected ? (
                   <button
@@ -4432,10 +4893,22 @@ export const ChannelSetupModal: React.FC<ChannelSetupModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex shrink-0 items-center justify-between border-t border-zinc-200 bg-zinc-50 px-5 py-3 dark:border-zinc-800 dark:bg-[#0D0E16] sm:px-6">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-zinc-200 bg-zinc-50 px-4 py-2.5 dark:border-zinc-800 dark:bg-[#0D0E16] sm:px-5">
           <span className="text-[10px] text-zinc-500 dark:text-zinc-400">
-            {connectedCount === 4 ? 'All channels connected.' : `${4 - connectedCount} channel${4 - connectedCount === 1 ? '' : 's'} still need setup.`}
+            {connectedCount === visibleChannels.length
+              ? 'All channels in your plan are connected.'
+              : `${visibleChannels.length - connectedCount} channel${visibleChannels.length - connectedCount === 1 ? '' : 's'} in your plan still need setup.`}
           </span>
+          {hasLockedChannels && onOpenUpgrade && (
+            <button
+              type="button"
+              onClick={onOpenUpgrade}
+              className="inline-flex cursor-pointer items-center gap-1 text-[10px] font-semibold text-purple-600 hover:text-purple-700 dark:text-purple-400 dark:hover:text-purple-300"
+            >
+              <Lock className="h-3 w-3" />
+              More channels on higher plans — Upgrade
+            </button>
+          )}
         </div>
       </div>
     </div>

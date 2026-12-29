@@ -103,6 +103,18 @@ export async function startFakeSupabase({ rows = [], events = [] } = {}) {
         send(200, state.credentials.filter((row) => matches(row, filters)).map((row) => project(row, select)));
         return;
       }
+      if (req.method === 'PATCH') {
+        state.updates.push({ filters, patch: parsed });
+        const updated = [];
+        for (let i = 0; i < state.credentials.length; i += 1) {
+          if (matches(state.credentials[i], filters)) {
+            state.credentials[i] = { ...state.credentials[i], ...parsed };
+            updated.push(state.credentials[i]);
+          }
+        }
+        send(200, updated.map((row) => project(row, select)));
+        return;
+      }
     }
 
     if (table === 'recovery_outreach') {

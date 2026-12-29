@@ -22,6 +22,12 @@ import {
 } from './aiCredentials.js';
 import { COUNTRY_DIAL_CODES, formatCallPhoneNumber } from '../src/lib/callPhoneNumber.mjs';
 import {
+  DEFAULT_AGENT_SYSTEM_PROMPT,
+  DEFAULT_AGENT_WELCOME_MESSAGE,
+  applyAgentIdentityToPrompt,
+  resolveAgentName,
+} from '../src/lib/agentIdentity.mjs';
+import {
   DIALNEXA_API_BASE,
   resolveCompatibleDialnexaVoice,
   resolveSavedCallKey,
@@ -747,12 +753,29 @@ function buildReceivablesAgentConfig({
   voiceId,
   systemPromptText,
   welcomeMessage,
+  agentName,
   defaultDynamicVariables,
   languageId,
   llmId,
   transcriberId,
   timezone,
 }) {
+  const personaName = resolveAgentName(agentName);
+  const mainPrompt = applyAgentIdentityToPrompt(
+    text(promptText) || 'Call the buyer courteously about the open invoice.',
+    { name: personaName }
+  );
+  // For Single_Prompt_Agent keep system_prompt_text and prompt_text on the full
+  // persona script so the chosen identity is used everywhere (mirrors save-sync).
+  const systemPrompt = text(promptText)
+    ? mainPrompt
+    : applyAgentIdentityToPrompt(text(systemPromptText) || DEFAULT_AGENT_SYSTEM_PROMPT, {
+        name: personaName,
+      });
+  const welcome = applyAgentIdentityToPrompt(
+    text(welcomeMessage) || DEFAULT_AGENT_WELCOME_MESSAGE,
+    { name: personaName }
+  ).slice(0, AGENT_GUARDRAILS.welcomeMessageMaxLength);
   return {
     title,
     version_title: 'Version 0',
@@ -763,11 +786,9 @@ function buildReceivablesAgentConfig({
     voice_id: text(voiceId),
     llm_id: text(llmId) || 'llm_meqtu4wm4xh2c6',
     transcriber_id: text(transcriberId) || 'trs_tr0soniox001xx',
-    system_prompt_text: text(systemPromptText) || 'You are Sia, an automated billing assistant. You make courteous calls about open invoices. You never chase, pressure, shame, or threaten anyone. Say at the start that the call is automated and may be recorded for billing accuracy. Ask one question at a time. Never offer discounts or changed payment terms. If asked whether you are an AI, say yes. If the person asks to stop calls, apologize and end the call.',
-    welcome_message:
-      text(welcomeMessage).slice(0, AGENT_GUARDRAILS.welcomeMessageMaxLength) ||
-      'Hello, this is Sia, an automated billing assistant calling on behalf of {{company}}. This call may be recorded for billing accuracy. Am I speaking with someone in Accounts Payable at {{party_name}}?',
-    prompt_text: text(promptText) || 'Call the buyer courteously about the open invoice.',
+    system_prompt_text: systemPrompt,
+    welcome_message: welcome,
+    prompt_text: mainPrompt,
     default_dynamic_variables: defaultDynamicVariables && typeof defaultDynamicVariables === 'object' ? defaultDynamicVariables : {},
     voicemail_detection: true,
     hangup_on_voicemail: true,
@@ -795,31 +816,91 @@ export async function provisionDialnexaReceivablesAgents(apiKey, params = {}, { 
   if (!key) throw fail('Enter the DialNexa API key before provisioning agents.', 400);
   const warnings = [];
 
-  let voiceId = text(params.voiceId, params.voice_id);
-  if (!voiceId) throw fail('Select a DialNexa voice before provisioning agents.', 400);
+  let followupVoiceId = text(
+    params.followupVoiceId,
+    params.followup_voice_id,
+    params.followupVoice?.id,
+    params.voiceId,
+    params.voice_id
+  );
+  let reminderVoiceId = text(
+    params.reminderVoiceId,
+    params.reminder_voice_id,
+    params.reminderVoice?.id,
+    params.voiceId,
+    params.voice_id
+  );
+  if (!followupVoiceId || !reminderVoiceId) {
+    throw fail('Select a DialNexa voice for both the FollowUp and Reminder agents before provisioning agents.', 400);
+  }
 
   // Only standard voices work on Cascaded agents; replace speech-to-speech
-  // voice IDs with a compatible standard voice if needed.
-  let resolvedVoice = null;
-  try {
-    const match = await resolveCompatibleDialnexaVoice(key, voiceId, { env });
-    if (match.voice) {
-      voiceId = match.voice.id;
-      resolvedVoice = match.voice;
-      if (match.replaced) {
-        warnings.push(
-          `${params.voiceName || 'The selected voice'} is a speech-to-speech voice not supported on Cascaded agents; using ${match.voice.name} (${match.voice.provider}) instead.`
-        );
+  // voice IDs with a compatible standard voice per agent if needed.
+  let resolvedFollowupVoice = null;
+  let resolvedReminderVoice = null;
+  let voiceCatalogue;
+  const resolveAgentVoice = async (voiceId, label, voiceName, onResolved) => {
+    try {
+      const match = await resolveCompatibleDialnexaVoice(key, voiceId, {
+        env,
+        ...(voiceCatalogue ? { voices: voiceCatalogue } : {}),
+      });
+      if (!voiceCatalogue && Array.isArray(match.voices)) voiceCatalogue = match.voices;
+      if (match.voice) {
+        onResolved(match.voice.id, match.voice);
+        if (match.replaced) {
+          warnings.push(
+            `${voiceName || `${label} voice`} is a speech-to-speech voice not supported on Cascaded agents; using ${match.voice.name} (${match.voice.provider}) for the ${label} agent instead.`
+          );
+        }
+      } else {
+        onResolved(voiceId, null);
       }
+    } catch (error) {
+      warnings.push(`Could not verify ${label} voice compatibility: ${error.message}`);
+      onResolved(voiceId, null);
     }
-  } catch (error) {
-    warnings.push(`Could not verify voice compatibility: ${error.message}`);
-  }
+  };
+
+  await resolveAgentVoice(
+    followupVoiceId,
+    'FollowUp',
+    params.followupVoiceName || (followupVoiceId === reminderVoiceId ? params.voiceName : ''),
+    (id, voice) => {
+      followupVoiceId = id;
+      resolvedFollowupVoice = voice;
+    }
+  );
+  await resolveAgentVoice(
+    reminderVoiceId,
+    'Reminder',
+    params.reminderVoiceName,
+    (id, voice) => {
+      reminderVoiceId = id;
+      resolvedReminderVoice = voice;
+    }
+  );
 
   const callingNumber = text(params.callingNumber, params.phoneNumber, params.phone_number);
   const phoneNumberIdInput = text(params.phoneNumberId, params.phone_number_id);
   const followupPrompt = text(params.followupPrompt, params.call_followupprompt, params.prompt_text);
   const reminderPrompt = text(params.reminderPrompt, params.call_reminderprompt, params.prompt_text);
+  const followupAgentName = resolveAgentName(
+    text(
+      params.followupAgentName,
+      params.followup_agent_name,
+      params.agentNames?.followup,
+      params.followupName
+    )
+  );
+  const reminderAgentName = resolveAgentName(
+    text(
+      params.reminderAgentName,
+      params.reminder_agent_name,
+      params.agentNames?.reminder,
+      params.reminderName
+    )
+  );
   const systemPromptText = text(params.systemPromptText, params.system_prompt_text);
   const welcomeMessage = text(params.welcomeMessage, params.welcome_message);
   const languageId = text(params.languageId, params.language_id);
@@ -860,8 +941,20 @@ export async function provisionDialnexaReceivablesAgents(apiKey, params = {}, { 
   }
 
   const defs = [
-    { kind: 'followup', title: 'Receivables FollowUp Agent', promptText: followupPrompt },
-    { kind: 'reminder', title: 'Receivables Reminder Agent', promptText: reminderPrompt },
+    {
+      kind: 'followup',
+      title: 'Receivables FollowUp Agent',
+      promptText: followupPrompt,
+      agentName: followupAgentName,
+      welcomeMessage: text(params.followupWelcomeMessage, params.followup_welcome_message, welcomeMessage),
+    },
+    {
+      kind: 'reminder',
+      title: 'Receivables Reminder Agent',
+      promptText: reminderPrompt,
+      agentName: reminderAgentName,
+      welcomeMessage: text(params.reminderWelcomeMessage, params.reminder_welcome_message, welcomeMessage),
+    },
   ];
 
   // Fallback ONLY for these two exact agent titles (created by our flow /
@@ -901,12 +994,14 @@ export async function provisionDialnexaReceivablesAgents(apiKey, params = {}, { 
 
   const agents = {};
   for (const def of defs) {
+    const agentVoiceId = def.kind === 'reminder' ? reminderVoiceId : followupVoiceId;
     const config = buildReceivablesAgentConfig({
       title: def.title,
       promptText: def.promptText,
-      voiceId,
+      voiceId: agentVoiceId,
       systemPromptText,
-      welcomeMessage,
+      welcomeMessage: def.welcomeMessage,
+      agentName: def.agentName,
       defaultDynamicVariables,
       languageId,
       llmId,
@@ -936,6 +1031,8 @@ export async function provisionDialnexaReceivablesAgents(apiKey, params = {}, { 
         method: 'PATCH',
         body: {
           version_number: 0,
+          voice_id: config.voice_id,
+          system_prompt_text: config.system_prompt_text,
           welcome_message: config.welcome_message,
           prompt_text: config.prompt_text,
         },
@@ -951,6 +1048,10 @@ export async function provisionDialnexaReceivablesAgents(apiKey, params = {}, { 
         method: 'PATCH',
         body: {
           version_number: 0,
+          voice_id: config.voice_id,
+          system_prompt_text: config.system_prompt_text,
+          welcome_message: config.welcome_message,
+          prompt_text: config.prompt_text,
           default_dynamic_variables: defaultDynamicVariables,
           is_published: true,
         },
@@ -990,8 +1091,15 @@ export async function provisionDialnexaReceivablesAgents(apiKey, params = {}, { 
     reminderAgentId: agents.reminder?.id || '',
     phoneNumberId: phoneNumberId || '',
     callerId: callerId || '',
-    voiceId,
-    resolvedVoice,
+    voiceId: followupVoiceId || reminderVoiceId,
+    resolvedVoice: resolvedFollowupVoice || resolvedReminderVoice,
+    followupVoiceId,
+    reminderVoiceId,
+    resolvedFollowupVoice,
+    resolvedReminderVoice,
+    followupAgentName,
+    reminderAgentName,
+    agentNames: { followup: followupAgentName, reminder: reminderAgentName },
     agents,
     warnings,
   };

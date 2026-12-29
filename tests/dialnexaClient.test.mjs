@@ -322,3 +322,191 @@ test('provisionDialnexaReceivablesAgents mirrors the n8n two-agent flow', async 
     globalThis.fetch = originalFetch;
   }
 });
+
+test('provisionDialnexaReceivablesAgents applies a distinct voice per agent across create, update and publish', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  let createdCount = 0;
+  globalThis.fetch = async (url, init) => {
+    const parsedUrl = new URL(url);
+    const path = parsedUrl.pathname;
+    const method = init.method || 'GET';
+    const body = init.body ? JSON.parse(init.body) : null;
+    calls.push({ path, method, body });
+
+    if (path === '/v1/voices' && method === 'GET') {
+      return new Response(
+        JSON.stringify({
+          data: [
+            { id: 'voice_fu', name: 'Asha', provider: 'cartesia', gender: 'female' },
+            { id: 'voice_rm', name: 'Rohan', provider: 'elevenlabs', gender: 'male' },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    if (path === '/v1/agents' && method === 'GET') {
+      return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    }
+    if (path === '/v1/agents' && method === 'POST') {
+      createdCount += 1;
+      return new Response(
+        JSON.stringify({ data: { id: createdCount === 1 ? 'agent_fu' : 'agent_rm' } }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    if (path.startsWith('/v1/organization-phone-numbers') && method === 'GET') {
+      return new Response(
+        JSON.stringify({ data: { items: [{ id: 'ph_1', phone_number: '918031278415' }] } }),
+        { status: 200 }
+      );
+    }
+    return new Response(JSON.stringify({ success: true }), { status: 200 });
+  };
+
+  try {
+    const result = await provisionDialnexaReceivablesAgents(
+      'dn_key',
+      {
+        followupVoiceId: 'voice_fu',
+        reminderVoiceId: 'voice_rm',
+        callingNumber: '+918031278415',
+        followupPrompt: 'Followup script',
+        reminderPrompt: 'Reminder script',
+      },
+      { env: {} }
+    );
+
+    assert.equal(result.followupAgentId, 'agent_fu');
+    assert.equal(result.reminderAgentId, 'agent_rm');
+    assert.equal(result.followupVoiceId, 'voice_fu');
+    assert.equal(result.reminderVoiceId, 'voice_rm');
+    assert.equal(result.resolvedFollowupVoice?.id, 'voice_fu');
+    assert.equal(result.resolvedReminderVoice?.id, 'voice_rm');
+    assert.deepEqual(result.warnings, []);
+
+    const voiceFetches = calls.filter((call) => call.path === '/v1/voices');
+    assert.equal(voiceFetches.length, 1);
+
+    const creates = calls.filter((call) => call.path === '/v1/agents' && call.method === 'POST');
+    assert.equal(creates.length, 2);
+    assert.equal(creates[0].body.voice_id, 'voice_fu');
+    assert.equal(creates[1].body.voice_id, 'voice_rm');
+
+    const patchesFor = (agentId) =>
+      calls.filter((call) => call.method === 'PATCH' && call.path === `/v1/agents/${agentId}`);
+
+    const followupPatches = patchesFor('agent_fu');
+    assert.equal(followupPatches.length, 2);
+    assert.ok(followupPatches.every((patch) => patch.body.voice_id === 'voice_fu'));
+
+    const reminderPatches = patchesFor('agent_rm');
+    assert.equal(reminderPatches.length, 2);
+    assert.ok(reminderPatches.every((patch) => patch.body.voice_id === 'voice_rm'));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('provisionDialnexaReceivablesAgents applies per-agent persona names to full prompts and greetings', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  let createdCount = 0;
+  globalThis.fetch = async (url, init) => {
+    const path = new URL(url).pathname;
+    const method = init.method || 'GET';
+    const body = init.body ? JSON.parse(init.body) : null;
+    calls.push({ path, method, body });
+
+    if (path === '/v1/voices' && method === 'GET') {
+      return new Response(
+        JSON.stringify({
+          data: [
+            { id: 'voice_fu', name: 'Ananya', provider: 'cartesia', gender: 'female' },
+            { id: 'voice_rm', name: 'Arjun', provider: 'elevenlabs', gender: 'male' },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    if (path === '/v1/agents' && method === 'GET') {
+      return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    }
+    if (path === '/v1/agents' && method === 'POST') {
+      createdCount += 1;
+      return new Response(
+        JSON.stringify({ data: { id: createdCount === 1 ? 'agent_fu' : 'agent_rm' } }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    if (path.startsWith('/v1/organization-phone-numbers') && method === 'GET') {
+      return new Response(
+        JSON.stringify({ data: { items: [{ id: 'ph_1', phone_number: '918031278415' }] } }),
+        { status: 200 }
+      );
+    }
+    return new Response(JSON.stringify({ success: true }), { status: 200 });
+  };
+
+  try {
+    const result = await provisionDialnexaReceivablesAgents(
+      'dn_key',
+      {
+        followupVoiceId: 'voice_fu',
+        reminderVoiceId: 'voice_rm',
+        callingNumber: '+918031278415',
+        followupAgentName: 'Meera',
+        reminderAgentName: 'arjun',
+        followupPrompt: 'You are Sia. Say "this is Sia" about {{ $json.company }} and {{ $json.bill_no }}.',
+        reminderPrompt: 'You are Sia. Remind {{ $json.party_name }} politely.',
+      },
+      { env: {} }
+    );
+
+    assert.equal(result.followupAgentName, 'Meera');
+    assert.equal(result.reminderAgentName, 'Arjun');
+    assert.deepEqual(result.agentNames, { followup: 'Meera', reminder: 'Arjun' });
+
+    // Exact DialNexa titles are preserved so only our two receivables agents are matched.
+    const creates = calls.filter((call) => call.path === '/v1/agents' && call.method === 'POST');
+    assert.equal(creates.length, 2);
+    const [fuCreate, rmCreate] = creates.map((call) => call.body);
+    assert.equal(fuCreate.title, 'Receivables FollowUp Agent');
+    assert.equal(rmCreate.title, 'Receivables Reminder Agent');
+    assert.equal(fuCreate.agent_type, 'Single_Prompt_Agent');
+    assert.equal('is_published' in fuCreate, false);
+    assert.equal('conversation_start_type' in fuCreate, false);
+
+    for (const body of [fuCreate]) {
+      assert.equal(body.prompt_text.includes('You are Meera.'), true);
+      assert.equal(body.prompt_text.includes('this is Meera'), true);
+      assert.equal(body.system_prompt_text, body.prompt_text);
+      assert.equal(/\bSia\b/.test(body.prompt_text), false);
+      assert.ok(body.prompt_text.includes('{{ $json.company }}'));
+      assert.ok(body.prompt_text.includes('{{ $json.bill_no }}'));
+      assert.ok(body.welcome_message.includes('this is Meera,'));
+      assert.ok(body.welcome_message.includes('{{company}}'));
+    }
+    assert.equal(rmCreate.prompt_text.includes('You are Arjun.'), true);
+    assert.ok(rmCreate.prompt_text.includes('{{ $json.party_name }}'));
+    assert.ok(rmCreate.welcome_message.includes('this is Arjun,'));
+
+    // Version-0 update PATCH and publish PATCH both carry the identity fields.
+    for (const [agentId, persona] of [['agent_fu', 'Meera'], ['agent_rm', 'Arjun']]) {
+      const patches = calls.filter(
+        (call) => call.method === 'PATCH' && call.path === `/v1/agents/${agentId}`
+      );
+      assert.equal(patches.length, 2);
+      for (const patch of patches) {
+        assert.equal(patch.body.version_number, 0);
+        assert.ok(patch.body.prompt_text.includes(`You are ${persona}.`));
+        assert.equal(patch.body.system_prompt_text, patch.body.prompt_text);
+        assert.ok(patch.body.welcome_message.includes(`this is ${persona},`));
+        assert.equal(/\bSia\b/.test(patch.body.prompt_text), false);
+      }
+      assert.equal(patches[1].body.is_published, true);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

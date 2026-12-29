@@ -39,6 +39,11 @@ import {
   findCredentialRow,
   getCredentialsSupabaseClient,
 } from '../server/aiCredentials.js';
+import {
+  parseStoredCallAgentNames,
+  parseStoredCallVoices,
+  serializeCallVoices,
+} from '../server/callCredentials.js';
 
 const FULL_CONFIG_KEYS = [
   'config',
@@ -220,11 +225,39 @@ export default async function handler(req, res, env = process.env) {
       }
 
       if (action === 'provision') {
+        const followupVoiceInput =
+          payload.followupVoice ?? payload.followup_voice ?? payload.voices?.followup;
+        const reminderVoiceInput =
+          payload.reminderVoice ?? payload.reminder_voice ?? payload.voices?.reminder;
         const result = await provisionDialnexaReceivablesAgents(
           key,
           {
             ...payload,
             voiceId: payload.voiceId ?? payload.voice_id ?? payload.voice?.id,
+            followupVoiceId:
+              payload.followupVoiceId ??
+              payload.followup_voice_id ??
+              followupVoiceInput?.id ??
+              payload.voiceId ??
+              payload.voice_id ??
+              payload.voice?.id,
+            reminderVoiceId:
+              payload.reminderVoiceId ??
+              payload.reminder_voice_id ??
+              reminderVoiceInput?.id ??
+              payload.voiceId ??
+              payload.voice_id ??
+              payload.voice?.id,
+            followupVoiceName: payload.followupVoiceName ?? followupVoiceInput?.name,
+            reminderVoiceName: payload.reminderVoiceName ?? reminderVoiceInput?.name,
+            followupAgentName:
+              payload.followupAgentName ??
+              payload.followup_agent_name ??
+              payload.agentNames?.followup,
+            reminderAgentName:
+              payload.reminderAgentName ??
+              payload.reminder_agent_name ??
+              payload.agentNames?.reminder,
             callingNumber: payload.callingNumber ?? payload.phoneNumber ?? payload.phone_number,
             phoneNumberId: payload.phoneNumberId ?? payload.phone_number_id,
             followupPrompt: payload.followupPrompt ?? payload.call_followupprompt ?? payload.callFollowupPrompt,
@@ -243,10 +276,36 @@ export default async function handler(req, res, env = process.env) {
           if (supabase) {
             const row = await findCredentialRow(supabase, { uid, email });
             if (row?.id) {
+              const storedVoices = parseStoredCallVoices(row.call_voice);
+              const fallbackName = (id) => String(id || '').trim();
+              const nextFollowupVoice =
+                result.resolvedFollowupVoice ||
+                followupVoiceInput ||
+                storedVoices.followup ||
+                (result.followupVoiceId
+                  ? { id: result.followupVoiceId, name: fallbackName(result.followupVoiceId) }
+                  : null);
+              const nextReminderVoice =
+                result.resolvedReminderVoice ||
+                reminderVoiceInput ||
+                storedVoices.reminder ||
+                (result.reminderVoiceId
+                  ? { id: result.reminderVoiceId, name: fallbackName(result.reminderVoiceId) }
+                  : null);
+              const storedNames = parseStoredCallAgentNames(row.call_voice);
+              const nextAgentNames = {
+                followup: result.agentNames?.followup || storedNames.followup,
+                reminder: result.agentNames?.reminder || storedNames.reminder,
+              };
+              const serializedVoices = serializeCallVoices({
+                followup: nextFollowupVoice,
+                reminder: nextReminderVoice,
+                agentNames: nextAgentNames,
+              });
               const update = {
                 ...(result.followupAgentId ? { call_agent_followup: result.followupAgentId } : {}),
                 ...(result.reminderAgentId ? { call_agent_reminder: result.reminderAgentId } : {}),
-                ...(result.resolvedVoice ? { call_voice: result.resolvedVoice } : {}),
+                ...(serializedVoices ? { call_voice: serializedVoices } : {}),
               };
               if (Object.keys(update).length) {
                 const { error } = await supabase.from('Credentials').update(update).eq('id', row.id);

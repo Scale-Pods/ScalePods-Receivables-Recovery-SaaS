@@ -83,6 +83,7 @@ import {
   type PlanLimitRow,
 } from '../lib/planLimits';
 import { applyVoiceQuotaToCaps, capabilitiesFromPlanRow } from '../lib/sequencePresets';
+import { resolveAllowedSetupChannels } from '../lib/setupChannels.mjs';
 import {
   computeDeterministicRisk,
   getRiskTierFromScore,
@@ -410,6 +411,11 @@ export function DashboardView({
       quota.isVoiceLimitReached,
     );
   }, [planRows, planTier, quota.isVoiceLimitReached]);
+
+  const allowedSetupChannels = React.useMemo(
+    () => resolveAllowedSetupChannels(getPlanRow(planRows, planTier), planTier),
+    [planRows, planTier]
+  );
 
   // Toggle dark class
   useEffect(() => {
@@ -2238,6 +2244,8 @@ export function DashboardView({
         <ChannelSetupModal
           customerUid={currentUser?.customer_uid || currentUser?.uid || currentUser?.id || 'local_user'}
           customerEmail={currentUser?.email || ''}
+          allowedChannels={allowedSetupChannels}
+          onOpenUpgrade={onOpenUpgrade}
           onToast={addToast}
           onClose={() => setIsChannelSetupOpen(false)}
         />

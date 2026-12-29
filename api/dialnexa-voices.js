@@ -6,14 +6,20 @@
  * POST /api/dialnexa-voices  { apiKey }
  *      Loads voices with a key the user just entered. The key is used only for
  *      this request and is never persisted or sent to the n8n webhook.
+ * POST /api/dialnexa-voices  { action: 'preview', voiceId, apiKey? , uid?, email? }
+ *      Streams the real DialNexa sample MP3 bytes (`audio/mpeg`) for one
+ *      standard voice. Uses `apiKey` from the body when given, otherwise the
+ *      account's saved key. On failure returns a JSON error.
  *
  * Neither method saves credentials. Finalizing the key + chosen voice happens
  * through POST /api/call-credentials.
  */
 
 import {
+  fetchDialnexaVoicePreviewAudio,
   fetchDialnexaVoices,
   fetchSavedDialnexaVoices,
+  resolveSavedCallKey,
 } from '../server/dialnexaVoices.js';
 
 function setCorsHeaders(res) {
@@ -66,8 +72,8 @@ function identity(input) {
   return { uid, email };
 }
 
-function errorResponse(res, error) {
-  const message = error?.message || 'Could not load DialNexa voices.';
+function errorResponse(res, error, fallback = 'Could not load DialNexa voices.') {
+  const message = error?.message || fallback;
   const status = Number.isInteger(error?.status) ? error.status : /not configured/i.test(message) ? 503 : 400;
   console.error('dialnexa-voices:', message);
   sendJson(res, status, { success: false, error: message });
@@ -106,6 +112,37 @@ export default async function handler(req, res, env = process.env) {
     }
 
     const apiKey = String(payload.apiKey ?? payload.api_key ?? payload.callKey ?? '').trim();
+    const action = String(payload.action ?? '').trim().toLowerCase();
+    const voiceId = String(payload.voiceId ?? payload.voice_id ?? '').trim();
+    const isPreview = action === 'preview' || (!action && Boolean(voiceId));
+
+    if (isPreview) {
+      if (!voiceId) {
+        sendJson(res, 400, { success: false, error: 'Choose a voice to preview.' });
+        return;
+      }
+      try {
+        const key =
+          apiKey || (await resolveSavedCallKey(env, identity(payload)));
+        if (!key) {
+          sendJson(res, 400, {
+            success: false,
+            error: 'No DialNexa API key is saved for this account. Add one first.',
+          });
+          return;
+        }
+        const { audio } = await fetchDialnexaVoicePreviewAudio(key, voiceId, { env });
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'audio/mpeg');
+        res.setHeader('Content-Length', String(audio.length));
+        res.setHeader('Cache-Control', 'private, max-age=3600');
+        res.end(audio);
+      } catch (error) {
+        errorResponse(res, error, 'Could not load a sample for this voice.');
+      }
+      return;
+    }
+
     if (!apiKey) {
       sendJson(res, 400, { success: false, error: 'Enter the DialNexa API key before loading voices.' });
       return;

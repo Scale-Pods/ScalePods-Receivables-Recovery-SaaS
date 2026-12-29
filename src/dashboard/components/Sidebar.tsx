@@ -276,7 +276,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             className={`group flex w-full items-center gap-2.5 rounded-xl border border-zinc-200/90 bg-white px-2.5 py-2 text-left transition-colors hover:border-purple-300 hover:bg-purple-50/60 dark:border-zinc-800 dark:bg-[#0B0C12] dark:hover:border-purple-500/40 dark:hover:bg-purple-500/[0.07] cursor-pointer ${
               !showExpanded ? 'justify-center px-1.5' : ''
             }`}
-            title="Configure AI, Call, Email & WhatsApp"
+            title={`Configure ${enabledChannelLabel}`}
             aria-label="Configure outreach channels"
           >
             <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-purple-200/70 bg-gradient-to-tr from-purple-500/10 to-indigo-500/10 text-purple-600 dark:border-purple-800/60 dark:text-purple-400">

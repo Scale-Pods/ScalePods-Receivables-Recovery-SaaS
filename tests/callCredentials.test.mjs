@@ -4,12 +4,16 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_CALL_WEBHOOK_URL,
   buildCallWebhookPayload,
+  describeCallCredentials,
   normalizeCallVoice,
   parseStoredCallVoice,
+  parseStoredCallVoices,
+  parseStoredCallAgentNames,
   saveCallCredentials,
+  serializeCallVoices,
   shouldNotifyCallWebhook,
 } from '../server/callCredentials.js';
-import { encryptAiKey } from '../server/aiCredentials.js';
+import { encryptAiKey, findCredentialRow } from '../server/aiCredentials.js';
 import { startFakeSupabase } from './fakeSupabase.mjs';
 
 const FINAL_VOICE = {
@@ -19,6 +23,15 @@ const FINAL_VOICE = {
   provider: 'cartesia',
   accent: 'indian',
   previewUrl: '',
+};
+
+const SECOND_VOICE = {
+  id: 'voice_c73ddba66116f0',
+  name: 'Arjun',
+  gender: 'male',
+  provider: 'elevenlabs',
+  accent: 'indian',
+  previewUrl: 'https://example.com/arjun.mp3',
 };
 
 test('call webhook payload carries the user details, plaintext key, number, and voice', () => {
@@ -206,6 +219,252 @@ test('saveCallCredentials pushes customized prompts to the existing DialNexa age
       'Warmer reminder for {{company}}'
     );
     assert.equal(byAgent.agent_reminder.prompt_text, 'Warmer reminder for {{company}}');
+    assert.equal(byAgent.agent_followup.voice_id, FINAL_VOICE.id);
+    assert.equal(byAgent.agent_reminder.voice_id, FINAL_VOICE.id);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await fake.close();
+  }
+});
+
+test('serializeCallVoices and parseStoredCallVoices round-trip per-agent voices in call_voice JSONB', () => {
+  const serialized = serializeCallVoices({ followup: SECOND_VOICE, reminder: FINAL_VOICE });
+  assert.equal(serialized.id, SECOND_VOICE.id);
+  assert.equal(serialized.name, SECOND_VOICE.name);
+
+  assert.deepEqual(parseStoredCallVoices(serialized), {
+    followup: SECOND_VOICE,
+    reminder: FINAL_VOICE,
+  });
+  assert.deepEqual(parseStoredCallVoices(JSON.stringify(serialized)), {
+    followup: SECOND_VOICE,
+    reminder: FINAL_VOICE,
+  });
+
+  // Legacy rows that stored only a single voice hydrate both agents.
+  assert.deepEqual(parseStoredCallVoices(FINAL_VOICE), {
+    followup: FINAL_VOICE,
+    reminder: FINAL_VOICE,
+  });
+
+  // An explicit null for one agent is not masked by the top-level fallback fields.
+  assert.deepEqual(parseStoredCallVoices({ ...FINAL_VOICE, followup: FINAL_VOICE, reminder: null }), {
+    followup: FINAL_VOICE,
+    reminder: null,
+  });
+
+  assert.deepEqual(parseStoredCallVoices('not json'), { followup: null, reminder: null });
+  assert.deepEqual(parseStoredCallVoices(null), { followup: null, reminder: null });
+  assert.equal(serializeCallVoices({}), null);
+});
+
+test('saveCallCredentials persists and syncs distinct per-agent voices, and describeCallCredentials returns them', async () => {
+  const fake = await startFakeSupabase();
+  const env = { ...fake.env, AI_CREDENTIALS_SECRET: 'per-agent-voice-secret' };
+  const { createClient } = await import('@supabase/supabase-js');
+  const supabase = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  await supabase.from('Credentials').insert([
+    {
+      id: 901,
+      uid: 'tenant_agent_voices',
+      Email: 'agent-voices@example.com',
+      call_key: encryptAiKey('dn_tenant_key', env),
+      call_voice: FINAL_VOICE,
+      'Call_PhNo': '+919900000000',
+      call_agent_followup: 'agent_followup',
+      call_agent_reminder: 'agent_reminder',
+    },
+  ]);
+
+  const originalFetch = globalThis.fetch;
+  const patches = [];
+  globalThis.fetch = async (url, init) => {
+    if (!String(url).startsWith('https://api.dialnexa.com')) return originalFetch(url, init);
+    if (init.method === 'GET') {
+      return new Response(
+        JSON.stringify({ data: { id: 'agent', current_version_number: '3' } }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    patches.push({ url, body: JSON.parse(init.body) });
+    return new Response(JSON.stringify({ data: { id: 'agent' } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+
+  try {
+    const result = await saveCallCredentials(env, {
+      uid: 'tenant_agent_voices',
+      phoneNumber: '+919900000000',
+      followupVoice: SECOND_VOICE,
+      reminderVoice: FINAL_VOICE,
+    });
+
+    assert.equal(result.followupVoice.id, SECOND_VOICE.id);
+    assert.equal(result.reminderVoice.id, FINAL_VOICE.id);
+    assert.deepEqual(result.agentSyncWarnings, []);
+
+    const byAgent = Object.fromEntries(
+      patches.map((patch) => [new URL(patch.url).pathname.split('/').pop(), patch.body])
+    );
+    assert.equal(byAgent.agent_followup.voice_id, SECOND_VOICE.id);
+    assert.equal(byAgent.agent_reminder.voice_id, FINAL_VOICE.id);
+
+    const savedRow = await findCredentialRow(supabase, { uid: 'tenant_agent_voices' });
+    assert.deepEqual(parseStoredCallVoices(savedRow.call_voice), {
+      followup: SECOND_VOICE,
+      reminder: FINAL_VOICE,
+    });
+    // Plaintext keys are never persisted.
+    assert.notEqual(savedRow.call_key, 'dn_tenant_key');
+
+    const described = await describeCallCredentials(env, { uid: 'tenant_agent_voices' });
+    assert.equal(described.configured, true);
+    assert.equal(described.followupVoice.id, SECOND_VOICE.id);
+    assert.equal(described.reminderVoice.id, FINAL_VOICE.id);
+
+    // Saving with legacy single `voice` updates both agents together.
+    patches.length = 0;
+    await saveCallCredentials(env, {
+      uid: 'tenant_agent_voices',
+      phoneNumber: '+919900000000',
+      voice: SECOND_VOICE,
+    });
+    assert.equal(patches.length, 2);
+    for (const patch of patches) {
+      assert.equal(patch.body.voice_id, SECOND_VOICE.id);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    await fake.close();
+  }
+});
+
+test('parseStoredCallAgentNames and serializeCallVoices store agentNames inside call_voice JSONB', () => {
+  assert.deepEqual(parseStoredCallAgentNames(null), { followup: '', reminder: '' });
+  assert.deepEqual(parseStoredCallAgentNames('bad json'), { followup: '', reminder: '' });
+
+  const serialized = serializeCallVoices({
+    followup: SECOND_VOICE,
+    reminder: FINAL_VOICE,
+    agentNames: { followup: 'arjun', reminder: 'meera' },
+  });
+  assert.deepEqual(serialized.agentNames, { followup: 'Arjun', reminder: 'Meera' });
+  assert.deepEqual(parseStoredCallAgentNames(serialized), {
+    followup: 'Arjun',
+    reminder: 'Meera',
+  });
+  assert.deepEqual(parseStoredCallAgentNames(JSON.stringify(serialized)), {
+    followup: 'Arjun',
+    reminder: 'Meera',
+  });
+  // Omitting names keeps the payload backward compatible (no agentNames key).
+  assert.equal('agentNames' in serializeCallVoices({ followup: SECOND_VOICE }), false);
+});
+
+test('saveCallCredentials rewrites prompts and greetings with per-agent names and syncs existing agents', async () => {
+  const fake = await startFakeSupabase();
+  const env = { ...fake.env, AI_CREDENTIALS_SECRET: 'agent-name-secret' };
+  const { createClient } = await import('@supabase/supabase-js');
+  const supabase = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  await supabase.from('Credentials').insert([
+    {
+      id: 902,
+      uid: 'tenant_agent_names',
+      Email: 'agent-names@example.com',
+      call_key: encryptAiKey('dn_tenant_key', env),
+      call_voice: serializeCallVoices({
+        followup: SECOND_VOICE,
+        reminder: FINAL_VOICE,
+        agentNames: { followup: 'Sia', reminder: 'Sia' },
+      }),
+      'Call_PhNo': '+919900000000',
+      call_agent_followup: 'agent_followup',
+      call_agent_reminder: 'agent_reminder',
+      call_followupprompt:
+        'You are Sia. Start with "Hello, this is Sia from {{ $json.company }}."',
+      call_reminderprompt:
+        'You are Sia. Say "I\'m Sia" to {{ $json.party_name }}.',
+    },
+  ]);
+
+  const originalFetch = globalThis.fetch;
+  const patches = [];
+  globalThis.fetch = async (url, init) => {
+    if (!String(url).startsWith('https://api.dialnexa.com')) return originalFetch(url, init);
+    if (init.method === 'GET') {
+      return new Response(
+        JSON.stringify({ data: { id: 'agent', current_version_number: '2' } }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    patches.push({ url, body: JSON.parse(init.body) });
+    return new Response(JSON.stringify({ data: { id: 'agent' } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+
+  try {
+    const result = await saveCallCredentials(env, {
+      uid: 'tenant_agent_names',
+      phoneNumber: '+919900000000',
+      followupAgentName: 'rohan',
+      reminderAgentName: 'priya',
+    });
+
+    assert.equal(result.followupAgentName, 'Rohan');
+    assert.equal(result.reminderAgentName, 'Priya');
+    assert.deepEqual(result.agentNames, { followup: 'Rohan', reminder: 'Priya' });
+    assert.equal(result.agentSyncUpdated, true);
+    assert.deepEqual(result.agentSyncWarnings, []);
+
+    // Prompts are persisted with the new identity and variables untouched.
+    assert.ok(result.followupPrompt.includes('You are Rohan.'));
+    assert.ok(result.followupPrompt.includes('this is Rohan from {{ $json.company }}'));
+    assert.equal(/\bSia\b/.test(result.followupPrompt), false);
+    assert.ok(result.reminderPrompt.includes("I'm Priya"));
+    assert.ok(result.reminderPrompt.includes('{{ $json.party_name }}'));
+
+    assert.equal(patches.length, 2);
+    const byAgent = Object.fromEntries(
+      patches.map((patch) => [new URL(patch.url).pathname.split('/').pop(), patch.body])
+    );
+    assert.equal(byAgent.agent_followup.prompt_text, result.followupPrompt);
+    assert.equal(byAgent.agent_followup.system_prompt_text, result.followupPrompt);
+    assert.ok(byAgent.agent_followup.welcome_message.includes('this is Rohan,'));
+    assert.ok(byAgent.agent_followup.welcome_message.includes('{{company}}'));
+    assert.equal(byAgent.agent_reminder.prompt_text, result.reminderPrompt);
+    assert.ok(byAgent.agent_reminder.welcome_message.includes('this is Priya,'));
+
+    const savedRow = await findCredentialRow(supabase, { uid: 'tenant_agent_names' });
+    assert.deepEqual(parseStoredCallAgentNames(savedRow.call_voice), {
+      followup: 'Rohan',
+      reminder: 'Priya',
+    });
+    assert.deepEqual(parseStoredCallVoices(savedRow.call_voice), {
+      followup: SECOND_VOICE,
+      reminder: FINAL_VOICE,
+    });
+
+    const described = await describeCallCredentials(env, { uid: 'tenant_agent_names' });
+    assert.equal(described.followupAgentName, 'Rohan');
+    assert.equal(described.reminderAgentName, 'Priya');
+    assert.deepEqual(described.agentNames, { followup: 'Rohan', reminder: 'Priya' });
+
+    // Legacy callers that omit names keep the stored persona names unchanged.
+    const repeat = await saveCallCredentials(env, {
+      uid: 'tenant_agent_names',
+      phoneNumber: '+919900000000',
+      followupPrompt: 'Hi, this is Rohan calling about {{ $json.bill_no }}.',
+    });
+    assert.equal(repeat.followupAgentName, 'Rohan');
+    assert.equal(repeat.reminderAgentName, 'Priya');
   } finally {
     globalThis.fetch = originalFetch;
     await fake.close();

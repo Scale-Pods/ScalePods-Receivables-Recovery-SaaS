@@ -116,6 +116,16 @@ export default async function handler(req, res, env = process.env) {
     const { uid, email } = identity(payload);
     const apiKey = String(payload.apiKey ?? payload.api_key ?? payload.callKey ?? '').trim();
     const voice = payload.voice ?? payload.selectedVoice ?? payload.callVoice ?? null;
+    const followupVoice =
+      payload.followupVoice ??
+      payload.followup_voice ??
+      payload.voices?.followup ??
+      undefined;
+    const reminderVoice =
+      payload.reminderVoice ??
+      payload.reminder_voice ??
+      payload.voices?.reminder ??
+      undefined;
     const phoneNumber = String(
       payload.phoneNumber ??
         payload.phone_number ??
@@ -148,6 +158,16 @@ export default async function handler(req, res, env = process.env) {
       payload.followupPrompt ??
       payload.followup_prompt ??
       payload.callFollowupPrompt;
+    const followupAgentName =
+      payload.followupAgentName ??
+      payload.followup_agent_name ??
+      payload.followupName ??
+      payload.agentNames?.followup;
+    const reminderAgentName =
+      payload.reminderAgentName ??
+      payload.reminder_agent_name ??
+      payload.reminderName ??
+      payload.agentNames?.reminder;
 
     if (!uid && !email) {
       sendJson(res, 400, { success: false, error: 'uid or email is required.' });
@@ -160,8 +180,8 @@ export default async function handler(req, res, env = process.env) {
       });
       return;
     }
-    if (!voice) {
-      sendJson(res, 400, { success: false, error: 'Select a DialNexa voice before finalizing Voice Calls.' });
+    if (!voice && !followupVoice && !reminderVoice) {
+      sendJson(res, 400, { success: false, error: 'Select a DialNexa voice for each agent before finalizing Voice Calls.' });
       return;
     }
 
@@ -172,11 +192,15 @@ export default async function handler(req, res, env = process.env) {
         apiKey,
         phoneNumber,
         voice,
+        followupVoice,
+        reminderVoice,
         agentId,
         followupAgentId,
         reminderAgentId,
         reminderPrompt,
         followupPrompt,
+        followupAgentName,
+        reminderAgentName,
       });
       sendJson(res, 200, result);
     } catch (error) {

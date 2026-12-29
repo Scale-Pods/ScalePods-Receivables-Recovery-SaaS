@@ -8,9 +8,13 @@
  * Voices are loaded from `/v1/voices` (standard TTS voices compatible with the
  * Cascaded agents this app provisions). Speech-to-speech voices from
  * `/v1/voices/s2s` are deliberately excluded because DialNexa rejects them on
- * Cascaded agents. When a voice includes a sample/recording URL it is passed
- * through as `previewUrl` and played directly; otherwise the UI says so instead
- * of playing a generic browser voice.
+ * Cascaded agents. DialNexa's API-key `/v1/voices` rows omit `recording`, so
+ * `resolveDialnexaVoicePreview` resolves a voice's real sample MP3 on demand:
+ * first from voices embedded in existing agents, otherwise via a temporary
+ * unpublished draft agent that is deleted immediately (never published, never
+ * called). Sample URLs are cached in memory and played directly in the browser
+ * (never browser speechSynthesis). Auditioning never persists credentials or
+ * touches the user's real agents.
  */
 
 import {
@@ -227,8 +231,8 @@ export async function fetchDialnexaVoices(apiKey, { env = process.env } = {}) {
  * If the saved/selected voice is from `/v1/voices/s2s`, fall back to a standard
  * voice (preferring ElevenLabs or Cartesia) so agent provisioning succeeds.
  */
-export async function resolveCompatibleDialnexaVoice(apiKey, voiceId, { env = process.env } = {}) {
-  const { voices } = await fetchDialnexaVoices(apiKey, { env });
+export async function resolveCompatibleDialnexaVoice(apiKey, voiceId, { env = process.env, voices: knownVoices } = {}) {
+  const voices = Array.isArray(knownVoices) ? knownVoices : (await fetchDialnexaVoices(apiKey, { env })).voices;
   const wanted = text(voiceId);
   const exact = voices.find((voice) => voice.id === wanted);
   if (exact) return { voice: exact, replaced: false, voices };
@@ -265,4 +269,395 @@ export async function fetchSavedDialnexaVoices(env, identity = {}) {
     throw fail('No DialNexa API key is saved for this account. Add one first.', 400);
   }
   return fetchDialnexaVoices(key, { env });
+}
+
+export const DIALNEXA_AGENTS_PATH = '/v1/agents';
+
+const PREVIEW_TEMP_AGENT_TITLE = '__scalepods_voice_preview_tmp__';
+const PREVIEW_TEMP_AGENT_PROMPT = 'You are a voice preview agent. Introduce yourself briefly.';
+const PREVIEW_DEFAULT_LANGUAGE_ID = 'lang_mfgsys4f62f0vb';
+const PREVIEW_DEFAULT_LLM_ID = 'llm_meqtu4wm4xh2c6';
+const PREVIEW_DEFAULT_TRANSCRIBER_ID = 'trs_tr0soniox001xx';
+const PREVIEW_CACHE_MAX = 300;
+
+const previewUrlCache = new Map();
+const previewInflight = new Map();
+
+/** Clear cached preview sample URLs (used by tests). */
+export function clearDialnexaVoicePreviewCache() {
+  previewUrlCache.clear();
+  previewInflight.clear();
+}
+
+function bareVoiceId(value) {
+  const raw = text(value);
+  return raw.startsWith('voice_') ? raw.slice(6) : raw;
+}
+
+function readPayloadMessage(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  if (typeof payload.message === 'string' && payload.message.trim()) return payload.message.trim();
+  if (typeof payload.detail === 'string' && payload.detail.trim()) return payload.detail.trim();
+  if (typeof payload.error === 'string' && payload.error.trim()) return payload.error.trim();
+  if (payload.error && typeof payload.error === 'object' && typeof payload.error.message === 'string') {
+    return payload.error.message.trim();
+  }
+  return '';
+}
+
+async function requestDialnexaPreviewJson(
+  base,
+  path,
+  key,
+  { method = 'GET', body, fetchImpl, timeoutMs = 20_000, action = 'load the voice preview' } = {}
+) {
+  const runFetch = fetchImpl || ((url, init) => fetch(url, init));
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  let response;
+  try {
+    response = await runFetch(`${base}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${key}`,
+        Accept: 'application/json',
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      throw fail(`DialNexa took too long to ${action}. Try again.`, 504);
+    }
+    throw fail(`Could not reach DialNexa to ${action}.`, 502);
+  } finally {
+    clearTimeout(timer);
+  }
+
+  let payload = null;
+  try {
+    if (typeof response.text === 'function') {
+      const raw = await response.text();
+      payload = raw ? JSON.parse(raw) : null;
+    } else if (typeof response.json === 'function') {
+      payload = await response.json();
+    }
+  } catch {
+    payload = null;
+  }
+
+  const ok = response.ok ?? (response.status >= 200 && response.status < 300);
+  if (response.status === 401 || response.status === 403) {
+    throw fail('DialNexa rejected that API key. Check the key and try again.', 401);
+  }
+  if (!ok) {
+    const status = response.status >= 500 ? 502 : response.status || 502;
+    throw fail(
+      readPayloadMessage(payload) || `DialNexa returned ${response.status} while trying to ${action}.`,
+      status
+    );
+  }
+
+  return payload;
+}
+
+/**
+ * Find the public sample recording URL for `targetVoiceId` inside a DialNexa
+ * agent payload. Agent versions reference `voice_id: "voice_<id>"` and embed a
+ * `voice` object whose `id` is unprefixed (`<id>`) and carries `recording`.
+ */
+function findVoiceRecording(payload, targetVoiceId) {
+  const bare = bareVoiceId(targetVoiceId);
+  if (!bare) return '';
+  const seen = new Set();
+
+  function visit(node, inheritedVoiceId = '') {
+    if (!node || typeof node !== 'object' || seen.has(node)) return '';
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        const found = visit(item, inheritedVoiceId);
+        if (found) return found;
+      }
+      return '';
+    }
+
+    const ownVoiceId = text(node.voice_id, inheritedVoiceId);
+    if (node.voice && typeof node.voice === 'object' && !Array.isArray(node.voice)) {
+      const candidateId = text(node.voice.id, node.voice.voice_id, ownVoiceId);
+      if (bareVoiceId(candidateId) === bare) {
+        const url = sampleUrl(node.voice.recording, node.voice.preview_url, node.voice.previewUrl);
+        if (url) return url;
+      }
+    }
+
+    const directUrl = sampleUrl(
+      node.recording,
+      node.preview_url,
+      node.previewUrl,
+      node.recordingUrl,
+      node.recording_url
+    );
+    if (directUrl) {
+      const matches = [node.id, node.voice_id, ownVoiceId].some(
+        (candidate) => bareVoiceId(candidate) === bare
+      );
+      if (matches) return directUrl;
+    }
+
+    for (const value of Object.values(node)) {
+      if (value && typeof value === 'object') {
+        const found = visit(value, ownVoiceId);
+        if (found) return found;
+      }
+    }
+    return '';
+  }
+
+  return visit(payload);
+}
+
+/** On a temporary agent we just created with `voice_id`, its version's voice is the target voice. */
+function findCreatedAgentVoiceRecording(payload) {
+  const records = [payload?.data?.current_version, payload?.current_version, payload?.data, payload];
+  for (const record of records) {
+    if (!record || typeof record !== 'object') continue;
+    const voice = record.voice;
+    if (voice && typeof voice === 'object') {
+      const url = sampleUrl(voice.recording, voice.preview_url, voice.previewUrl);
+      if (url) return url;
+    }
+  }
+  return '';
+}
+
+function extractVersionDefaults(payload) {
+  const seen = new Set();
+  const stack = [payload];
+  while (stack.length) {
+    const node = stack.pop();
+    if (!node || typeof node !== 'object' || seen.has(node)) continue;
+    seen.add(node);
+    const languageId = text(node.language_id, node.languageId);
+    const llmId = text(node.llm_id, node.llmId);
+    if (languageId && llmId) {
+      return {
+        language_id: languageId,
+        llm_id: llmId,
+        transcriber_id: text(node.transcriber_id, node.transcriberId) || PREVIEW_DEFAULT_TRANSCRIBER_ID,
+      };
+    }
+    for (const value of Object.values(node)) {
+      if (value && typeof value === 'object') stack.push(value);
+    }
+  }
+  return {};
+}
+
+function extractCreatedAgentId(payload) {
+  const candidates = [payload?.data?.agent, payload?.data, payload?.agent, payload];
+  for (const record of candidates) {
+    if (!record || typeof record !== 'object') continue;
+    const id = text(record.id, record.agent_id);
+    if (id) return id;
+  }
+  return '';
+}
+
+function rememberPreviewUrl(bareId, previewUrl) {
+  if (previewUrlCache.size >= PREVIEW_CACHE_MAX) {
+    const oldestKey = previewUrlCache.keys().next().value;
+    if (oldestKey !== undefined) previewUrlCache.delete(oldestKey);
+  }
+  previewUrlCache.set(bareId, previewUrl);
+}
+
+async function createPreviewSample(apiKey, voiceId, { base, fetchImpl, agentsPayload }) {
+  const defaults = extractVersionDefaults(agentsPayload);
+  const agentVoiceId = voiceId.startsWith('voice_') ? voiceId : `voice_${bareVoiceId(voiceId)}`;
+  const createBody = {
+    title: PREVIEW_TEMP_AGENT_TITLE,
+    agent_type: 'Single_Prompt_Agent',
+    pipeline_type: 'Cascaded',
+    language_id: defaults.language_id || PREVIEW_DEFAULT_LANGUAGE_ID,
+    voice_id: agentVoiceId,
+    llm_id: defaults.llm_id || PREVIEW_DEFAULT_LLM_ID,
+    transcriber_id: defaults.transcriber_id || PREVIEW_DEFAULT_TRANSCRIBER_ID,
+    system_prompt_text: PREVIEW_TEMP_AGENT_PROMPT,
+    prompt_text: PREVIEW_TEMP_AGENT_PROMPT,
+    is_published: false,
+  };
+
+  const created = await requestDialnexaPreviewJson(base, DIALNEXA_AGENTS_PATH, apiKey, {
+    method: 'POST',
+    body: createBody,
+    fetchImpl,
+    action: 'prepare the voice sample',
+  });
+  const tempId = extractCreatedAgentId(created);
+
+  try {
+    let previewUrl = findVoiceRecording(created, voiceId) || findCreatedAgentVoiceRecording(created);
+    if (!previewUrl && tempId) {
+      try {
+        const detail = await requestDialnexaPreviewJson(
+          base,
+          `${DIALNEXA_AGENTS_PATH}/${encodeURIComponent(tempId)}`,
+          apiKey,
+          { fetchImpl, action: 'read the voice sample' }
+        );
+        previewUrl = findVoiceRecording(detail, voiceId) || findCreatedAgentVoiceRecording(detail);
+      } catch {
+        // Fall through to the missing-sample error below; finally still deletes tempId.
+      }
+    }
+    if (!previewUrl) {
+      throw fail('DialNexa did not return a sample recording for this voice.', 502);
+    }
+    return previewUrl;
+  } finally {
+    if (tempId) {
+      try {
+        await requestDialnexaPreviewJson(
+          base,
+          `${DIALNEXA_AGENTS_PATH}/${encodeURIComponent(tempId)}`,
+          apiKey,
+          { method: 'DELETE', fetchImpl, action: 'clean up the temporary preview agent' }
+        );
+      } catch (cleanupError) {
+        console.warn(
+          'dialnexa voice preview: could not delete temporary preview agent',
+          tempId,
+          cleanupError?.message || cleanupError
+        );
+      }
+    }
+  }
+}
+
+/**
+ * Resolve a real DialNexa sample MP3 URL for a standard catalogue voice.
+ * Never uses S2S voices or browser speechSynthesis, never mutates existing
+ * agents, and caches resolved URLs so repeat previews never re-create drafts.
+ */
+export async function resolveDialnexaVoicePreview(
+  apiKey,
+  voiceId,
+  { env = process.env, fetchImpl } = {}
+) {
+  const key = text(apiKey);
+  if (!key) throw fail('Enter the DialNexa API key before previewing voices.', 400);
+  const wanted = text(voiceId);
+  const bare = bareVoiceId(wanted);
+  if (!bare) throw fail('Choose a voice to preview.', 400);
+
+  const cached = previewUrlCache.get(bare);
+  if (cached) return { voiceId: wanted, previewUrl: cached };
+
+  const inflightKey = `${key}:${bare}`;
+  if (previewInflight.has(inflightKey)) {
+    const previewUrl = await previewInflight.get(inflightKey);
+    return { voiceId: wanted, previewUrl };
+  }
+
+  const task = (async () => {
+    const base = text(env?.DIALNEXA_API_BASE) || DIALNEXA_API_BASE;
+    let agentsPayload = null;
+    try {
+      agentsPayload = await requestDialnexaPreviewJson(
+        base,
+        `${DIALNEXA_AGENTS_PATH}?limit=50`,
+        key,
+        { fetchImpl, action: 'load agents for voice preview' }
+      );
+    } catch (error) {
+      if (error?.status === 401) throw error;
+      agentsPayload = null;
+    }
+
+    const existingSample = agentsPayload ? findVoiceRecording(agentsPayload, wanted) : '';
+    if (existingSample) {
+      rememberPreviewUrl(bare, existingSample);
+      return existingSample;
+    }
+
+    const createdSample = await createPreviewSample(key, wanted, {
+      base,
+      fetchImpl,
+      agentsPayload,
+    });
+    rememberPreviewUrl(bare, createdSample);
+    return createdSample;
+  })();
+
+  previewInflight.set(inflightKey, task);
+  try {
+    const previewUrl = await task;
+    return { voiceId: wanted, previewUrl };
+  } finally {
+    previewInflight.delete(inflightKey);
+  }
+}
+
+const PREVIEW_AUDIO_MAX_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Download the resolved DialNexa sample MP3 bytes on the server so they can be
+ * served to the browser as `audio/mpeg` (some providers serve MP3s as
+ * `text/plain` + `nosniff`, which browsers refuse to play in `<audio>`).
+ * Only URLs returned by DialNexa's own API are fetched — never a client URL.
+ */
+export async function fetchDialnexaVoicePreviewAudio(
+  apiKey,
+  voiceId,
+  { env = process.env, fetchImpl } = {}
+) {
+  const { previewUrl } = await resolveDialnexaVoicePreview(apiKey, voiceId, { env, fetchImpl });
+  let parsed;
+  try {
+    parsed = new URL(previewUrl);
+  } catch {
+    throw fail('DialNexa returned an invalid voice sample URL.', 502);
+  }
+  if (parsed.protocol !== 'https:') {
+    throw fail('DialNexa returned an insecure voice sample URL.', 502);
+  }
+
+  const runFetch = fetchImpl || ((url, init) => fetch(url, init));
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20_000);
+
+  let response;
+  try {
+    response = await runFetch(previewUrl, {
+      method: 'GET',
+      headers: { Accept: 'audio/mpeg,audio/*;q=0.9,*/*;q=0.5' },
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      throw fail('DialNexa took too long to stream the voice sample. Try again.', 504);
+    }
+    throw fail('Could not download the DialNexa voice sample.', 502);
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const ok = response.ok ?? (response.status >= 200 && response.status < 300);
+  if (!ok) {
+    throw fail(`DialNexa voice sample returned ${response.status}.`, 502);
+  }
+
+  const arrayBuffer = await response.arrayBuffer();
+  const audio = Buffer.from(arrayBuffer);
+  if (!audio.length) {
+    throw fail('DialNexa returned an empty voice sample.', 502);
+  }
+  if (audio.length > PREVIEW_AUDIO_MAX_BYTES) {
+    throw fail('The DialNexa voice sample is too large to preview.', 502);
+  }
+
+  return { audio, previewUrl };
 }

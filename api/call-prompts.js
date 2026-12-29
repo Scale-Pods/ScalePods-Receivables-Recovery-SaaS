@@ -74,6 +74,7 @@ export default async function handler(req, res, env = process.env) {
         which: payload.which,
         currentPrompt: payload.currentPrompt,
         instruction: payload.instruction,
+        agentName: payload.agentName ?? payload.agent_name,
       });
       sendJson(res, 200, { success: true, prompt });
     } catch (error) {

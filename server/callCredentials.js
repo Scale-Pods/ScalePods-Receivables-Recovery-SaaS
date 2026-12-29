@@ -29,6 +29,12 @@ import {
   preferCallPhoneNumber,
 } from './dialnexaPhoneNumbers.js';
 import { provisionDialnexaReceivablesAgents, syncAndPublishDialnexaAgent } from './dialnexaClient.js';
+import {
+  DEFAULT_AGENT_NAME,
+  applyAgentIdentityToPrompt,
+  buildAgentWelcomeMessage,
+  sanitizeAgentName,
+} from '../src/lib/agentIdentity.mjs';
 
 // Optional legacy n8n webhook. Agent provisioning is handled in-code; only call
 // this when explicitly configured.
@@ -88,6 +94,17 @@ function normalizeCallPrompt(value) {
   return prompt;
 }
 
+function buildIdentifiedPrompt(base, name, previousName) {
+  const raw = base
+    ? applyAgentIdentityToPrompt(base, {
+        name,
+        previousNames: [previousName, DEFAULT_AGENT_NAME],
+      })
+    : '';
+  if (!raw) return '';
+  return normalizeCallPrompt(raw) || '';
+}
+
 /** Validate and normalize the voice chosen during setup. */
 export function normalizeCallVoice(value) {
   const voice = normalizeDialnexaVoice(value);
@@ -108,6 +125,91 @@ export function parseStoredCallVoice(value) {
     }
   }
   return normalizeDialnexaVoice(raw);
+}
+
+/**
+ * Serialize the per-agent voices into the single `Credentials.call_voice` JSONB
+ * column (no schema changes). Top-level fields mirror the FollowUp (or Reminder)
+ * voice so legacy readers of `parseStoredCallVoice` still get a valid voice.
+ */
+export function serializeCallVoices({ followup, reminder, agentNames, followupName, reminderName } = {}) {
+  const followupVoice = followup ? normalizeDialnexaVoice(followup) : null;
+  const reminderVoice = reminder ? normalizeDialnexaVoice(reminder) : null;
+  const primary = followupVoice || reminderVoice;
+  if (!primary) return null;
+  const namesInput = agentNames && typeof agentNames === 'object' ? agentNames : {};
+  const resolvedFollowupName = sanitizeAgentName(
+    namesInput.followup !== undefined ? namesInput.followup : followupName
+  );
+  const resolvedReminderName = sanitizeAgentName(
+    namesInput.reminder !== undefined ? namesInput.reminder : reminderName
+  );
+  return {
+    ...primary,
+    followup: followupVoice,
+    reminder: reminderVoice,
+    ...(resolvedFollowupName || resolvedReminderName
+      ? {
+          agentNames: {
+            followup: resolvedFollowupName,
+            reminder: resolvedReminderName,
+          },
+        }
+      : {}),
+  };
+}
+
+/** Read stored per-agent persona names from `Credentials.call_voice`. */
+export function parseStoredCallAgentNames(value) {
+  let raw = value;
+  if (typeof raw === 'string') {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return { followup: '', reminder: '' };
+    }
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { followup: '', reminder: '' };
+  }
+  const names = raw.agentNames && typeof raw.agentNames === 'object' ? raw.agentNames : {};
+  return {
+    followup: sanitizeAgentName(
+      names.followup ?? raw.followupName ?? raw.followup_agent_name
+    ),
+    reminder: sanitizeAgentName(
+      names.reminder ?? raw.reminderName ?? raw.reminder_agent_name
+    ),
+  };
+}
+
+/**
+ * Read per-agent voices from `Credentials.call_voice`. Legacy rows that stored a
+ * single voice object hydrate both agents with that voice so nothing breaks.
+ */
+export function parseStoredCallVoices(value) {
+  let raw = value;
+  if (typeof raw === 'string') {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return { followup: null, reminder: null };
+    }
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { followup: null, reminder: null };
+  }
+  const legacy = normalizeDialnexaVoice(raw);
+  const nested = raw.voices && typeof raw.voices === 'object' && !Array.isArray(raw.voices) ? raw.voices : {};
+  const resolveOne = (key) => {
+    if (raw[key] !== undefined) return normalizeDialnexaVoice(raw[key]);
+    return (
+      normalizeDialnexaVoice(raw[`${key}Voice`]) ||
+      normalizeDialnexaVoice(nested[key]) ||
+      legacy
+    );
+  };
+  return { followup: resolveOne('followup'), reminder: resolveOne('reminder') };
 }
 
 export function buildCallWebhookPayload(row, { uid, email }, apiKey, voice, phoneNumber) {
@@ -151,6 +253,8 @@ export function buildCallWebhookPayload(row, { uid, email }, apiKey, voice, phon
     voiceGender: selectedVoice?.gender || '',
     voiceAccent: selectedVoice?.accent || '',
     voice: selectedVoice,
+    followupVoice: parseStoredCallVoices(row?.call_voice).followup || selectedVoice,
+    reminderVoice: parseStoredCallVoices(row?.call_voice).reminder || selectedVoice,
     savedAt: new Date().toISOString(),
   };
 }
@@ -254,21 +358,30 @@ async function sendCallWebhook(env, payload) {
  * `configured` requires both the key and a finalized voice.
  */
 export async function describeCallCredentials(env, { uid, email } = {}) {
+  const emptyResult = (overrides = {}) => ({
+    configured: false,
+    keyHint: '',
+    hasKey: false,
+    voice: null,
+    followupVoice: null,
+    reminderVoice: null,
+    voices: { followup: null, reminder: null },
+    followupAgentName: '',
+    reminderAgentName: '',
+    agentNames: { followup: '', reminder: '' },
+    phoneNumber: '',
+    phoneNumbers: [],
+    agentId: '',
+    followupAgentId: '',
+    reminderAgentId: '',
+    reminderPrompt: '',
+    followupPrompt: '',
+    companyName: '',
+    ...overrides,
+  });
+
   const supabase = getCredentialsSupabaseClient(env);
-  if (!supabase) {
-    return {
-      configured: false,
-      keyHint: '',
-      hasKey: false,
-      voice: null,
-      phoneNumber: '',
-      phoneNumbers: [],
-      agentId: '',
-      reminderPrompt: '',
-      followupPrompt: '',
-      companyName: '',
-    };
-  }
+  if (!supabase) return emptyResult();
 
   try {
     const row = await findCredentialRow(supabase, { uid, email });
@@ -287,53 +400,8 @@ export async function describeCallCredentials(env, { uid, email } = {}) {
     const companyName = text(row?.companyName, row?.company_name, row?.Company, row?.company);
     const reminderPrompt = text(row?.call_reminderprompt, row?.call_reminder_prompt);
     const followupPrompt = text(row?.call_followupprompt, row?.call_followup_prompt);
-    const storedKey = String(row?.call_key || '').trim();
-    if (!row || !storedKey) {
-      return {
-        configured: false,
-        keyHint: '',
-        hasKey: false,
-        voice: null,
-        phoneNumber,
-        phoneNumbers,
-        agentId,
-        followupAgentId,
-        reminderAgentId,
-        reminderPrompt,
-        followupPrompt,
-        companyName,
-      };
-    }
-
-    let keyHint = '';
-    try {
-      keyHint = maskAiKey(decryptAiKey(storedKey, env));
-    } catch {
-      // The stored key cannot be read (for example the encryption secret
-      // changed). Report that a key exists so the UI can ask to reconnect it.
-      return {
-        configured: false,
-        keyHint: '',
-        hasKey: false,
-        needsReconnect: true,
-        voice: null,
-        phoneNumber,
-        phoneNumbers,
-        agentId,
-        followupAgentId,
-        reminderAgentId,
-        reminderPrompt,
-        followupPrompt,
-        companyName,
-      };
-    }
-
-    const voice = parseStoredCallVoice(row.call_voice);
-    return {
-      configured: Boolean(voice),
-      keyHint,
-      hasKey: true,
-      voice,
+    const storedNames = parseStoredCallAgentNames(row?.call_voice);
+    const baseFields = {
       phoneNumber,
       phoneNumbers,
       agentId,
@@ -342,20 +410,52 @@ export async function describeCallCredentials(env, { uid, email } = {}) {
       reminderPrompt,
       followupPrompt,
       companyName,
+      followupAgentName: storedNames.followup,
+      reminderAgentName: storedNames.reminder,
+      agentNames: storedNames,
     };
+    const storedKey = String(row?.call_key || '').trim();
+    if (!row || !storedKey) return emptyResult(baseFields);
+
+    let keyHint = '';
+    try {
+      keyHint = maskAiKey(decryptAiKey(storedKey, env));
+    } catch {
+      // The stored key cannot be read (for example the encryption secret
+      // changed). Report that a key exists so the UI can ask to reconnect it.
+      return emptyResult({
+        ...baseFields,
+        needsReconnect: true,
+        followupAgentName: storedNames.followup || DEFAULT_AGENT_NAME,
+        reminderAgentName: storedNames.reminder || DEFAULT_AGENT_NAME,
+        agentNames: {
+          followup: storedNames.followup || DEFAULT_AGENT_NAME,
+          reminder: storedNames.reminder || DEFAULT_AGENT_NAME,
+        },
+      });
+    }
+
+    const storedVoices = parseStoredCallVoices(row.call_voice);
+    const voice = storedVoices.followup || storedVoices.reminder || parseStoredCallVoice(row.call_voice);
+    const resolvedNames = {
+      followup: storedNames.followup || DEFAULT_AGENT_NAME,
+      reminder: storedNames.reminder || DEFAULT_AGENT_NAME,
+    };
+    return emptyResult({
+      ...baseFields,
+      configured: Boolean(storedVoices.followup && storedVoices.reminder),
+      keyHint,
+      hasKey: true,
+      voice,
+      followupVoice: storedVoices.followup,
+      reminderVoice: storedVoices.reminder,
+      voices: { followup: storedVoices.followup, reminder: storedVoices.reminder },
+      followupAgentName: resolvedNames.followup,
+      reminderAgentName: resolvedNames.reminder,
+      agentNames: resolvedNames,
+    });
   } catch {
-    return {
-      configured: false,
-      keyHint: '',
-      hasKey: false,
-      voice: null,
-      phoneNumber: '',
-      phoneNumbers: [],
-      agentId: '',
-      reminderPrompt: '',
-      followupPrompt: '',
-      companyName: '',
-    };
+    return emptyResult();
   }
 }
 
@@ -377,15 +477,29 @@ export async function saveCallCredentials(
     email,
     apiKey,
     voice,
+    followupVoice,
+    reminderVoice,
     phoneNumber,
     agentId,
     followupAgentId,
     reminderAgentId,
     reminderPrompt,
     followupPrompt,
+    followupAgentName,
+    reminderAgentName,
+    agentNames,
   } = {}
 ) {
-  let selectedVoice = normalizeCallVoice(voice);
+  // Per-agent voices are preferred; legacy `voice` applies to both when either
+  // per-agent voice is omitted. Omitted values fall back to the stored voices.
+  const hasLegacyVoiceInput = voice !== undefined && voice !== null;
+  const hasFollowupVoiceInput = followupVoice !== undefined || hasLegacyVoiceInput;
+  const hasReminderVoiceInput = reminderVoice !== undefined || hasLegacyVoiceInput;
+  const legacyVoice = hasLegacyVoiceInput ? normalizeCallVoice(voice) : null;
+  const explicitFollowupVoice = followupVoice !== undefined ? normalizeCallVoice(followupVoice) : legacyVoice;
+  const explicitReminderVoice = reminderVoice !== undefined ? normalizeCallVoice(reminderVoice) : legacyVoice;
+  let selectedFollowupVoice = explicitFollowupVoice;
+  let selectedReminderVoice = explicitReminderVoice;
   const submittedKey = String(apiKey || '').trim();
   const selectedNumber = String(phoneNumber || '').trim();
   // Absent values keep stored agents; explicit empty values clear them.
@@ -404,6 +518,11 @@ export async function saveCallCredentials(
   const hasFollowupPrompt = followupPrompt !== undefined;
   const normalizedReminderPrompt = hasReminderPrompt ? normalizeCallPrompt(reminderPrompt) : undefined;
   const normalizedFollowupPrompt = hasFollowupPrompt ? normalizeCallPrompt(followupPrompt) : undefined;
+  const namesInput = agentNames && typeof agentNames === 'object' ? agentNames : {};
+  const hasFollowupNameInput =
+    followupAgentName !== undefined || namesInput.followup !== undefined;
+  const hasReminderNameInput =
+    reminderAgentName !== undefined || namesInput.reminder !== undefined;
 
   if (!selectedNumber) {
     throw new Error('Choose a calling number before finalizing Voice Calls.');
@@ -426,6 +545,45 @@ export async function saveCallCredentials(
     );
   }
 
+  const storedVoices = parseStoredCallVoices(row.call_voice);
+  selectedFollowupVoice = selectedFollowupVoice || storedVoices.followup || storedVoices.reminder;
+  selectedReminderVoice = selectedReminderVoice || storedVoices.reminder || storedVoices.followup;
+  if (!selectedFollowupVoice || !selectedReminderVoice) {
+    throw new Error('Choose a voice for both the Reminder and FollowUp agents before finalizing Voice Calls.');
+  }
+
+  // Per-agent persona names persist inside call_voice JSONB (no new columns).
+  const storedNames = parseStoredCallAgentNames(row.call_voice);
+  const resolvedFollowupAgentName =
+    (hasFollowupNameInput
+      ? sanitizeAgentName(namesInput.followup !== undefined ? namesInput.followup : followupAgentName)
+      : '') ||
+    storedNames.followup ||
+    DEFAULT_AGENT_NAME;
+  const resolvedReminderAgentName =
+    (hasReminderNameInput
+      ? sanitizeAgentName(namesInput.reminder !== undefined ? namesInput.reminder : reminderAgentName)
+      : '') ||
+    storedNames.reminder ||
+    DEFAULT_AGENT_NAME;
+
+  const identifiedFollowupPrompt = buildIdentifiedPrompt(
+    hasFollowupPrompt
+      ? normalizedFollowupPrompt || ''
+      : text(row.call_followupprompt, row.call_followup_prompt),
+    resolvedFollowupAgentName,
+    storedNames.followup
+  );
+  const identifiedReminderPrompt = buildIdentifiedPrompt(
+    hasReminderPrompt
+      ? normalizedReminderPrompt || ''
+      : text(row.call_reminderprompt, row.call_reminder_prompt),
+    resolvedReminderAgentName,
+    storedNames.reminder
+  );
+  const shouldSaveFollowupPrompt = hasFollowupPrompt || (hasFollowupNameInput && Boolean(identifiedFollowupPrompt));
+  const shouldSaveReminderPrompt = hasReminderPrompt || (hasReminderNameInput && Boolean(identifiedReminderPrompt));
+
   const storedKey = String(row.call_key || '').trim();
   let plainKey = submittedKey;
 
@@ -440,7 +598,17 @@ export async function saveCallCredentials(
     }
   }
 
+  const resolvedAgentNames = {
+    followup: resolvedFollowupAgentName,
+    reminder: resolvedReminderAgentName,
+  };
   const encryptedKey = submittedKey ? encryptAiKey(submittedKey, env) : storedKey;
+  const serializedVoices = serializeCallVoices({
+    followup: selectedFollowupVoice,
+    reminder: selectedReminderVoice,
+    agentNames: resolvedAgentNames,
+  });
+  const primaryVoice = selectedFollowupVoice || selectedReminderVoice;
   // Store the chosen number as the account's single calling number so the
   // selection survives reloads and is available to the webhook on future finalizes.
   const preferredNumbers = preferCallPhoneNumber(row['Call_PhNo'], selectedNumber);
@@ -453,12 +621,12 @@ export async function saveCallCredentials(
     .from('Credentials')
     .update({
       call_key: encryptedKey,
-      call_voice: selectedVoice,
+      call_voice: serializedVoices,
       ...(preferredNumbers ? { 'Call_PhNo': preferredNumbers } : {}),
       ...(hasFollowupAgentSelection ? { call_agent_followup: selectedFollowupAgentId || null } : {}),
       ...(hasReminderAgentSelection ? { call_agent_reminder: selectedReminderAgentId || null } : {}),
-      ...(hasReminderPrompt ? { call_reminderprompt: normalizedReminderPrompt || null } : {}),
-      ...(hasFollowupPrompt ? { call_followupprompt: normalizedFollowupPrompt || null } : {}),
+      ...(shouldSaveReminderPrompt ? { call_reminderprompt: identifiedReminderPrompt || null } : {}),
+      ...(shouldSaveFollowupPrompt ? { call_followupprompt: identifiedFollowupPrompt || null } : {}),
     })
     .eq('id', row.id)
     .select('*')
@@ -469,12 +637,12 @@ export async function saveCallCredentials(
   const savedRow = data || {
     ...row,
     call_key: encryptedKey,
-    call_voice: selectedVoice,
+    call_voice: serializedVoices,
     'Call_PhNo': preferredNumbers,
     ...(hasFollowupAgentSelection ? { call_agent_followup: selectedFollowupAgentId || null } : {}),
     ...(hasReminderAgentSelection ? { call_agent_reminder: selectedReminderAgentId || null } : {}),
-    ...(hasReminderPrompt ? { call_reminderprompt: normalizedReminderPrompt || null } : {}),
-    ...(hasFollowupPrompt ? { call_followupprompt: normalizedFollowupPrompt || null } : {}),
+    ...(shouldSaveReminderPrompt ? { call_reminderprompt: identifiedReminderPrompt || null } : {}),
+    ...(shouldSaveFollowupPrompt ? { call_followupprompt: identifiedFollowupPrompt || null } : {}),
   };
 
   let webhook = { sent: false, error: '', agentCreated: false, message: '' };
@@ -489,23 +657,38 @@ export async function saveCallCredentials(
       provisioned = await provisionDialnexaReceivablesAgents(
         plainKey,
         {
-          voiceId: selectedVoice.id,
+          voiceId: selectedFollowupVoice.id,
+          followupVoiceId: selectedFollowupVoice.id,
+          reminderVoiceId: selectedReminderVoice.id,
+          followupVoiceName: selectedFollowupVoice.name,
+          reminderVoiceName: selectedReminderVoice.name,
+          followupAgentName: resolvedFollowupAgentName,
+          reminderAgentName: resolvedReminderAgentName,
+          agentNames: resolvedAgentNames,
           callingNumber: selectedNumber,
-          followupPrompt: hasFollowupPrompt ? normalizedFollowupPrompt : text(savedRow?.call_followupprompt),
-          reminderPrompt: hasReminderPrompt ? normalizedReminderPrompt : text(savedRow?.call_reminderprompt),
+          followupPrompt: identifiedFollowupPrompt || text(savedRow?.call_followupprompt),
+          reminderPrompt: identifiedReminderPrompt || text(savedRow?.call_reminderprompt),
           company: text(savedRow?.companyName, savedRow?.company_name, savedRow?.Company),
         },
         { env }
       );
 
+      if (provisioned.resolvedFollowupVoice) {
+        selectedFollowupVoice = normalizeCallVoice(provisioned.resolvedFollowupVoice);
+      }
+      if (provisioned.resolvedReminderVoice) {
+        selectedReminderVoice = normalizeCallVoice(provisioned.resolvedReminderVoice);
+      }
+
       const provisionUpdate = {
         ...(provisioned.followupAgentId ? { call_agent_followup: provisioned.followupAgentId } : {}),
         ...(provisioned.reminderAgentId ? { call_agent_reminder: provisioned.reminderAgentId } : {}),
+        call_voice: serializeCallVoices({
+          followup: selectedFollowupVoice,
+          reminder: selectedReminderVoice,
+          agentNames: resolvedAgentNames,
+        }),
       };
-      if (provisioned.resolvedVoice && provisioned.resolvedVoice.id !== selectedVoice.id) {
-        selectedVoice = normalizeCallVoice(provisioned.resolvedVoice);
-        provisionUpdate.call_voice = selectedVoice;
-      }
       if (Object.keys(provisionUpdate).length) {
         await supabase.from('Credentials').update(provisionUpdate).eq('id', row.id);
         Object.assign(savedRow, provisionUpdate);
@@ -530,7 +713,7 @@ export async function saveCallCredentials(
   } else if (notifyWebhook) {
     webhook = await sendCallWebhook(
       env,
-      buildCallWebhookPayload(savedRow, { uid, email }, plainKey, selectedVoice, selectedNumber)
+      buildCallWebhookPayload(savedRow, { uid, email }, plainKey, primaryVoice, selectedNumber)
     );
     if (!webhook.sent) {
       console.warn('Call webhook was not notified:', webhook.error);
@@ -539,32 +722,36 @@ export async function saveCallCredentials(
     webhook = { sent: false, error: '', agentCreated: false, message: '', skipped: true };
   }
 
-  // If agents already exist, push saved prompt changes to DialNexa too.
+  // If agents already exist, push each agent's own voice and prompt changes to DialNexa and publish.
   const agentSync = { updated: false, warnings: [] };
   if (!shouldProvision) {
     const followupId = text(savedRow?.call_agent_followup);
     const reminderId = text(savedRow?.call_agent_reminder);
     const syncJobs = [];
-    if (hasFollowupPrompt && followupId) {
+    if ((hasFollowupPrompt || hasFollowupVoiceInput || hasFollowupNameInput) && followupId) {
+      const followupConfig = {
+        ...(identifiedFollowupPrompt
+          ? { system_prompt_text: identifiedFollowupPrompt, prompt_text: identifiedFollowupPrompt }
+          : {}),
+        ...(hasFollowupVoiceInput && selectedFollowupVoice ? { voice_id: selectedFollowupVoice.id } : {}),
+        ...(hasFollowupNameInput ? { welcome_message: buildAgentWelcomeMessage(resolvedFollowupAgentName) } : {}),
+      };
       syncJobs.push(
-        syncAndPublishDialnexaAgent(
-          plainKey,
-          followupId,
-          { system_prompt_text: normalizedFollowupPrompt, prompt_text: normalizedFollowupPrompt },
-          { env }
-        )
+        syncAndPublishDialnexaAgent(plainKey, followupId, followupConfig, { env })
           .then(() => ({ which: 'followup', ok: true }))
           .catch((error) => ({ which: 'followup', ok: false, error }))
       );
     }
-    if (hasReminderPrompt && reminderId) {
+    if ((hasReminderPrompt || hasReminderVoiceInput || hasReminderNameInput) && reminderId) {
+      const reminderConfig = {
+        ...(identifiedReminderPrompt
+          ? { system_prompt_text: identifiedReminderPrompt, prompt_text: identifiedReminderPrompt }
+          : {}),
+        ...(hasReminderVoiceInput && selectedReminderVoice ? { voice_id: selectedReminderVoice.id } : {}),
+        ...(hasReminderNameInput ? { welcome_message: buildAgentWelcomeMessage(resolvedReminderAgentName) } : {}),
+      };
       syncJobs.push(
-        syncAndPublishDialnexaAgent(
-          plainKey,
-          reminderId,
-          { system_prompt_text: normalizedReminderPrompt, prompt_text: normalizedReminderPrompt },
-          { env }
-        )
+        syncAndPublishDialnexaAgent(plainKey, reminderId, reminderConfig, { env })
           .then(() => ({ which: 'reminder', ok: true }))
           .catch((error) => ({ which: 'reminder', ok: false, error }))
       );
@@ -574,9 +761,9 @@ export async function saveCallCredentials(
       agentSync.updated = results.some((r) => r.ok);
       agentSync.warnings = results
         .filter((r) => !r.ok)
-        .map((r) => `${r.which} agent prompt was not updated: ${r.error?.message || r.error}`);
+        .map((r) => `${r.which} agent voice/prompt was not updated: ${r.error?.message || r.error}`);
       if (agentSync.warnings.length) {
-        console.warn('call-credentials: agent prompt sync warnings:', agentSync.warnings.join(' | '));
+        console.warn('call-credentials: agent voice/prompt sync warnings:', agentSync.warnings.join(' | '));
       }
     }
   }
@@ -596,16 +783,18 @@ export async function saveCallCredentials(
     configured: true,
     keyHint: maskAiKey(plainKey),
     phoneNumber: selectedNumber,
-    voice: selectedVoice,
+    voice: selectedFollowupVoice || selectedReminderVoice,
+    followupVoice: selectedFollowupVoice,
+    reminderVoice: selectedReminderVoice,
+    voices: { followup: selectedFollowupVoice, reminder: selectedReminderVoice },
     agentId: finalFollowupAgentId || finalReminderAgentId || '',
     followupAgentId: finalFollowupAgentId,
     reminderAgentId: finalReminderAgentId,
-    reminderPrompt: hasReminderPrompt
-      ? (normalizedReminderPrompt || '')
-      : text(savedRow?.call_reminderprompt, savedRow?.call_reminder_prompt),
-    followupPrompt: hasFollowupPrompt
-      ? (normalizedFollowupPrompt || '')
-      : text(savedRow?.call_followupprompt, savedRow?.call_followup_prompt),
+    reminderPrompt: identifiedReminderPrompt,
+    followupPrompt: identifiedFollowupPrompt,
+    followupAgentName: resolvedFollowupAgentName,
+    reminderAgentName: resolvedReminderAgentName,
+    agentNames: resolvedAgentNames,
     webhookSent: Boolean(webhook.sent),
     webhookSkipped: Boolean(webhook.skipped ?? (!notifyWebhook && !provisioned)),
     webhookError: String(webhook.error || ''),
